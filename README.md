@@ -26,4 +26,4 @@ bin/install
 
 Tested on Omarchy only. macOS is untested.
 
-[Privacy policy](https://pablopunk.github.io/drain/privacy.html)
+[Privacy policy](https://drain.pablopunk.com/privacy)

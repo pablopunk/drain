@@ -21,31 +21,26 @@ Verification is only needed to let other people use drain without the "unverifie
 
 ## 1. Publish the site
 
-1. Push to `main`.
-2. Repo **Settings > Pages > Source: GitHub Actions** (once), then run the "Pages" workflow.
-3. Check, signed out: <https://pablopunk.github.io/drain/>, `/privacy.html`, `/terms.html`.
+The site is the `site/` folder, served by the Vercel project `drain` at <https://drain.pablopunk.com>.
+
+1. Push to `main`; Vercel deploys it.
+2. Check, signed out: <https://drain.pablopunk.com/>, `/privacy`, `/terms`.
 
 ## 2. Verify the domain
 
-**Biggest risk in this list.** Google says the homepage must be on a verified domain you own. Reviewers have reportedly rejected `github.io` homepages with "homepage website is not registered to you" even after Search Console verification ([forum thread](https://discuss.google.dev/t/oauth-verification-stuck-homepage-website-is-not-registered-to-you-despite-search-console-verification-github-io-no-trust-safety-email-received/422342), [another](https://discuss.google.dev/t/oauth-verification-stuck-home-page-not-registered-to-you-no-trust-safety-email-received/388024)). These are user reports, not Google policy, and no official page says `github.io` is allowed or banned.
-
-Facts:
-
-- `github.io` is on the Public Suffix List, so `pablopunk.github.io` is itself the "top private domain" to authorize.
-- You cannot add DNS records to it, so a Search Console **Domain property is impossible**. Only a **URL-prefix property** works, verified by HTML file or meta tag.
+Google says the homepage must be on a verified domain you own. The authorized domain is `pablopunk.com`, whose DNS is on Vercel.
 
 Do this, using the Google account that owns or edits `drain-518923`:
 
-1. Verify the root, which needs the user-site repo `pablopunk/pablopunk.github.io`. It exists (default branch `master`) but Pages was off and the root returned 404 on 2026-12-27.
-   1. In [Search Console](https://search.google.com/search-console), add a **URL prefix** property `https://pablopunk.github.io/`.
-   2. Choose **HTML file** and download `google<token>.html`.
-   3. Commit it, unchanged, to the root of `master` in that repo. Add an `index.html` too if you want the root to show something.
-   4. In that repo, **Settings > Pages > Deploy from a branch > `master` / root**. This publishes everything in the repo, so look through it first. Do not set a custom domain there: it would also move `/drain/`.
-   5. When `https://pablopunk.github.io/google<token>.html` loads, click **Verify**. Keep the file.
-2. A URL-prefix property for `https://pablopunk.github.io/drain/` can be verified from this repo (put the file in `site/`). It proves control of `/drain/` only, and may not satisfy the authorized-domain check, so do not rely on it alone.
-3. In **Google Auth Platform > Branding > Authorized domains**, add `pablopunk.github.io`.
+1. In [Search Console](https://search.google.com/search-console), add a **Domain** property `pablopunk.com` and copy the `google-site-verification=<token>` value.
+2. Add it as a DNS TXT record:
 
-**If Google rejects it:** point a domain you own at GitHub Pages (repo Settings > Pages > Custom domain, plus DNS), verify it as a Domain property (DNS TXT), and use it for the authorized domain and all three URLs. The pages use relative links, so they need no changes. Update the policy history link only if the repo moves.
+   ```sh
+   mise x vercel@69.5.1 -- vercel dns add pablopunk.com @ TXT "google-site-verification=<token>"
+   ```
+
+3. Click **Verify**. Keep the record.
+4. In **Google Auth Platform > Branding > Authorized domains**, add `pablopunk.com`.
 
 ## 3. Branding fields
 
@@ -56,10 +51,10 @@ Google Auth Platform > **Branding**:
 | App name | `drain` |
 | User support email | yours, or a Google Group. Users see it |
 | App logo | [`google-logo-120.png`](google-logo-120.png) (120x120, from `assets/crimson-mail/web/icon-512.png`) |
-| Application home page | `https://pablopunk.github.io/drain/` |
-| Privacy policy | `https://pablopunk.github.io/drain/privacy.html` |
-| Terms of service | `https://pablopunk.github.io/drain/terms.html` |
-| Authorized domains | `pablopunk.github.io` |
+| Application home page | `https://drain.pablopunk.com/` |
+| Privacy policy | `https://drain.pablopunk.com/privacy` |
+| Terms of service | `https://drain.pablopunk.com/terms` |
+| Authorized domains | `pablopunk.com` |
 | Developer contact | your email |
 
 **Logo risk:** the icon is a red envelope whose flap reads as an "M". Google rejects logos that could be confused with its own, and this could be read as Gmail-like. If rejected, change the icon or submit without a logo.
@@ -142,7 +137,7 @@ Shown in the app, on its own screen, immediately before the user turns AI on. A 
 >
 > drain asks for providers that keep no data and don't train on it. That is their commitment; drain can't check or enforce it. The drain developer receives nothing.
 >
-> You can turn this off at any time. Privacy policy: https://pablopunk.github.io/drain/privacy.html
+> You can turn this off at any time. Privacy policy: https://drain.pablopunk.com/privacy
 >
 > [ Turn on ]   [ Not now ]
 
