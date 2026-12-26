@@ -78,9 +78,8 @@ pub struct Ai {
     pub confirm_disconnect: bool = false
     pub cache: Map<str, Cached> = Map.new()
     pub todo: Vec<Todo> = []
-    /// Mails sorted so far and in total, while requests are in flight.
-    pub done: u64 = 0
-    pub total: u64 = 0
+    /// Mails in the inbox still to sort, and whether requests for them are under way.
+    pub pending: u64 = 0
     pub sorting: bool = false
     /// Why sorting stopped or the last action failed. Never holds the key.
     pub error: str = ""
@@ -109,19 +108,38 @@ priv fn Ai.rehash(mut ai: Ai) {
     ai.fingerprint = drain.categories.fingerprint(ai.config)
 }
 
-/// Mail id, model, and a hash of the category definitions (and of the question asked): change
-/// any of them and the mail is asked about again.
-pub fn cache_key(id: u64, model: str, fingerprint: str) -> str {
-    "$id:$model:$fingerprint:${drain.decisions.INSTRUCTIONS.len()}"
+/// What names a mail between runs: the provider's message id. The made-up inbox has none, and
+/// its numbers never change.
+pub fn mail_key(mail: drain.inbox.Mail) -> str {
+    if mail.gmail_id.is_empty() { "${mail.id}" } else { "gmail-${mail.gmail_id}" }
 }
 
-pub fn Ai.key_for(ai: Ai, id: u64) -> str { cache_key(id, ai.config.model, ai.fingerprint) }
+/// The part of a cache key every answer to the current question shares.
+pub fn cache_suffix(model: str, fingerprint: str) -> str {
+    ":$model:$fingerprint:${drain.decisions.INSTRUCTIONS.len()}"
+}
+
+/// The mail, the model, and a hash of the category definitions (and of the question asked):
+/// change any of them and the mail is asked about again.
+pub fn cache_key(mail: str, model: str, fingerprint: str) -> str {
+    "$mail${cache_suffix(model, fingerprint)}"
+}
+
+pub fn Ai.key_for(ai: Ai, mail: drain.inbox.Mail) -> str { cache_key(mail_key(mail), ai.config.model, ai.fingerprint) }
+
+/// Closes any AI screen, giving up on a sign-in under way: the inbox it was about is gone.
+pub fn Ai.dismiss(mut ai: Ai) {
+    if ai.screen == .Waiting { ai.todo.push(.Cancel) }
+    ai.screen = .Closed
+    ai.confirm_remove = false
+    ai.confirm_disconnect = false
+}
 
 /// The category to show on a mail: none while AI is off, when it hasn't been asked yet, or
 /// when the answer was "none" or not sure enough.
-pub fn tag(ai: Ai, id: u64) -> Option<str> {
+pub fn tag(ai: Ai, mail: drain.inbox.Mail) -> Option<str> {
     if !ai.on() { return .None }
-    let .Some(c) = ai.cache.get_view(ai.key_for(id)) else { return .None }
+    let .Some(c) = ai.cache.get_view(ai.key_for(mail)) else { return .None }
     let .Some(name) = drain.decisions.pick(c.category, c.confidence, ai.config.threshold) else { return .None }
     if drain.categories.index_of(ai.config, name).is_none() { return .None }
     .Some(name)
@@ -132,7 +150,7 @@ pub fn counts(ai: Ai, inbox: drain.inbox.Inbox) -> Vec<u64> {
     let out: Vec<u64> = []
     for _ in ai.config.categories { out.push(0) }
     for m in inbox.mails {
-        let .Some(name) = tag(ai, m.id) else { continue }
+        let .Some(name) = tag(ai, m) else { continue }
         if drain.categories.index_of(ai.config, name) is .Some(i) { out[i] += 1 }
     }
     out
@@ -145,7 +163,7 @@ pub fn select_category(ai: Ai, mut inbox: drain.inbox.Inbox, i: u64) -> u64 {
     let want = ai.config.categories[i].name.clone()
     let n: u64 = 0
     for at in 0..inbox.mails.len() {
-        if tag(ai, inbox.mails[at].id) is .Some(name) && name == want {
+        if tag(ai, inbox.mails[at]) is .Some(name) && name == want {
             inbox.mails[at].selected = true
             if n == 0 { inbox.cursor = at }
             n += 1
@@ -156,7 +174,7 @@ pub fn select_category(ai: Ai, mut inbox: drain.inbox.Inbox, i: u64) -> u64 {
 
 /// The footer note: progress while sorting, else the last error or message.
 pub fn footer(ai: Ai) -> str {
-    if ai.sorting { return "AI sorting ${ai.done}/${ai.total}" }
+    if ai.sorting { return "Sorting ${ai.pending} ${if ai.pending == 1 { "mail" } else { "mails" }}…" }
     if !ai.error.is_empty() { return ai.error.clone() }
     ai.notice.clone()
 }

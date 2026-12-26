@@ -1,0 +1,85 @@
+namespace drain.curl
+
+/// drain talks to Google and OpenRouter through `curl`, for the system's TLS. Everything, tokens
+/// and keys included, goes into a config file read from stdin (`-K -`), so nothing shows in `ps`.
+/// `-q` comes first so no `~/.curlrc` (which could log requests) applies.
+pub const ARGS: [str; 3] = ["-q", "-K", "-"]
+
+/// A config value in quotes, with the escapes curl's config files understand.
+pub fn quoted(v: str) -> str {
+    let out = v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
+    "\"$out\""
+}
+
+/// Only https, except to this machine, where the tests stand in for the server.
+priv fn protocol(url: str) -> str {
+    if url.starts_with("http://127.0.0.1:") { "proto = \"=http\"\nnoproxy = \"127.0.0.1\"\n" } else { "proto = \"=https\"\n" }
+}
+
+priv fn common(url: str, seconds: u64) -> str {
+    "silent\ngloboff\n${protocol(url)}connect-timeout = 15\nmax-time = $seconds\n"
+}
+
+/// No header at all without a token.
+priv fn bearer(token: str) -> str {
+    if token.is_empty() { return "" }
+    "header = ${quoted("Authorization: Bearer $token")}\n"
+}
+
+/// The line that prints the HTTP status after the body.
+priv fn status_line() -> str {
+    "write-out = \"\\n%{http_code}\"\n"
+}
+
+/// A GET with the status appended to the body.
+pub fn get(url: str, token: str) -> str {
+    "${common(url, 60)}${bearer(token)}${status_line()}url = ${quoted(url)}\n"
+}
+
+/// A POST of a form, which needs no token.
+pub fn post_form(url: str, body: str) -> str {
+    "${common(url, 60)}${status_line()}url = ${quoted(url)}\ndata = ${quoted(body)}\n"
+}
+
+/// A POST of JSON; an empty `token` sends no `Authorization` header.
+pub fn post_json(url: str, body: str, token: str) -> str {
+    post_json_within(url, body, token, 60)
+}
+
+/// `post_json` that gives up after `seconds`. `data-raw`, so a body is never read as a file name.
+pub fn post_json_within(url: str, body: str, token: str, seconds: u64) -> str {
+    "${common(url, seconds)}${bearer(token)}header = \"Content-Type: application/json\"\n${status_line()}url = ${quoted(url)}\ndata-raw = ${quoted(body)}\n"
+}
+
+/// Many GETs at once, the `i`th body written to `dir/i.json`. Rate limits are retried.
+pub fn get_many(urls: [str], dir: str, token: str) -> str {
+    let first = if urls.is_empty() { "" } else { urls[0].clone() }
+    let out = "${common(first, 60)}parallel\nparallel-max = 8\nretry = 3\n${bearer(token)}"
+    for i in 0..urls.len() {
+        out.push("url = ${quoted(urls[i])}\noutput = ${quoted(std.path.join(dir, "$i.json"))}\n")
+    }
+    out
+}
+
+pub struct Response {
+    /// 0 when no response arrived.
+    pub status: u64 = 0
+    pub body: str = ""
+}
+
+/// Splits what a `get` or `post` printed into the body and the status.
+pub fn response(out: str) -> Response {
+    let at = out.rfind("\n") catch { NotFound => return Response { status: 0 } }
+    let status = std.num.parse_u64(out[at + 1..].trim()) ?? 0
+    Response { status, body: out[0..at].clone() }
+}
+
+/// Why `curl` exited with `code`, in words.
+pub fn failure(code: u8) -> str {
+    match code {
+        6 => "couldn't resolve the host"
+        7 => "couldn't connect"
+        28 => "timed out"
+        _ => "curl exit $code"
+    }
+}

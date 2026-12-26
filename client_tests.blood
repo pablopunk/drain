@@ -1,0 +1,85 @@
+namespace drain.gmail
+
+priv fn client() -> Client {
+    Client { home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, loopback: drain.signin.Listener.new() }
+}
+
+/// Sends one request to the sign-in port, as the browser would, and returns the page it got.
+priv fn visit(mut c: Client, path: str) -> str needs { std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: c.loopback.port }
+    let made = try std.sys.Net.connect(addr, .None)
+    let .Ok(fd) = move made else { return "no connection" }
+    let _ = (try std.sys.Net.send(fd, std.bytes.of_str("GET $path HTTP/1.1\r\nHost: x\r\n\r\n"))).is_ok()
+    let until = std.sys.Clock.now() + 50_000_000
+    while std.sys.Clock.now() < until { serve(mut c) }
+    let got = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(fd, mut got, 4096) ?? 0
+        if n == 0 { break }
+    }
+    std.sys.Net.close_quiet(move fd)
+    got.to_str() ?? ""
+}
+
+test "the sign-in port ignores a wrong state and takes our refusal" {
+    provide { std.sys.Host } {
+        let c = client()
+        assert c.loopback.open().is_some()
+        c.state = "expected"
+        c.deadline = std.sys.Clock.now() + 60_000_000_000
+        let wrong = visit(mut c, "/?state=forged&code=abc")
+        assert wrong.starts_with("HTTP/1.1 400 ")
+        assert c.loopback.active()
+        assert c.events.is_empty()
+        let denied = visit(mut c, "/?error=access_denied&state=expected")
+        assert denied.contains("You can close this tab.")
+        assert !c.loopback.active()
+        let events = std.mem.take(mut c.events)
+        assert events.len() == 1
+        assert events[0] is .SignInNeeded(why) && why.contains("access_denied")
+        c.close()
+    }
+}
+
+test "an idle spare connection does not block the redirect" {
+    provide { std.sys.Host } {
+        let c = client()
+        assert c.loopback.open().is_some()
+        c.state = "expected"
+        c.deadline = std.sys.Clock.now() + 60_000_000_000
+        let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: c.loopback.port }
+        let made = try std.sys.Net.connect(addr, .None)
+        let .Ok(spare) = move made else {
+            assert false
+            c.close()
+            return
+        }
+        serve(mut c)
+        let denied = visit(mut c, "/?error=access_denied&state=expected")
+        assert denied.contains("You can close this tab.")
+        std.sys.Net.close_quiet(move spare)
+        c.close()
+    }
+}
+
+test "a background job is fed on stdin and read without waiting" {
+    provide { std.sys.Host } {
+        let started = try drain.job.start("cat", [], "hello")
+        let .Ok(job) = move started else {
+            assert false
+            return
+        }
+        let j = job
+        let out = ""
+        let until = std.sys.Clock.now() + 5_000_000_000
+        while std.sys.Clock.now() < until {
+            if j.poll() is .Some(done) {
+                assert done.code == 0
+                out = done.out.clone()
+                break
+            }
+        }
+        j.kill()
+        assert out == "hello"
+    }
+}

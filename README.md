@@ -6,7 +6,7 @@
 
 ![drain](docs/favicons.png)
 
-Prototype: the inbox is 30 fake emails, no real accounts yet. Written in [Blood](https://github.com/anomalyco/blood). Follows your Omarchy theme live.
+Prototype: your Gmail inbox (the newest 100), talked to directly with no server in between. Written in [Blood](https://github.com/anomalyco/blood). Follows your Omarchy theme live.
 
 ## Keys
 
@@ -16,9 +16,13 @@ Prototype: the inbox is 30 fake emails, no real accounts yet. Written in [Blood]
 
 Name your own categories (`C`), connect your own [OpenRouter](https://openrouter.ai) account (`c`), and drain tags each mail; `c` then selects a whole category so `e` archives it. It never archives by itself. While on, each mail's sender, subject and first 200 characters, plus your category names and descriptions, go from your computer to OpenRouter and the model's provider, with zero data retention requested. There is no drain server. Settings are in `~/.config/drain/categories.toml`.
 
+## Gmail
+
+Put a Google desktop OAuth client at `~/.config/drain/google-client.json`, then press `Enter` to sign in; `Ctrl+Shift+O` signs out. While the Google app is in Testing, you sign in again every 7 days. `drain --fake` shows 30 made-up emails instead.
+
 ## Install
 
-Needs Blood 0.0.24 and `wgpu-native` (AUR).
+Needs Blood 0.0.24, `wgpu-native` (AUR), `curl` and `secret-tool` (libsecret).
 
 ```sh
 bin/install

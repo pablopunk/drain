@@ -208,7 +208,6 @@ priv fn picker(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks) {
     }
     let left = s.inbox.len() - sorted
     para(mut v, "rest", "$left in no category", l.muted)
-    if s.ai.sorting { para(mut v, "sorting", "Still sorting: ${s.ai.done} of ${s.ai.total}", l.muted) }
 }
 
 priv fn manage(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks) {

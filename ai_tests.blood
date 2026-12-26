@@ -11,15 +11,15 @@ priv fn sorted() -> State {
     let s = State { inbox: drain.fake.inbox() }
     s.ai.set_config(drain.categories.Config { enabled: true, categories: [category("Receipts"), category("Work")] })
     s.ai.connected = true
-    answer(mut s, s.inbox.mails[1].id, "Receipts", 0.9)
-    answer(mut s, s.inbox.mails[3].id, "Receipts", 0.95)
-    answer(mut s, s.inbox.mails[4].id, "Work", 0.8)
-    answer(mut s, s.inbox.mails[5].id, "Receipts", 0.3)
+    answer(mut s, 1, "Receipts", 0.9)
+    answer(mut s, 3, "Receipts", 0.95)
+    answer(mut s, 4, "Work", 0.8)
+    answer(mut s, 5, "Receipts", 0.3)
     s
 }
 
-priv fn answer(mut s: State, id: u64, category: str, confidence: f64) {
-    let key = s.ai.key_for(id)
+priv fn answer(mut s: State, at: u64, category: str, confidence: f64) {
+    let key = s.ai.key_for(s.inbox.mails[at])
     s.ai.cache.insert(move key, drain.ai.Cached { category: category.clone(), confidence })
 }
 
@@ -37,7 +37,7 @@ test "AI is off by default: no tags, and c shows what would be sent" {
     let w = scene()
     let s = State { inbox: drain.fake.inbox() }
     assert !s.ai.on()
-    for m in s.inbox.mails { assert drain.ai.tag(s.ai, m.id).is_none() }
+    for m in s.inbox.mails { assert drain.ai.tag(s.ai, m).is_none() }
     press(mut w, mut s, char('c'), ui.Mods {})
     assert s.ai.screen == .Disclosure
     assert s.ai.todo.is_empty()
@@ -49,9 +49,9 @@ test "AI is off by default: no tags, and c shows what would be sent" {
 
 test "answers already cached show no tags once AI is off" {
     let s = sorted()
-    assert drain.ai.tag(s.ai, s.inbox.mails[1].id) == .Some("Receipts")
+    assert drain.ai.tag(s.ai, s.inbox.mails[1]) == .Some("Receipts")
     s.ai.config.enabled = false
-    assert drain.ai.tag(s.ai, s.inbox.mails[1].id).is_none()
+    assert drain.ai.tag(s.ai, s.inbox.mails[1]).is_none()
 }
 
 test "only Enter on the disclosure asks to connect" {
@@ -73,7 +73,7 @@ test "only Enter on the disclosure asks to connect" {
 
 test "tags follow the threshold, and counts follow the tags" {
     let s = sorted()
-    assert drain.ai.tag(s.ai, s.inbox.mails[5].id).is_none()
+    assert drain.ai.tag(s.ai, s.inbox.mails[5]).is_none()
     assert drain.ai.counts(s.ai, s.inbox) == [2, 1]
     s.ai.config.threshold = 0.2
     assert drain.ai.counts(s.ai, s.inbox) == [3, 1]
@@ -81,19 +81,19 @@ test "tags follow the threshold, and counts follow the tags" {
 
 test "editing the categories makes the cached answers stop counting" {
     let s = sorted()
-    let before = s.ai.key_for(1)
+    let before = s.ai.key_for(s.inbox.mails[1])
     s.ai.config.categories[1].description = "from colleagues"
     let config = drain.categories.Config { enabled: true, categories: s.ai.config.categories.clone() }
     s.ai.set_config(move config)
-    assert s.ai.key_for(1) != before
+    assert s.ai.key_for(s.inbox.mails[1]) != before
     assert drain.ai.counts(s.ai, s.inbox) == [0, 0]
 }
 
 test "the cache key holds the mail, the model and the definitions" {
-    assert drain.ai.cache_key(1, "a/b", "f1") != drain.ai.cache_key(2, "a/b", "f1")
-    assert drain.ai.cache_key(1, "a/b", "f1") != drain.ai.cache_key(1, "a/c", "f1")
-    assert drain.ai.cache_key(1, "a/b", "f1") != drain.ai.cache_key(1, "a/b", "f2")
-    assert drain.ai.cache_key(1, "a/b", "f1") == drain.ai.cache_key(1, "a/b", "f1")
+    assert drain.ai.cache_key("1", "a/b", "f1") != drain.ai.cache_key("2", "a/b", "f1")
+    assert drain.ai.cache_key("1", "a/b", "f1") != drain.ai.cache_key("1", "a/c", "f1")
+    assert drain.ai.cache_key("1", "a/b", "f1") != drain.ai.cache_key("1", "a/b", "f2")
+    assert drain.ai.cache_key("1", "a/b", "f1") == drain.ai.cache_key("1", "a/b", "f1")
 }
 
 test "c then Enter selects a whole category, e archives it and u brings it back" {
@@ -209,16 +209,57 @@ test "disconnecting takes two presses of D and turns AI off" {
     press(mut w, mut s, char('D'), ui.Mods { shift: true })
     assert !s.ai.on() && !s.ai.config.enabled
     assert s.ai.todo.len() == 1 && s.ai.todo[0] == .Disconnect
-    for m in s.inbox.mails { assert drain.ai.tag(s.ai, m.id).is_none() }
+    for m in s.inbox.mails { assert drain.ai.tag(s.ai, m).is_none() }
 }
 
 test "the footer shows progress, then errors" {
     let s = sorted()
     s.ai.sorting = true
-    s.ai.done = 12
-    s.ai.total = 30
+    s.ai.pending = 37
     s.ai.error = "Out of credits"
-    assert drain.ai.footer(s.ai) == "AI sorting 12/30"
+    assert drain.ai.footer(s.ai) == "Sorting 37 mails…"
+    s.ai.pending = 1
+    assert drain.ai.footer(s.ai) == "Sorting 1 mail…"
     s.ai.sorting = false
     assert drain.ai.footer(s.ai) == "Out of credits"
+}
+
+/// Two Gmail messages as one load numbers them: by their place in the list.
+priv fn loaded(first: str, second: str) -> Vec<drain.inbox.Mail> {
+    let mails: Vec<drain.inbox.Mail> = []
+    mails.push(drain.inbox.Mail { id: 1, gmail_id: first.clone(), from: "P", subject: "S", preview: "B", when: "09:00" })
+    mails.push(drain.inbox.Mail { id: 2, gmail_id: second.clone(), from: "P", subject: "S", preview: "B", when: "09:00" })
+    mails
+}
+
+test "a Gmail answer follows its message id across loads, not its place in the list" {
+    let s = State { inbox: drain.inbox.Inbox.new(loaded("18c2aa", "18c2bb")) }
+    s.ai.set_config(drain.categories.Config { enabled: true, categories: [category("Receipts")] })
+    s.ai.connected = true
+    answer(mut s, 0, "Receipts", 0.9)
+    assert s.ai.key_for(s.inbox.mails[0]).starts_with("gmail-18c2aa:")
+    // A newer message arrived, so the numbers moved.
+    s.inbox = drain.inbox.Inbox.new(loaded("18c2cc", "18c2aa"))
+    assert drain.ai.tag(s.ai, s.inbox.mails[0]).is_none()
+    assert drain.ai.tag(s.ai, s.inbox.mails[1]) == .Some("Receipts")
+    // The made-up inbox has no message ids and keeps its numbers.
+    let fake = drain.fake.inbox()
+    assert drain.ai.mail_key(fake.mails[0]) == "${fake.mails[0].id}"
+}
+
+test "losing the Google sign-in closes an open AI screen, and AI keys stay quiet after" {
+    let w = scene()
+    let s = sorted()
+    s.live = true
+    press(mut w, mut s, char('c'), ui.Mods {})
+    assert s.ai.screen == .Picker
+    apply_event(mut s, .SignInNeeded("Your Google sign-in expired: sign in again"))
+    assert !s.ai.open()
+    press(mut w, mut s, char('c'), ui.Mods {})
+    assert !s.ai.open()
+    // A sign-in to OpenRouter under way is cancelled too.
+    s.ai.screen = .Waiting
+    apply_event(mut s, .SignInNeeded(""))
+    assert !s.ai.open()
+    assert s.ai.todo.contains(.Cancel)
 }

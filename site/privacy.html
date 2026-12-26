@@ -46,16 +46,23 @@
 <h2>Sender icons (favicons)</h2>
 <p>To show an icon next to a sender, drain takes the domain of the sender's address and requests <code>apple-touch-icon.png</code>, then <code>favicon.ico</code>, over HTTPS <strong>directly from that domain</strong>. That website (and any site it redirects to) learns your IP address and that its icon was requested. No message content, address or subject is sent. Common personal mail providers such as gmail.com are skipped. No third-party icon service is used.</p>
 
-<h2>Optional AI features (not built yet, off by default)</h2>
-<p><strong>This feature does not exist today.</strong> If it is added, it stays off unless you turn it on, after drain shows you what will be sent and you agree.</p>
+<h2>Optional AI categories (off by default)</h2>
+<p>drain can sort your inbox into categories that you name. This is <strong>off by default</strong>, and nothing about your mail is sent until you enable it: drain first shows you what will be sent, you connect <strong>your own OpenRouter account</strong> (you sign in at OpenRouter in your browser, which gives drain an API key for your account), and you add at least one category.</p>
+<p>While it is on, drain sends one request for each mail in the loaded inbox (at most 100) that it has not sorted yet. Answers are cached, and a mail is sent again only if you change your categories or the model. Each request holds:</p>
 <ul>
-<li>You connect <strong>your own OpenRouter account and API key</strong>.</li>
-<li>For the messages being sorted, drain sends the <strong>sender, subject and a short snippet</strong>, plus the category names you defined, from your computer to <a href="https://openrouter.ai">OpenRouter</a>, which passes them to a model provider (planned model: <code>openai/gpt-6-luna-decisions</code>).</li>
-<li>The only purpose is to file mail into your categories and to preselect messages. You decide what happens to them.</li>
-<li>drain will ask OpenRouter to use only providers that offer zero data retention and do not collect data for training.</li>
+<li>the sender's <strong>name and email address</strong>;</li>
+<li>the <strong>subject</strong> (the first 200 characters at most);</li>
+<li>a <strong>snippet</strong> of the message preview (about 200 characters);</li>
+<li>your <strong>category names and descriptions</strong>.</li>
 </ul>
-<p>Those last points rely on OpenRouter and the model provider keeping their commitments. The developer of drain cannot verify or enforce them. What they do with your data, including any logging or safety retention, is governed by their terms and privacy policies and your OpenRouter account settings. See <a href="https://openrouter.ai/privacy">OpenRouter's privacy policy</a>.</p>
-<p>Turn the feature off at any time to stop further data being sent.</p>
+<p>Along with them go the name of the model (by default <code>openai/gpt-6-luna-decisions</code>), drain's fixed instruction to choose a category or none, and your OpenRouter key to authorize the request. Message bodies beyond the snippet, and attachments, are never sent.</p>
+<ul>
+<li>Requests go straight from your computer to <a href="https://openrouter.ai">OpenRouter</a>, which passes them to a model provider. The developer runs no server in between.</li>
+<li>Every request asks for <strong>zero data retention</strong> and refuses providers that collect data.</li>
+<li>The only purpose is to label your mail and preselect messages when you choose a category. You decide what happens to them; the AI never archives anything.</li>
+</ul>
+<p>Those commitments are OpenRouter's and the model provider's to keep. The developer of drain cannot verify or enforce them. What they do with your data, including any logging or safety retention, is governed by their terms and privacy policies and your OpenRouter account settings. See <a href="https://openrouter.ai/privacy">OpenRouter's privacy policy</a>.</p>
+<p>On your computer, your categories are saved in <code>~/.config/drain/categories.toml</code>, the answers (message identifier, category and confidence) are cached in <code>~/.cache/drain/categories.json</code>, and your OpenRouter key is kept in the operating system's keyring, or in a file only you can read if there is no keyring. Disconnecting in drain (<code>D</code> twice) turns the feature off, stops further data being sent, and deletes the key and the cached answers.</p>
 
 <h2>Sharing</h2>
 <p>The developer receives none of your Google data, so does not share or sell it. Data leaves your computer only to reach Google, the sender websites described under sender icons, and, if you turn on the AI feature, OpenRouter and its model provider.</p>

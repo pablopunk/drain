@@ -1,0 +1,51 @@
+namespace drain.mail
+
+// The seam between the window and a mail provider. The window only ever builds `Request`s and
+// reads `Event`s; a provider takes them through three calls that must never block, because the
+// window makes them between frames:
+//
+//     send(mut p, move request)   queue a request
+//     poll(mut p) -> Vec<Event>   move the work along, return what finished
+//     busy(p) -> bool             whether to keep polling
+//
+// Gmail (`drain.gmail.Client`) is the only one. These are plain functions rather than a trait
+// because Blood trait methods cannot use the network or spawn programs.
+
+/// What drain does to mail, in no provider's words.
+@derive(Copy, Eq)
+pub enum Action {
+    Archive, Unarchive, MarkRead, MarkUnread
+}
+
+/// One action on a set of messages, by the provider's own ids.
+pub struct Change {
+    pub action: Action
+    pub ids: Vec<str>
+}
+
+/// What the app asks of a mail provider.
+pub enum Request {
+    /// Look for a saved sign-in, and load the inbox if there is one.
+    Start
+    SignIn
+    CancelSignIn
+    /// Forget the saved sign-in.
+    SignOut
+    /// Load the inbox again.
+    Load
+    Apply(Change)
+}
+
+/// What a mail provider reports back.
+pub enum Event {
+    /// There is no usable sign-in. The text says why, or is empty on a first run.
+    SignInNeeded(str)
+    SignedIn
+    Progress(str)
+    Loaded { mails: Vec<drain.inbox.Mail>, more: bool }
+    LoadFailed(str)
+    /// The oldest `Apply` not yet answered went through.
+    Applied
+    ApplyFailed(str)
+    Warning(str)
+}

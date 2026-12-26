@@ -191,3 +191,104 @@ test "unread mails come first and keep their order" {
     let b = Inbox.new(move mails)
     assert ids(b) == [0, 3, 6, 1, 2, 4, 5, 7]
 }
+
+/// Like `sample`, but from a provider: every mail has an id there.
+priv fn remote(n: u64) -> Inbox {
+    let mails: Vec<Mail> = []
+    for i in 0..n {
+        mails.push(Mail { id: i, gmail_id: "g$i", from: "P", subject: "S$i", preview: "B", when: "09:00" })
+    }
+    Inbox.new(move mails)
+}
+
+priv fn expect_change(b: Inbox, action: drain.mail.Action, ids: Vec<str>) -> bool {
+    let .Some(c) = b.next_change() else { return false }
+    c.action == action && c.ids == ids
+}
+
+test "the made-up inbox leaves nothing to save" {
+    let b = sample(3)
+    assert b.archive() == 1
+    assert b.toggle_read() == 1
+    assert b.undo()
+    assert b.unsaved_count() == 0
+    assert b.next_change().is_none()
+}
+
+test "archive, read and undo each leave a change for the provider, in order" {
+    let b = remote(3)
+    b.mails[1].unread = false
+    b.select_all()
+    assert b.toggle_read() == 3
+    // Only the mails that changed are sent.
+    assert expect_change(b, .MarkRead, ["g0", "g2"])
+    b.saved()
+    assert b.undo()
+    assert expect_change(b, .MarkUnread, ["g0", "g2"])
+    b.saved()
+    b.clear_selection()
+    assert b.archive() == 1
+    assert b.undo()
+    assert b.unsaved_count() == 2
+    assert expect_change(b, .Archive, ["g0"])
+    b.saved()
+    assert expect_change(b, .Unarchive, ["g0"])
+    b.saved()
+    assert b.unsaved_count() == 0
+}
+
+test "a refused archive puts the mails back" {
+    let b = remote(4)
+    b.toggle_and_down()
+    b.toggle()
+    assert b.archive() == 2
+    assert b.revert() == 1
+    assert ids(b) == [0, 1, 2, 3]
+    assert b.archived == 0
+    assert !b.can_undo()
+    assert b.selected_count() == 0
+    assert b.unsaved_count() == 0
+}
+
+test "a refused change also drops the ones made after it, and keeps the cursor's mail" {
+    let b = remote(5)
+    assert b.archive() == 1
+    assert b.unsaved_count() == 1
+    b.saved()
+    b.down()
+    assert b.archive() == 1
+    assert b.toggle_read() == 1
+    b.bottom()
+    let here = current_id(b)
+    assert b.revert() == 2
+    assert ids(b) == [1, 2, 3, 4]
+    assert current_id(b) == here
+    for m in b.mails { assert m.unread }
+    // The first archive was confirmed and can still be undone.
+    assert b.archived == 1
+    assert b.undo()
+    assert ids(b) == [0, 1, 2, 3, 4]
+}
+
+test "a refused undo archives the mail again" {
+    let b = remote(3)
+    assert b.archive() == 1
+    b.saved()
+    assert b.undo()
+    assert b.revert() == 1
+    assert ids(b) == [1, 2]
+    assert b.archived == 1
+    assert b.can_undo()
+}
+
+test "a refused undo of an emptied inbox keeps the history" {
+    let b = remote(2)
+    b.select_all()
+    assert b.archive() == 2
+    b.saved()
+    assert b.undo()
+    assert b.revert() == 1
+    assert b.is_empty()
+    assert b.archived == 2
+    assert b.can_undo()
+}

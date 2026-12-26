@@ -108,7 +108,7 @@ test "with AI off nothing is sent, read from the keyring or tagged" {
         for _ in 0..20u64 { let _ = pump(mut n, mut ai, box) }
         assert n.in_flight() == 0
         assert untouched(server)
-        assert tag(ai, 7).is_none()
+        assert tag(ai, box.mails[0]).is_none()
         assert footer(ai) == ""
     }
 }
@@ -130,7 +130,7 @@ test "a mail is classified once, cached on disk, and tagged" {
 
         let _ = pump(mut n, mut ai, box)
         assert n.in_flight() == 1
-        assert ai.sorting && footer(ai) == "AI sorting 0/1"
+        assert ai.sorting && footer(ai) == "Sorting 1 mail…"
         let request = serve(server, "200 OK", "{\"answers\":{\"category\":{\"type\":\"choice\",\"choice\":\"c1\",\"confidence\":0.97}}}")?
         assert request.starts_with("POST /api/v1/decisions HTTP/1.1\r\n")
         assert request.contains("Authorization: Bearer sk-or-v1-feedface\r\n")
@@ -139,7 +139,7 @@ test "a mail is classified once, cached on disk, and tagged" {
         assert request.ends_with("\r\n\r\n$body")
 
         pump_until(mut n, mut ai, box) { _, flying => flying == 0 }
-        assert tag(ai, 7) == .Some("Receipts")
+        assert tag(ai, box.mails[0]) == .Some("Receipts")
         assert !ai.sorting
         assert untouched(server)
         let cached = std.sys.Fs.read_text(n.paths.cache)?
@@ -158,7 +158,7 @@ test "a mail is classified once, cached on disk, and tagged" {
         assert again.connected && !again.key_warning.is_empty()
         let _ = pump(mut n2, mut again, box)
         assert n2.in_flight() == 0
-        assert tag(again, 7) == .Some("Receipts")
+        assert tag(again, box.mails[0]) == .Some("Receipts")
     }
 }
 
@@ -237,7 +237,7 @@ test "sign-in: the callback's code is exchanged with the matching verifier and t
         let body = std.json.Cursor.new(bytes)
         assert body.field("code")?.as_str()? == "the-code"
         assert body.field("code_challenge_method")?.as_str()? == "S256"
-        assert drain.openrouter.challenge(body.field("code_verifier")?.as_str()?) == challenge
+        assert drain.signin.challenge(body.field("code_verifier")?.as_str()?) == challenge
 
         pump_until(mut n, mut ai, box) { a, _ => a.connected }
         assert ai.on()
@@ -285,14 +285,76 @@ test "requests that fail together count as one failure, and a refused mail is sk
         let ai = Ai { connected: true }
         ai.set_config(receipts(true))
         for i in 0..6u64 {
-            let key = ai.key_for(i)
-            let _ = classified(mut n, mut ai, key, drain.openrouter.Reply { status: 429 })
+            let key = cache_key("$i", ai.config.model, ai.fingerprint)
+            let _ = classified(mut n, mut ai, key, drain.curl.Response { status: 429 })
         }
         assert n.failures == 1 && !n.halted && ai.error.is_empty()
-        let key = ai.key_for(1)
-        let _ = classified(mut n, mut ai, key, drain.openrouter.Reply { status: 403 })
+        let key = cache_key("1", ai.config.model, ai.fingerprint)
+        let _ = classified(mut n, mut ai, key, drain.curl.Response { status: 403 })
         assert !n.halted && n.failed.contains(key)
-        let _ = classified(mut n, mut ai, key, drain.openrouter.Reply { status: 402 })
+        let _ = classified(mut n, mut ai, key, drain.curl.Response { status: 402 })
         assert n.halted && ai.error.starts_with("Out of OpenRouter credits")
+    }
+}
+
+/// `n` Gmail messages, numbered by their place as a load does.
+priv fn gmail_inbox(ids: Vec<str>) -> drain.inbox.Inbox {
+    let mails: Vec<drain.inbox.Mail> = []
+    for i in 0..ids.len() {
+        mails.push(drain.inbox.Mail { id: i + 1, gmail_id: ids[i].clone(), from: "P", subject: "S", preview: "B", when: "09:00" })
+    }
+    drain.inbox.Inbox.new(move mails)
+}
+
+test "only uncached mails of the loaded inbox are asked about, and the footer counts them" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-pending")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let server = mock()?
+        defer std.sys.Net.close_quiet(move server)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        n.decisions_url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/api/v1/decisions"
+        n.key = "sk-or-v1-feedface"
+        let ai = Ai { connected: true }
+        ai.set_config(receipts(true))
+        let ids: Vec<str> = []
+        for i in 0..10u64 { ids.push("18c$i") }
+        let box = gmail_inbox(ids)
+        for i in 0..3u64 {
+            let key = ai.key_for(box.mails[i])
+            ai.cache.insert(move key, Cached { category: "Receipts", confidence: 0.9 })
+        }
+        let _ = pump(mut n, mut ai, box)
+        assert n.in_flight() == PARALLEL
+        assert footer(ai) == "Sorting 7 mails…"
+    }
+}
+
+test "a Gmail answer is kept under the message id, so a reload asks nothing" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-gmail-key")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let server = mock()?
+        defer std.sys.Net.close_quiet(move server)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        n.decisions_url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/api/v1/decisions"
+        n.key = "sk-or-v1-feedface"
+        let ai = Ai { connected: true }
+        ai.set_config(receipts(true))
+        let box = gmail_inbox(["18c2aa"])
+        let _ = pump(mut n, mut ai, box)
+        let _ = serve(server, "200 OK", "{\"answers\":{\"category\":{\"type\":\"choice\",\"choice\":\"c1\",\"confidence\":0.97}}}")?
+        pump_until(mut n, mut ai, box) { _, flying => flying == 0 }
+        assert std.sys.Fs.read_text(n.paths.cache)?.contains("\"gmail-18c2aa:")
+
+        // The same message, second in the list this time, so with another number.
+        let again = gmail_inbox(["18c2aa"])
+        again.mails[0].id = 2
+        let _ = pump(mut n, mut ai, again)
+        assert n.in_flight() == 0
+        assert tag(ai, again.mails[0]) == .Some("Receipts")
+        assert untouched(server)
     }
 }
