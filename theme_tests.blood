@@ -1,0 +1,44 @@
+namespace drain.theme
+
+priv fn same(a: ui.Color, b: ui.Color) -> bool {
+    a.r == b.r && a.g == b.g && a.b == b.b
+}
+
+test "reads quoted, bare and commented colors" {
+    let p = parse("""
+        # A theme.
+        mode = "light"
+        background = "#eff1f5"
+        foreground = #4c4f69
+        accent = "#1e66f5" # blue
+        muted = #acb0be # grey
+        lighter_background = "#dce0e8"
+        """)
+    assert p.light
+    assert same(p.bg, ui.Color.from_rgb(0xeff1f5, 1.0))
+    assert same(p.text, ui.Color.from_rgb(0x4c4f69, 1.0))
+    assert same(p.accent, ui.Color.from_rgb(0x1e66f5, 1.0))
+    assert same(p.muted, ui.Color.over_srgb(ui.Color.from_rgb(0xacb0be, 1.0), p.text, 0.5))
+    assert same(p.surface, ui.Color.from_rgb(0xdce0e8, 1.0))
+}
+
+test "missing keys keep the fallback" {
+    let p = parse("accent = \"#cf8094\"\n")
+    let f = Palette.fallback()
+    assert !p.light
+    assert same(p.bg, f.bg)
+    assert same(p.accent, ui.Color.from_rgb(0xcf8094, 1.0))
+}
+
+test "ignores values that are not colors" {
+    let p = parse("background = \"rgba(1,2,3,0.5)\"\naccent = \"#12345\"\n")
+    let f = Palette.fallback()
+    assert same(p.bg, f.bg)
+    assert same(p.accent, f.accent)
+}
+
+test "hex takes both cases" {
+    assert hex("#FFd60a").is_some()
+    assert hex("ffd60a").is_none()
+    assert hex("#ffd60g").is_none()
+}

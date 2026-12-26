@@ -1,0 +1,193 @@
+namespace drain.inbox
+
+priv fn sample(n: u64) -> Inbox {
+    let mails: Vec<Mail> = []
+    for i in 0..n {
+        let from = if i % 3 == 0 { "News" } else { "Person $i" }
+        mails.push(Mail { id: i, from, subject: "Subject $i", preview: "Body $i", when: "09:00" })
+    }
+    Inbox.new(move mails)
+}
+
+priv fn current_id(b: Inbox) -> u64 {
+    if b.current() is .Some(m) { m.id } else { 999 }
+}
+
+priv fn ids(b: Inbox) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for m in b.mails { out.push(m.id) }
+    out
+}
+
+test "the cursor starts on the first mail" {
+    let b = sample(3)
+    assert b.cursor == 0
+    assert current_id(b) == 0
+}
+
+test "down and up stop at the ends" {
+    let b = sample(3)
+    b.up()
+    assert b.cursor == 0
+    b.down()
+    b.down()
+    b.down()
+    assert b.cursor == 2
+    b.up()
+    assert b.cursor == 1
+}
+
+test "top and bottom jump to the ends" {
+    let b = sample(5)
+    b.bottom()
+    assert b.cursor == 4
+    b.top()
+    assert b.cursor == 0
+}
+
+test "moving in an empty inbox keeps the cursor at zero" {
+    let b = sample(0)
+    b.down()
+    b.bottom()
+    b.move_by(-3)
+    b.extend(1)
+    assert b.cursor == 0
+    assert b.current().is_none()
+    assert b.archive() == 0
+}
+
+test "archive with nothing selected takes the mail under the cursor" {
+    let b = sample(3)
+    b.down()
+    assert b.archive() == 1
+    assert ids(b) == [0, 2]
+    assert b.archived == 1
+    assert b.cursor == 1
+}
+
+test "archiving the last row moves the cursor up" {
+    let b = sample(3)
+    b.bottom()
+    assert b.archive() == 1
+    assert b.cursor == 1
+    assert current_id(b) == 1
+}
+
+test "archiving repeatedly drains the whole inbox" {
+    let b = sample(4)
+    for _ in 0..4u64 { assert b.archive() == 1 }
+    assert b.is_empty()
+    assert b.archived == 4
+    assert b.archive() == 0
+}
+
+test "toggle and move marks a run of mails" {
+    let b = sample(5)
+    b.toggle_and_down()
+    b.toggle_and_down()
+    assert b.selected_count() == 2
+    assert b.cursor == 2
+    b.up()
+    b.toggle()
+    assert b.selected_count() == 1
+}
+
+test "extend grows the selection in both directions" {
+    let b = sample(6)
+    b.down()
+    b.extend(1)
+    b.extend(1)
+    assert b.selected_count() == 3
+    assert b.targets() == [1, 2, 3]
+    b.top()
+    b.extend(-1)
+    assert b.selected_count() == 4
+}
+
+test "select all, clear, and select by sender" {
+    let b = sample(7)
+    b.select_all()
+    assert b.selected_count() == 7
+    b.clear_selection()
+    assert b.selected_count() == 0
+    assert b.targets() == [0]
+    assert b.select_sender() == 3
+    assert b.targets() == [0, 3, 6]
+}
+
+test "bulk archive removes every selected mail and undo restores them all" {
+    let b = sample(7)
+    b.down()
+    b.toggle()
+    b.bottom()
+    b.toggle()
+    b.top()
+    b.down()
+    b.down()
+    b.down()
+    b.toggle()
+    assert b.archive() == 3
+    assert ids(b) == [0, 2, 4, 5]
+    assert b.archived == 3
+    assert b.cursor == 1
+    assert b.selected_count() == 0
+    assert b.undo()
+    assert ids(b) == [0, 1, 2, 3, 4, 5, 6]
+    assert b.archived == 0
+    assert b.cursor == 1
+    assert b.selected_count() == 3
+}
+
+test "archiving a sender's mails at the bottom leaves the cursor in range" {
+    let b = sample(4)
+    b.bottom()
+    assert b.select_sender() == 2
+    assert b.archive() == 2
+    assert ids(b) == [1, 2]
+    assert b.cursor == 0
+}
+
+test "toggle read marks all read, then all unread" {
+    let b = sample(3)
+    b.mails[1].unread = false
+    b.select_all()
+    assert b.toggle_read() == 3
+    for m in b.mails { assert !m.unread }
+    assert b.toggle_read() == 3
+    for m in b.mails { assert m.unread }
+}
+
+test "undo reverses a read change" {
+    let b = sample(3)
+    b.mails[1].unread = false
+    b.select_all()
+    assert b.toggle_read() == 3
+    assert b.undo()
+    assert b.mails[0].unread
+    assert !b.mails[1].unread
+    assert b.mails[2].unread
+}
+
+test "undo walks back through several actions in order" {
+    let b = sample(3)
+    assert b.archive() == 1
+    assert b.archive() == 1
+    assert b.archive() == 1
+    assert b.undo()
+    assert current_id(b) == 2
+    assert b.undo()
+    assert current_id(b) == 1
+    assert b.undo()
+    assert current_id(b) == 0
+    assert b.len() == 3
+    assert !b.undo()
+}
+
+test "unread mails come first and keep their order" {
+    let mails: Vec<Mail> = []
+    for i in 0..8 {
+        mails.push(Mail { id: i, from: "P", subject: "S", preview: "B", when: "09:00", unread: i % 3 == 0 })
+    }
+    let b = Inbox.new(move mails)
+    assert ids(b) == [0, 3, 6, 1, 2, 4, 5, 7]
+}

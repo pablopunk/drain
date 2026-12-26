@@ -1,0 +1,326 @@
+namespace drain
+
+/// The bold monospace face, registered at startup from fontconfig's `monospace` family, which
+/// Omarchy points at the font chosen with `omarchy font set`.
+pub const FACE_MONO_BOLD: u8 = ui.FACE_USER
+
+pub const ROW_H: f32 = 66.0
+pub const HEADER_H: f32 = 44.0
+pub const FOOTER_H: f32 = 30.0
+pub const TEXT_PT: f32 = 13.0
+/// The favicon or monogram beside each sender.
+pub const AVATAR: f32 = 24.0
+/// How far PageUp and PageDown move.
+pub const PAGE: i64 = 10
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Down, Up, Top, Bottom, PageDown, PageUp
+    Toggle, ExtendDown, ExtendUp, SelectAll, SelectSender
+    Archive, Read, Undo
+    Open, Help, Close, Quit
+}
+
+pub struct State {
+    pub inbox: drain.inbox.Inbox
+    pub pal: drain.theme.Palette = drain.theme.Palette.fallback()
+    /// Hyprland's window rounding, so small marks inside the window match its corners.
+    pub radius: f32 = 0.0
+    /// The mail under the cursor fills the window instead of the list.
+    pub reading: bool = false
+    pub help: bool = false
+    /// What the last action did, shown in the footer with the undo hint.
+    pub note: str = ""
+    /// The Crimson Mail app icon, uploaded once the window is open; none until then.
+    pub icon_small: ui.ImageId = ui.ImageId.none()
+    pub icon_large: ui.ImageId = ui.ImageId.none()
+    /// Favicons already on the GPU, by site (`github.com`). A site missing here gets a monogram.
+    pub favicons: Map<str, ui.ImageId> = Map.new()
+}
+
+priv fn count(n: u64, one: str) -> str {
+    if n == 1 { "1 $one" } else { "$n ${one}s" }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Down => s.inbox.down()
+        .Up => s.inbox.up()
+        .Top => s.inbox.top()
+        .Bottom => s.inbox.bottom()
+        .PageDown => s.inbox.move_by(PAGE)
+        .PageUp => s.inbox.move_by(-PAGE)
+        .Toggle => s.inbox.toggle_and_down()
+        .ExtendDown => s.inbox.extend(1)
+        .ExtendUp => s.inbox.extend(-1)
+        .SelectAll => s.inbox.select_all()
+        .SelectSender => { let _ = s.inbox.select_sender() }
+        .Archive => {
+            let n = s.inbox.archive()
+            if n > 0 { s.note = "Archived ${count(n, "mail")}" }
+            if s.inbox.is_empty() { s.reading = false }
+        }
+        .Read => {
+            let n = s.inbox.toggle_read()
+            if n > 0 { s.note = "Changed ${count(n, "mail")}" }
+        }
+        .Undo => {
+            if s.inbox.undo() { s.note = "Undone" }
+        }
+        .Open => s.reading = !s.reading && !s.inbox.is_empty()
+        .Help => s.help = !s.help
+        .Close => {
+            if s.help {
+                s.help = false
+            } else if s.reading {
+                s.reading = false
+            } else {
+                s.inbox.clear_selection()
+            }
+        }
+        .Quit => cmds.quit()
+    }
+}
+
+priv fn keys(mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    let ctrl = ui.Mods { cmd: true }
+    v.key(ui.KeyIn.Char { ch: 'j' }, none, .Down)
+    v.key(ui.KeyIn.Down, none, .Down)
+    v.key(ui.KeyIn.Char { ch: 'k' }, none, .Up)
+    v.key(ui.KeyIn.Up, none, .Up)
+    v.key(ui.KeyIn.Char { ch: 'g' }, none, .Top)
+    v.key(ui.KeyIn.Home, none, .Top)
+    v.key(ui.KeyIn.Char { ch: 'G' }, shift, .Bottom)
+    v.key(ui.KeyIn.Char { ch: 'G' }, none, .Bottom)
+    v.key(ui.KeyIn.End, none, .Bottom)
+    v.key(ui.KeyIn.PageDown, none, .PageDown)
+    v.key(ui.KeyIn.Char { ch: 'd' }, ctrl, .PageDown)
+    v.key(ui.KeyIn.PageUp, none, .PageUp)
+    v.key(ui.KeyIn.Char { ch: 'u' }, ctrl, .PageUp)
+    v.key(ui.KeyIn.Char { ch: 'x' }, none, .Toggle)
+    v.key(ui.KeyIn.Space, none, .Toggle)
+    v.key(ui.KeyIn.Char { ch: 'J' }, shift, .ExtendDown)
+    v.key(ui.KeyIn.Char { ch: 'J' }, none, .ExtendDown)
+    v.key(ui.KeyIn.Down, shift, .ExtendDown)
+    v.key(ui.KeyIn.Char { ch: 'K' }, shift, .ExtendUp)
+    v.key(ui.KeyIn.Char { ch: 'K' }, none, .ExtendUp)
+    v.key(ui.KeyIn.Up, shift, .ExtendUp)
+    v.key(ui.KeyIn.Char { ch: 'a' }, ctrl, .SelectAll)
+    v.key(ui.KeyIn.Char { ch: 's' }, none, .SelectSender)
+    v.key(ui.KeyIn.Char { ch: 'e' }, none, .Archive)
+    v.key(ui.KeyIn.Char { ch: 'y' }, none, .Archive)
+    v.key(ui.KeyIn.Char { ch: 'r' }, none, .Read)
+    v.key(ui.KeyIn.Char { ch: 'u' }, none, .Undo)
+    v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, .Undo)
+    v.key(ui.KeyIn.Enter, none, .Open)
+    v.key(ui.KeyIn.Char { ch: '?' }, shift, .Help)
+    v.key(ui.KeyIn.Char { ch: '?' }, none, .Help)
+    v.key(ui.KeyIn.Escape, none, .Close)
+    v.key(ui.KeyIn.Char { ch: 'q' }, none, .Quit)
+}
+
+/// The first rows that keep the cursor on screen: the list scrolls one row at a time once the
+/// cursor reaches the bottom.
+pub fn first_row(cursor: u64, rows: u64) -> u64 {
+    if rows == 0 || cursor < rows { 0 } else { cursor - rows + 1 }
+}
+
+/// `text` cut to `cols` monospace cells, with an ellipsis when it was longer.
+pub fn fit(text: str, cols: u64) -> str {
+    if text.len() <= cols { return text.clone() }
+    if cols < 2 { return "" }
+    let cut = text.floor_char_boundary(cols - 1)
+    let out = text[0..cut].trim()
+    out.push("…")
+    out
+}
+
+/// How many monospace cells fit in `w` points of `pt`-point text.
+priv fn cells(w: f32, pt: f32) -> u64 {
+    let n = w / (pt * 0.6)
+    if n < 0.0 { 0 } else { n.to_u64() }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = s.pal
+    // width() and height(), unlike vp(), rebuild the frame when the window is resized or tiled.
+    let vp = ui.Size { w: v.width(), h: v.height() }
+    let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
+    let bold = ui.Font.sized(TEXT_PT, FACE_MONO_BOLD)
+    let text = v.style(ui.Style { color: .Some(p.text), font: mono })
+    let strong = v.style(ui.Style { color: .Some(p.text), font: bold })
+    let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
+    let accent = v.style(ui.Style { color: .Some(p.accent), font: bold })
+    let root = v.style(ui.Style { bg: .Some(p.bg) })
+    let rule = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.35)) })
+    let picked = s.inbox.selected_count()
+
+    keys(mut v)
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            if !s.icon_small.is_none() { v.image("logo", ui.Size { w: 22.0, h: 22.0 }, s.icon_small) }
+            v.text("name", "drain", accent)
+            v.text("box", "Inbox", strong)
+            v.space()
+            if picked > 0 { v.text("picked", "$picked selected", accent) }
+            v.text("count", "${s.inbox.len()} left", muted)
+            if s.inbox.archived > 0 { v.text("done", "${s.inbox.archived} archived", muted) }
+        }
+        v.rect("rule-top", ui.Box { h: .Fixed(1.0), style: rule })
+        let body_h = vp.h - HEADER_H - FOOTER_H - 2.0
+        if s.help {
+            help(s, mut v, body_h)
+        } else if s.inbox.is_empty() {
+            empty(s, mut v, body_h)
+        } else if s.reading {
+            reader(s, mut v, body_h)
+        } else {
+            list(s, mut v, vp.w, body_h)
+        }
+        v.rect("rule-bottom", ui.Box { h: .Fixed(1.0), style: rule })
+        v.row("foot", ui.Box { h: .Fixed(FOOTER_H), align: .Center, gap: 18.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            if s.inbox.can_undo() && !s.note.is_empty() {
+                v.text("note", "${s.note} · u undo", text)
+            }
+            v.space()
+            let hints = if picked > 0 {
+                "e archive $picked  r read/unread  x toggle  esc clear"
+            } else if s.reading {
+                "e archive  r read/unread  esc back"
+            } else {
+                "x select  J/K extend  s sender  e archive  ? keys"
+            }
+            v.text("hints", hints, muted)
+        }
+    }
+}
+
+priv fn list(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let p = s.pal
+    let rows = (h / ROW_H).to_u64()
+    let first = first_row(s.inbox.cursor, rows)
+    let end = std.num.min(first + rows, s.inbox.len())
+    let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
+    let bold = ui.Font.sized(TEXT_PT, FACE_MONO_BOLD)
+    let text = v.style(ui.Style { color: .Some(p.text), font: mono })
+    let strong = v.style(ui.Style { color: .Some(p.text), font: bold })
+    let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
+    let at_cursor = v.style(ui.Style { bg: .Some(p.selected()) })
+    let chosen = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.10)) })
+    let chosen_cursor = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.28)) })
+    let bar = v.style(ui.Style { bg: .Some(p.accent) })
+    let dot = v.style(ui.Style { bg: .Some(p.accent), corners: .Circle })
+    let mark_r = std.num.min(3.0, s.radius)
+    let box_off = v.style(ui.Style { border_w: 1.5, border: .Some(p.muted), radius: mark_r })
+    let box_on = v.style(ui.Style { bg: .Some(p.accent), border_w: 1.5, border: .Some(p.accent), radius: mark_r })
+    let letter = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.aligned(12.0, FACE_MONO_BOLD, .Center) })
+    let tile = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.16)), radius: std.num.min(5.0, s.radius) })
+    let cols = cells(w - 80.0 - AVATAR - 14.0, TEXT_PT)
+    v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        for i in first..end {
+            let m = s.inbox.mails[i]
+            let here = i == s.inbox.cursor
+            let row = if here && m.selected { chosen_cursor } else if here { at_cursor } else if m.selected { chosen } else { ui.StyleId.none() }
+            v.row_ix(m.id, ui.Box { h: .Fixed(ROW_H), style: row }) { mut v =>
+                v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: if here { bar } else { ui.StyleId.none() } })
+                v.col("check", ui.Box { w: .Fixed(40.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.rect("box", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: if m.selected { box_on } else { box_off } })
+                }
+                v.col("avatar", ui.Box { w: .Fixed(AVATAR + 14.0), h: .Fill, justify: .Center }) { mut v =>
+                    avatar(s, mut v, m, letter, tile)
+                }
+                v.col("mail", ui.Box { h: .Fill, gap: 3.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 18.0, bottom: 0.0, specified: true } }) { mut v =>
+                    v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("from", fit(m.from, cols / 2), if m.unread { strong } else { text })
+                        v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: if m.unread { dot } else { ui.StyleId.none() } })
+                        v.space()
+                        v.text("when", m.when, muted)
+                    }
+                    v.text("subject", fit(m.subject, cols), if m.unread { strong } else { text })
+                    v.text("preview", fit(m.preview, cols), muted)
+                }
+            }
+        }
+    }
+}
+
+/// The sender's favicon, or the first letter of their name on a tinted square when there is
+/// none (personal addresses, unknown sites, or while it is still being fetched).
+priv fn avatar(s: State, mut v: ui.View<Msg>, m: drain.inbox.Mail, letter: ui.StyleId, tile: ui.StyleId) {
+    if drain.favicon.site(m.address) is .Some(site) {
+        if s.favicons.get_view(site) is .Some(id) {
+            v.image("favicon", ui.Size { w: AVATAR, h: AVATAR }, id)
+            return
+        }
+    }
+    v.col("monogram", ui.Box { w: .Fixed(AVATAR), h: .Fixed(AVATAR), align: .Center, justify: .Center, style: tile }) { mut v =>
+        v.text("letter", drain.favicon.monogram(m.from), letter)
+    }
+}
+
+/// The mail under the cursor, filling the window in place of the list.
+priv fn reader(s: State, mut v: ui.View<Msg>, h: f32) {
+    let p = s.pal
+    let .Some(m) = s.inbox.current() else { return }
+    let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
+    let strong = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
+    let title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(18.0, FACE_MONO_BOLD) })
+    let text = v.style(ui.Style { color: .Some(p.text), font: ui.Font { line_height: 21.0, ..mono } })
+    let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
+    v.col("reader", ui.Box { h: .Fixed(h), gap: 12.0, max_w: 760.0, pad: ui.Insets.xy(40.0, 32.0) }) { mut v =>
+        v.text_box("subject", m.subject, .Fill, .Hug, title)
+        v.row("meta", ui.Box { gap: 10.0 }) { mut v =>
+            v.text("from", m.from, strong)
+            v.space()
+            v.text("when", m.when, muted)
+        }
+        v.spacer("gap", .Fill, .Fixed(8.0))
+        v.text_box("body", m.preview, .Fill, .Hug, text)
+    }
+}
+
+priv fn empty(s: State, mut v: ui.View<Msg>, h: f32) {
+    let p = s.pal
+    let title = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(22.0, FACE_MONO_BOLD) })
+    let muted = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
+    v.col("empty", ui.Box { h: .Fixed(h), align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        if !s.icon_large.is_none() {
+            v.image("icon", ui.Size { w: 96.0, h: 96.0 }, s.icon_large)
+            v.spacer("icon-gap", .Fixed(1.0), .Fixed(8.0))
+        }
+        v.text("zero", "Inbox zero", title)
+        v.text("hint", if s.inbox.can_undo() { "u brings the last ones back" } else { "Nothing left to drain" }, muted)
+    }
+}
+
+const HELP_KEYS: [str; 16] = [
+    "j k ↓ ↑", "g G", "PgDn PgUp", "x Space", "J K", "Shift ↓ ↑", "s", "Ctrl+A", "Esc",
+    "e y", "r", "u Ctrl+Z", "Enter", "?", "Esc", "q",
+]
+const HELP_WHAT: [str; 16] = [
+    "next, previous", "first, last", "ten down, ten up", "select, then next", "extend selection",
+    "extend selection", "select everything from this sender", "select all", "clear selection",
+    "archive selected (or this one)", "read / unread", "undo the last action", "open, close",
+    "these keys", "close", "quit",
+]
+
+priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
+    let p = s.pal
+    let card = v.style(ui.Style { bg: .Some(p.surface), pad: ui.Insets.all(24.0), radius: s.radius })
+    let title = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
+    let text = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
+    let keycap = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
+    v.col("help", ui.Box { h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
+        v.col("card", ui.Box { w: .Hug, gap: 8.0, style: card }) { mut v =>
+            v.text("title", "Keys", title)
+            for i in 0..16u64 {
+                v.row_ix(i, ui.Box { gap: 16.0 }) { mut v =>
+                    v.text_box("key", HELP_KEYS[i], .Fixed(110.0), .Hug, keycap)
+                    v.text("what", HELP_WHAT[i], text)
+                }
+            }
+        }
+    }
+}

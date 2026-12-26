@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "name": "Crimson Mail",
+  "style": "mosaic",
+  "box": 32,
+  "grid": {
+    "pitch": 3,
+    "slant": 0,
+    "x": 2.5,
+    "y": 2.5
+  },
+  "dot": 2,
+  "dots": [],
+  "shapes": [
+    {
+      "id": "envelope",
+      "op": "add",
+      "corners": [
+        {
+          "x": 3,
+          "y": 7.5
+        },
+        {
+          "x": 29,
+          "y": 7.5
+        },
+        {
+          "x": 29,
+          "y": 24.5
+        },
+        {
+          "x": 3,
+          "y": 24.5
+        }
+      ],
+      "tone": 1
+    },
+    {
+      "id": "flap-seam",
+      "op": "add",
+      "corners": [
+        {
+          "x": 3,
+          "y": 8.5
+        },
+        {
+          "x": 5,
+          "y": 7.5
+        },
+        {
+          "x": 16,
+          "y": 15.5
+        },
+        {
+          "x": 27,
+          "y": 7.5
+        },
+        {
+          "x": 29,
+          "y": 8.5
+        },
+        {
+          "x": 16,
+          "y": 18.5
+        }
+      ],
+      "tone": 0,
+      "mono": "hole"
+    }
+  ],
+  "small": null,
+  "smallBelow": 24,
+  "colors": {
+    "mark": "#E3263F",
+    "accent": "#FF5965",
+    "menubar": "#E3263F"
+  },
+  "finish": "flat",
+  "tile": {
+    "shape": "squircle",
+    "from": "#350910",
+    "to": "#140407",
+    "glow": null,
+    "rim": true,
+    "cornerDots": true,
+    "scale": 0.92
+  },
+  "angles": [
+    26.6,
+    144,
+    36,
+    153.4,
+    37.6,
+    142.4,
+    33.7,
+    8.1,
+    158.2
+  ],
+  "stylePicked": true
+}

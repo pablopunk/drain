@@ -1,0 +1,43 @@
+namespace drain.fake
+
+priv fn mail(id: u64, from: str, address: str, subject: str, preview: str, when: str, unread: bool) -> drain.inbox.Mail {
+    drain.inbox.Mail { id, from: from.clone(), address: address.clone(), subject: subject.clone(), preview: preview.clone(), when: when.clone(), unread }
+}
+
+/// A made-up inbox for trying the feel of drain. The people and most companies are invented and
+/// use reserved `.example` domains; a few automated senders use real public sites (GitHub, Google,
+/// Arch Linux, Firefox) so their favicons can be seen. Every message is made up.
+pub fn inbox() -> drain.inbox.Inbox {
+    let m: Vec<drain.inbox.Mail> = []
+    m.push(mail(1, "Ada Moreno", "ada.moreno@gmail.com", "Lunch on Thursday?", "Hey! Are you free Thursday around 1? There's a new ramen place on the corner I've been meaning to try.", "09:41", true))
+    m.push(mail(2, "Parcelbox", "shipping@parcelbox.example", "Your order has shipped", "Order #48213 is on its way. Estimated delivery: Monday. Track your parcel from the app.", "09:12", true))
+    m.push(mail(3, "GitHub", "notifications@github.com", "main: 2 checks failed", "lint (ubuntu-latest) failed after 41s. test (macos-14) failed after 3m 12s. View the run for details.", "08:57", true))
+    m.push(mail(4, "Northwind Weekly", "hello@northwind.example", "Issue 212: the quiet web", "This week: why small sites are back, a field guide to RSS readers, and five tools we stopped using.", "08:30", false))
+    m.push(mail(5, "Jonas Ek", "jonas@proton.me", "Re: draft for the talk", "I read it twice. The middle section drags a bit, but the opening is great. Notes inline below.", "Yesterday", true))
+    m.push(mail(6, "Google Calendar", "calendar-notification@google.com", "Invitation: Planning sync", "Wed 14:00-14:30. Agenda: Q1 goals, hiring, the offsite. Join with the link in the event.", "Yesterday", false))
+    m.push(mail(7, "Bank of Elsewhere", "statements@elsewhere-bank.example", "Your statement is ready", "Your December statement is available to view in online banking. This is an automated message.", "Yesterday", false))
+    m.push(mail(8, "Mara Lind", "mara@fastmail.com", "Photos from the trip", "Finally uploaded them! The ones from the ridge came out way better than I expected.", "Tue", true))
+    m.push(mail(9, "Arch Linux Forums", "noreply@bbs.archlinux.org", "12 new replies in 'Tiling setups'", "Top reply: 'I went back to a single monitor and honestly my workspaces make more sense now.'", "Tue", false))
+    m.push(mail(10, "Hosting Co", "billing@hostingco.example", "Invoice INV-20931", "Your invoice for December is attached. Amount due: 12.00. It will be charged automatically on the 1st.", "Tue", false))
+    m.push(mail(11, "Ravi Shah", "ravi@hey.com", "Quick question about the API", "When you said the endpoint is idempotent, does that include the retries from the client library?", "Mon", true))
+    m.push(mail(12, "Library", "holds@library.example", "A hold is ready for pickup", "'The Long Way Round' is ready at the Central branch. It will be held for you until Saturday.", "Mon", false))
+    m.push(mail(13, "Firefox Accounts", "accounts@firefox.com", "New sign-in on Linux", "We noticed a new sign-in to your account from Firefox on Linux. If this was you, you can ignore this.", "Mon", false))
+    m.push(mail(14, "Sofia Reyes", "sofia.reyes@icloud.com", "Re: Re: apartment", "The landlord said yes to the 1st! I'll send the contract tonight so you can look it over.", "Sun", true))
+    m.push(mail(15, "GitHub", "noreply@github.com", "New release: v2.4.0", "Highlights: faster startup, a new config format, and fixes for 23 issues. Full changelog inside.", "Sun", false))
+    m.push(mail(16, "Gym", "members@gym.example", "Your membership renews soon", "Your yearly membership renews on 3 Jan. Want to switch to monthly? Reply before then.", "Sat", false))
+    m.push(mail(17, "Theo Park", "theo.park@gmail.com", "Board game night", "Saturday at mine, 7pm. Bring snacks if you can. Someone please bring the expansion this time.", "Sat", true))
+    m.push(mail(18, "Airline", "checkin@airline.example", "Check-in is open", "Flight 482 to Lisbon departs Fri 07:15. Check in now to choose your seat.", "Fri", false))
+    m.push(mail(19, "Newsletter of Things", "letters@things.example", "Ten things worth your time", "A long read about lighthouses, a short film about bread, and a playlist for rainy afternoons.", "Fri", false))
+    m.push(mail(20, "Lena Vogel", "lena@posteo.de", "Notes from today", "Thanks for the time today. Summary: we ship the beta on the 15th, docs follow a week later.", "Thu", false))
+    m.push(mail(21, "Shop", "cart@shop.example", "Items in your cart", "You left 2 items in your cart. They're still available, but we can't hold them forever.", "Thu", false))
+    m.push(mail(22, "GitHub", "notifications@github.com", "main: all checks passed", "All 14 checks passed in 6m 02s.", "Thu", false))
+    m.push(mail(23, "Kai Ito", "kai.ito@gmail.com", "Can you review my PR?", "It's mostly the migration. The tricky part is the rollback path, line 120 onward.", "Wed", true))
+    m.push(mail(24, "Podcast", "episodes@podcast.example", "New episode: Slow software", "We talk with a maintainer about keeping a tool small for ten years, and when to say no.", "Wed", false))
+    m.push(mail(25, "Utilities", "readings@utilities.example", "Meter reading reminder", "Please submit your meter reading by the end of the month to avoid an estimated bill.", "12 Dec", false))
+    m.push(mail(26, "Nina Castro", "nina.castro@outlook.com", "Recipe you asked for", "Here it is. The trick is to toast the spices first, and don't skip the lime at the end.", "11 Dec", false))
+    m.push(mail(27, "Conference", "tickets@conference.example", "Your ticket", "Thanks for registering. Your ticket and the venue map are attached. See you in March!", "10 Dec", false))
+    m.push(mail(28, "Domain registrar", "renewals@registrar.example", "Domain expires in 30 days", "example-garden.net expires on 9 Jan. Auto-renew is off. Renew now to keep it.", "9 Dec", false))
+    m.push(mail(29, "Omar Haddad", "omar.haddad@yahoo.com", "Old photos", "Found these while cleaning out the closet. Can you believe we had that haircut?", "8 Dec", false))
+    m.push(mail(30, "Survey", "survey@feedback.example", "How did we do?", "Tell us about your recent support conversation. It takes about two minutes.", "7 Dec", false))
+    drain.inbox.Inbox.new(move m)
+}

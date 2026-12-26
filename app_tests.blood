@@ -1,0 +1,136 @@
+namespace drain
+
+/// Opens drain's real `draw` and `on` with no window, as a 960 x 720 point scene.
+priv fn scene() -> ui.Scene<Msg> {
+    ui.Scene.open<Msg>(256, 960.0, 720.0)
+}
+
+priv fn press(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key, mods }, draw) { mut st, move m, move c =>
+        let cmds = move c
+        on(mut st, move m, mut cmds)
+        move cmds
+    }
+}
+
+priv fn char(c: u32) -> ui.KeyIn { ui.KeyIn.Char { ch: c } }
+
+test "j and k move the cursor through the window" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, char('j'), ui.Mods {})
+    assert s.inbox.cursor == 2
+    press(mut w, mut s, char('k'), ui.Mods {})
+    assert s.inbox.cursor == 1
+    press(mut w, mut s, ui.KeyIn.Down, ui.Mods {})
+    assert s.inbox.cursor == 2
+}
+
+test "G and g jump to the last and first mail" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('G'), ui.Mods { shift: true })
+    assert s.inbox.cursor == s.inbox.len() - 1
+    press(mut w, mut s, char('g'), ui.Mods {})
+    assert s.inbox.cursor == 0
+}
+
+test "e archives and u brings it back" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    let before = s.inbox.len()
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.inbox.len() == before - 1
+    assert s.note == "Archived 1 mail"
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert s.inbox.len() == before
+    assert s.inbox.archived == 0
+}
+
+test "thirty presses of e clear the fake inbox" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    for _ in 0..30u64 { press(mut w, mut s, char('e'), ui.Mods {}) }
+    assert s.inbox.is_empty()
+    assert s.inbox.archived == 30
+    press(mut w, mut s, char('z'), ui.Mods { cmd: true })
+    assert s.inbox.len() == 1
+}
+
+test "x marks mails one by one and e archives them together" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('x'), ui.Mods {})
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, ui.KeyIn.Space, ui.Mods {})
+    assert s.inbox.selected_count() == 2
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.inbox.len() == 28
+    assert s.note == "Archived 2 mails"
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert s.inbox.len() == 30
+    assert s.inbox.selected_count() == 2
+}
+
+test "Shift with a movement key extends the selection" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('J'), ui.Mods { shift: true })
+    press(mut w, mut s, ui.KeyIn.Down, ui.Mods { shift: true })
+    assert s.inbox.selected_count() == 3
+    press(mut w, mut s, char('K'), ui.Mods { shift: true })
+    assert s.inbox.selected_count() == 3
+    assert s.inbox.cursor == 1
+}
+
+test "s selects a sender's mails, escape clears, ctrl+a takes everything" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, char('s'), ui.Mods {})
+    assert s.inbox.selected_count() == 3
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    assert s.inbox.selected_count() == 0
+    press(mut w, mut s, char('a'), ui.Mods { cmd: true })
+    assert s.inbox.selected_count() == 30
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.inbox.is_empty()
+}
+
+test "r marks the selection read" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('x'), ui.Mods {})
+    press(mut w, mut s, char('x'), ui.Mods {})
+    press(mut w, mut s, char('r'), ui.Mods {})
+    assert !s.inbox.mails[0].unread
+    assert !s.inbox.mails[1].unread
+    assert s.note == "Changed 2 mails"
+}
+
+test "enter opens the mail in place of the list and escape goes back" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.reading
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    assert !s.reading
+}
+
+test "the list scrolls to keep the cursor on screen" {
+    assert first_row(0, 10) == 0
+    assert first_row(9, 10) == 0
+    assert first_row(10, 10) == 1
+    assert first_row(29, 10) == 20
+    assert first_row(5, 0) == 0
+}
+
+test "fit cuts long text with an ellipsis" {
+    assert fit("short", 10) == "short"
+    assert fit("a longer subject line", 10) == "a longer…"
+    assert fit("abc", 1) == ""
+}

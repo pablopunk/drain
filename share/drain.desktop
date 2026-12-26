@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=drain
+GenericName=Email
+Comment=Get through your inbox from the keyboard
+Exec=drain
+Icon=drain
+Terminal=false
+Categories=Network;Email;
+StartupWMClass=drain

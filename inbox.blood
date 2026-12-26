@@ -1,0 +1,221 @@
+namespace drain.inbox
+
+/// One message as the list shows it: who sent it, what it is about, and a plain-text glimpse.
+pub struct Mail {
+    pub id: u64
+    /// The sender's display name.
+    pub from: str
+    /// The sender's address, which picks the favicon.
+    pub address: str = ""
+    pub subject: str
+    pub preview: str
+    /// Already formatted for the list ("09:41", "Tue", "3 Dec").
+    pub when: str
+    pub unread: bool = true
+    /// Marked for the next bulk action.
+    pub selected: bool = false
+}
+
+/// A mail taken out of the list, with the position it held before the action.
+priv struct Taken {
+    mail: Mail
+    at: u64
+}
+
+/// A mail whose read state an action changed, and the state it had before.
+@derive(Copy)
+priv struct Marked {
+    id: u64
+    was_unread: bool
+}
+
+/// One undoable action. A bulk action is one step, so one undo reverses all of it.
+priv enum Step {
+    Archived(Vec<Taken>)
+    Read(Vec<Marked>)
+}
+
+/// The inbox being drained: what is left, where the cursor is, what is selected, and what can
+/// be undone.
+pub struct Inbox {
+    pub mails: Vec<Mail>
+    pub cursor: u64 = 0
+    /// How many mails have been archived and not undone.
+    pub archived: u64 = 0
+    priv history: Vec<Step> = []
+}
+
+/// Unread mails go first; each group keeps its incoming order.
+pub fn Inbox.new(move mails: Vec<Mail>) -> Inbox {
+    mails.sort_by_key { m => if m.unread { 0u8 } else { 1u8 } }
+    Inbox { mails }
+}
+
+pub fn Inbox.len(b: Inbox) -> u64 { b.mails.len() }
+
+pub fn Inbox.is_empty(b: Inbox) -> bool { b.mails.is_empty() }
+
+pub fn Inbox.can_undo(b: Inbox) -> bool { !b.history.is_empty() }
+
+pub fn Inbox.current(b: Inbox) -> Option<view Mail> from { b } { b.mails.get_view(b.cursor) }
+
+// Moving
+
+pub fn Inbox.down(mut b: Inbox) { b.move_by(1) }
+
+pub fn Inbox.up(mut b: Inbox) { b.move_by(-1) }
+
+pub fn Inbox.top(mut b: Inbox) { b.cursor = 0 }
+
+pub fn Inbox.bottom(mut b: Inbox) {
+    b.cursor = if b.mails.is_empty() { 0 } else { b.mails.len() - 1 }
+}
+
+/// Moves the cursor by `delta` rows, stopping at the first and last mail.
+pub fn Inbox.move_by(mut b: Inbox, delta: i64) {
+    if b.mails.is_empty() {
+        b.cursor = 0
+        return
+    }
+    let last = (b.mails.len() - 1).to_i64()
+    let next = std.num.clamp(b.cursor.to_i64() + delta, 0, last)
+    b.cursor = next.to_u64()
+}
+
+// Selecting
+
+pub fn Inbox.selected_count(b: Inbox) -> u64 {
+    let n: u64 = 0
+    for m in b.mails { if m.selected { n += 1 } }
+    n
+}
+
+/// Flips the mail under the cursor in or out of the selection.
+pub fn Inbox.toggle(mut b: Inbox) {
+    if b.cursor < b.mails.len() { b.mails[b.cursor].selected = !b.mails[b.cursor].selected }
+}
+
+/// Flips the mail under the cursor and moves on, so tapping one key marks a run of mails.
+pub fn Inbox.toggle_and_down(mut b: Inbox) {
+    b.toggle()
+    b.down()
+}
+
+/// Selects the mail under the cursor, moves by `delta`, and selects that one too: Shift with
+/// a movement key grows the selection the way it does in a file manager.
+pub fn Inbox.extend(mut b: Inbox, delta: i64) {
+    if b.mails.is_empty() { return }
+    b.mails[b.cursor].selected = true
+    b.move_by(delta)
+    b.mails[b.cursor].selected = true
+}
+
+pub fn Inbox.select_all(mut b: Inbox) {
+    for m in mut b.mails { m.selected = true }
+}
+
+pub fn Inbox.clear_selection(mut b: Inbox) {
+    for m in mut b.mails { m.selected = false }
+}
+
+/// Adds every mail from the sender under the cursor to the selection: the quick way to clear
+/// out a newsletter or a bot.
+pub fn Inbox.select_sender(mut b: Inbox) -> u64 {
+    let .Some(cur) = b.mails.get_view(b.cursor) else { return 0 }
+    let from = cur.from.clone()
+    let n: u64 = 0
+    for m in mut b.mails {
+        if m.from == from {
+            m.selected = true
+            n += 1
+        }
+    }
+    n
+}
+
+/// The rows an action applies to: the selection, or the mail under the cursor when nothing is
+/// selected. In ascending order.
+pub fn Inbox.targets(b: Inbox) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..b.mails.len() { if b.mails[i].selected { out.push(i) } }
+    if out.is_empty() && b.cursor < b.mails.len() { out.push(b.cursor) }
+    out
+}
+
+// Acting
+
+/// Archives the selection, or the mail under the cursor. The cursor stays where the first
+/// archived mail was, which now holds the next one, so pressing archive repeatedly clears the
+/// list from the cursor down. Returns how many mails were archived.
+pub fn Inbox.archive(mut b: Inbox) -> u64 {
+    let rows = b.targets()
+    if rows.is_empty() { return 0 }
+    let first = rows[0]
+    let taken: Vec<Taken> = []
+    // Remove from the bottom up so the rows still to remove keep their positions.
+    let k = rows.len()
+    while k > 0 {
+        k -= 1
+        let at = rows[k]
+        let mail = b.mails.remove(at) catch { NotFound => continue }
+        taken.push(Taken { mail, at })
+    }
+    taken.reverse()
+    let n = taken.len()
+    b.archived += n
+    b.history.push(.Archived(move taken))
+    b.cursor = first
+    b.clamp_cursor()
+    n
+}
+
+/// Marks the selection, or the mail under the cursor, as read, or as unread when every one of
+/// them is read already. Returns how many mails changed.
+pub fn Inbox.toggle_read(mut b: Inbox) -> u64 {
+    let rows = b.targets()
+    if rows.is_empty() { return 0 }
+    let any_unread = false
+    for i in rows { if b.mails[i].unread { any_unread = true } }
+    let marks: Vec<Marked> = []
+    for i in rows {
+        marks.push(Marked { id: b.mails[i].id, was_unread: b.mails[i].unread })
+        b.mails[i].unread = !any_unread
+    }
+    let n = marks.len()
+    b.history.push(.Read(move marks))
+    n
+}
+
+/// Reverses the last action, a whole bulk action at once. Archived mails return to their rows,
+/// still selected if they were, and the cursor moves onto the first of them.
+pub fn Inbox.undo(mut b: Inbox) -> bool {
+    let step = b.history.pop() catch { NotFound => return false }
+    match move step {
+        .Archived(taken) => {
+            let first: Option<u64> = .None
+            // Positions were recorded top-down before removal, so inserting in that order puts
+            // every mail back where it was.
+            for t in move taken {
+                let at = std.num.min(t.at, b.mails.len())
+                if first.is_none() { first = .Some(at) }
+                b.mails.insert(at, t.mail) catch { NotFound => continue }
+                b.archived -= 1
+            }
+            if first is .Some(at) { b.cursor = at }
+        }
+        .Read(marks) => {
+            for mk in marks {
+                for m in mut b.mails { if m.id == mk.id { m.unread = mk.was_unread } }
+            }
+        }
+    }
+    true
+}
+
+priv fn Inbox.clamp_cursor(mut b: Inbox) {
+    if b.mails.is_empty() {
+        b.cursor = 0
+    } else if b.cursor >= b.mails.len() {
+        b.cursor = b.mails.len() - 1
+    }
+}

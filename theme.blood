@@ -1,0 +1,94 @@
+namespace drain.theme
+
+/// The colors drain draws with, taken from the current Omarchy theme's `colors.toml`.
+@derive(Copy)
+pub struct Palette {
+    pub light: bool = false
+    pub bg: ui.Color
+    /// A slightly raised surface: the preview pane and the help card.
+    pub surface: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+}
+
+/// Omarchy's default dark look, used when no theme file can be read.
+pub fn Palette.fallback() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0x121212, 1.0)
+        surface: ui.Color.from_rgb(0x1e1e1e, 1.0)
+        text: ui.Color.from_rgb(0xbebebe, 1.0)
+        muted: ui.Color.from_rgb(0x8a8a8d, 1.0)
+        accent: ui.Color.from_rgb(0xffd60a, 1.0)
+    }
+}
+
+/// The row under the cursor: the accent laid lightly over the background.
+pub fn Palette.selected(p: Palette) -> ui.Color {
+    ui.Color.over_srgb(p.bg, p.accent, if p.light { 0.16 } else { 0.20 })
+}
+
+/// Where Omarchy keeps the theme in use.
+pub fn path(home: str) -> str {
+    std.path.join(home, ".local/state/omarchy/current/theme/colors.toml")
+}
+
+/// Reads a `colors.toml`. Keys the file lacks keep the fallback's colors, so a partial or
+/// hand-written theme still gives a readable window.
+pub fn parse(text: str) -> Palette {
+    let p = Palette.fallback()
+    let lighter: Option<ui.Color> = .None
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let eq = line.find("=") catch { NotFound => continue }
+        let key = line[0..eq].trim()
+        let value = unquote(line[eq + 1..].trim())
+        if key == "mode" {
+            p.light = value == "light"
+            continue
+        }
+        let .Some(c) = hex(value) else { continue }
+        match key {
+            "background" => p.bg = c
+            "lighter_background" => lighter = .Some(c)
+            "foreground" => p.text = c
+            "muted" => p.muted = c
+            "accent" => p.accent = c
+            _ => {}
+        }
+    }
+    p.surface = lighter ?? ui.Color.over_srgb(p.bg, p.text, 0.05)
+    // Light themes pick `muted` for borders and disabled text; on a pale background it is too
+    // faint for the glimpse line, so pull it toward the text color.
+    if p.light { p.muted = ui.Color.over_srgb(p.muted, p.text, 0.5) }
+    p
+}
+
+/// `"#abc123" # note` -> `#abc123`: theme files quote values or not, with or without a comment.
+priv fn unquote(v: str) -> str {
+    if v.starts_with("\"") {
+        let end = v.find_from("\"", 1) catch { NotFound => return v[1..] }
+        return v[1..end]
+    }
+    let hash = v.find_from("#", 1) catch { NotFound => return v.clone() }
+    v[0..hash].trim()
+}
+
+/// `#rrggbb` as a color, or `.None` for anything else.
+pub fn hex(v: str) -> Option<ui.Color> {
+    if v.len() != 7 || !v.starts_with("#") { return .None }
+    let rgb: u32 = 0
+    for i in 1..7u64 {
+        let .Some(d) = digit(v.byte(i)) else { return .None }
+        rgb = rgb * 16 + d
+    }
+    .Some(ui.Color.from_rgb(rgb, 1.0))
+}
+
+priv fn digit(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u32() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u32() + 10) }
+    .None
+}

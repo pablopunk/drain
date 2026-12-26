@@ -1,0 +1,157 @@
+namespace drain
+
+priv fn read_palette(home: str) -> drain.theme.Palette needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(drain.theme.path(home)) ?? ""
+    drain.theme.parse(text)
+}
+
+/// Omarchy rewrites this file on every theme switch, so a change in it means "read the colors again".
+priv fn generation(home: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(std.path.join(home, ".local/state/omarchy/current/theme.generation")) ?? ""
+}
+
+/// Hyprland's `decoration:rounding`, or 0 (sharp, Omarchy's default) when it can't be asked.
+priv fn rounding() -> f32 needs { std.sys.Process } {
+    let cmd = std.sys.command("hyprctl")
+    std.sys.arg(mut cmd, "getoption")
+    std.sys.arg(mut cmd, "decoration:rounding")
+    let .Some(out) = (try std.sys.Process.run(cmd)).ok() else { return 0.0 }
+    for line in out.stdout.lines() {
+        let l = line.trim()
+        if l.starts_with("int:") {
+            let n = std.num.parse_u64(l[4..].trim()) ?? 0
+            return std.num.min(n, 24).to_f32()
+        }
+    }
+    0.0
+}
+
+/// The family fontconfig's `monospace` alias resolves to: Omarchy's font, set with `omarchy font set`.
+/// Registering a face needs the real family name; the alias alone falls back to a sans face.
+priv fn monospace_family() -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("fc-match")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "%{family[0]}")
+    std.sys.arg(mut cmd, "monospace")
+    let .Some(out) = (try std.sys.Process.run(cmd)).ok() else { return "monospace" }
+    let name = out.stdout.trim()
+    if name.is_empty() { "monospace" } else { name }
+}
+
+/// Where fetched favicons are kept between runs.
+priv fn favicon_dir(home: str) -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("XDG_CACHE_HOME") ?? std.path.join(home, ".cache")
+    std.path.join(base, "drain/favicons")
+}
+
+/// The sites in the inbox worth a favicon, each once.
+priv fn favicon_sites(b: drain.inbox.Inbox) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in b.mails {
+        let .Some(site) = drain.favicon.site(m.address) else { continue }
+        if drain.favicon.fetchable(site) && !out.contains(site) { out.push(site) }
+    }
+    out
+}
+
+/// Starts fetching the icons the cache lacks and returns at once: the shell puts each `curl` in
+/// the background, and the window picks up the files as they land.
+priv fn fetch_favicons(dir: str, sites: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
+    if sites.is_empty() { return }
+    let made = (try std.sys.Fs.make_dir_all(dir)).is_ok()
+    if !made { return }
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, drain.favicon.FETCH_SCRIPT)
+    std.sys.arg(mut cmd, "drain-favicons")
+    std.sys.arg(mut cmd, dir)
+    for site in sites { std.sys.arg(mut cmd, site) }
+    // A failure here only means monograms instead of favicons.
+    let _ = (try std.sys.Process.run(cmd)).ok()
+}
+
+/// Reads a cached favicon for `site`, if one has arrived. `.Some(None)` means the site has none
+/// and the monogram stays; `.None` means nothing has arrived yet.
+priv fn cached_favicon(dir: str, site: str) -> Option<Option<image.Image>> needs { std.sys.Fs } {
+    for ext in ["png", "ico"] {
+        let path = std.path.join(dir, "$site.$ext")
+        if std.sys.Fs.exists(path) ?? false {
+            let bytes = std.sys.Fs.read(path) ?? []
+            let .Some(img) = drain.favicon.decode(bytes) else { return .Some(.None) }
+            return .Some(.Some(drain.favicon.shrink(move img, 64)))
+        }
+    }
+    if std.sys.Fs.exists(std.path.join(dir, "$site.none")) ?? false { return .Some(.None) }
+    .None
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let home = std.sys.Env.var("HOME") ?? ""
+        let state = State { inbox: drain.fake.inbox(), pal: read_palette(home), radius: rounding() }
+        let seen = generation(home)
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        // Wake once a second while idle to notice a theme switch. Omarchy has no event for it
+        // that a ui app can wait on yet; the read is a 24-byte file.
+        r.set_idle_wait_ms(1000)
+        r.font(FACE_MONO_BOLD, monospace_family(), 3)
+        let icons_up = false
+        let favicons = favicon_dir(home)
+        let waiting = favicon_sites(state.inbox)
+        fetch_favicons(favicons, waiting.clone())
+        // Stop looking for favicons that never arrive after about a minute of idle wakeups.
+        let favicon_turns: u64 = 0
+        while r.next(
+            mut state,
+            { _, mut sh => sh.window(ui.app.MAIN, "drain", 960.0, 720.0) },
+            { _, s, mut v => draw(s, mut v) },
+            { mut s, move m, mut c => on(mut s, move m, mut c) },
+        ) {
+            // Images go to the GPU, so they can only be uploaded once the window exists.
+            if !icons_up && r.is_open(ui.app.MAIN) {
+                let small = ui.ImageId.none()
+                let large = ui.ImageId.none()
+                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                    small = w.upload_image(drain.icon.SMALL, drain.icon.SMALL_SIZE, drain.icon.SMALL_SIZE)
+                    large = w.upload_image(drain.icon.LARGE, drain.icon.LARGE_SIZE, drain.icon.LARGE_SIZE)
+                }
+                state.icon_small = small
+                state.icon_large = large
+                icons_up = true
+                r.invalidate_all()
+            }
+            if icons_up && !waiting.is_empty() && favicon_turns < 90 {
+                favicon_turns += 1
+                let still: Vec<str> = []
+                let added = false
+                for site in waiting {
+                    match cached_favicon(favicons, site) {
+                        .None => still.push(site.clone())
+                        .Some(found) => {
+                            if found is .Some(img) {
+                                let id = ui.ImageId.none()
+                                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                                    id = w.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64())
+                                }
+                                if !id.is_none() {
+                                    state.favicons.insert(site.clone(), id)
+                                    added = true
+                                }
+                            }
+                        }
+                    }
+                }
+                waiting = still
+                if added { r.invalidate_all() }
+            }
+            let now = generation(home)
+            if now != seen {
+                seen = now
+                state.pal = read_palette(home)
+                r.invalidate_all()
+            }
+        }
+        if r.open_error_count() > 0 { 2 } else { 0 }
+    }
+}

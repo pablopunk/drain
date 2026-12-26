@@ -1,0 +1,64 @@
+namespace drain.favicon
+
+test "site keeps the registrable part of the domain" {
+    assert site("notifications@github.com") == .Some("github.com")
+    assert site("noreply@bbs.archlinux.org") == .Some("archlinux.org")
+    assert site("News <hello@Mail.Example.CO.UK>") == .None
+    assert site("hello@mail.example.co.uk") == .Some("example.co.uk")
+    assert site("Someone@GMAIL.com") == .Some("gmail.com")
+}
+
+test "site refuses addresses that are not safe to use as a name" {
+    assert site("no-at-sign") == .None
+    assert site("a@localhost") == .None
+    assert site("a@evil.com;rm -rf ~") == .None
+    assert site("a@.com") == .None
+    assert site("a@x..com") == .None
+    assert site("a@$(id).com") == .None
+}
+
+test "personal providers and reserved names are not fetched" {
+    assert !fetchable("gmail.com")
+    assert !fetchable("proton.me")
+    assert !fetchable("parcelbox.example")
+    assert fetchable("github.com")
+}
+
+test "monogram takes the first letter or digit, upper case" {
+    assert monogram("ada Moreno") == "A"
+    assert monogram("  42 things") == "4"
+    assert monogram("Řehoř") == "Ř"
+    assert monogram("- . -") == "?"
+    assert monogram("") == "?"
+}
+
+test "decode reads a 32-bit ICO" {
+    // One 2x1 image: a 40-byte header, then two BGRA pixels on one row, then the AND mask.
+    let b: Vec<u8> = [0, 0, 1, 0, 1, 0]
+    let dir: [u8; 16] = [2, 1, 0, 0, 1, 0, 32, 0, 52, 0, 0, 0, 22, 0, 0, 0]
+    for x in dir { b.push(x) }
+    let dib: [u8; 40] = [40, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for x in dib { b.push(x) }
+    let px: [u8; 12] = [1, 2, 3, 255, 4, 5, 6, 128, 0, 0, 0, 0]
+    for x in px { b.push(x) }
+    let .Some(img) = decode(b) else { assert false; return }
+    assert img.w == 2 && img.h == 1
+    assert img.pixels == [3, 2, 1, 255, 6, 5, 4, 128]
+}
+
+test "decode refuses what it can't read" {
+    let junk: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8]
+    assert decode(junk).is_none()
+    let short_ico: Vec<u8> = [0, 0, 1, 0, 5, 0]
+    assert decode(short_ico).is_none()
+}
+
+test "shrink averages blocks down to the limit" {
+    let px: Vec<u8> = []
+    for i in 0..16u64 { px.push(if i % 4 == 3 { 255 } else { (i * 10).to_u8() }) }
+    let img = shrink(image.Image { w: 2, h: 2, pixels: px }, 1)
+    assert img.w == 1 && img.h == 1
+    assert img.pixels == [60, 70, 80, 255]
+    let small = shrink(image.Image { w: 2, h: 2, pixels: [] }, 8)
+    assert small.w == 2
+}
