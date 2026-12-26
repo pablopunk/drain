@@ -1,0 +1,33 @@
+:root {
+  --bg: #121212;
+  --surface: #1e1e1e;
+  --text: #bebebe;
+  --strong: #eeeeee;
+  --muted: #8a8a8d;
+  --accent: #ff5965;
+  --mono: ui-monospace, "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto;
+  max-width: 44rem;
+  padding: 3rem 1.25rem;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.65 system-ui, sans-serif;
+}
+h1, h2, h3, nav, footer, kbd, code { font-family: var(--mono); }
+h1, h2, h3, strong { color: var(--strong); }
+h1 { font-size: 1.9rem; margin: 0 0 0.25rem; }
+h2 { font-size: 1.15rem; margin-top: 2.5rem; }
+h3 { font-size: 1rem; }
+a { color: var(--accent); }
+img { max-width: 100%; height: auto; }
+kbd, code { background: var(--surface); padding: 0.1em 0.35em; border-radius: 3px; font-size: 0.9em; overflow-wrap: anywhere; }
+nav, footer { font-size: 0.9rem; }
+nav a, footer a { margin-right: 1.25rem; }
+footer { margin-top: 3.5rem; color: var(--muted); }
+.icon { display: block; margin-bottom: 1rem; }
+.tagline, .muted { color: var(--muted); }
+.shot { display: block; margin: 2rem auto; max-width: min(100%, 30rem); border-radius: 8px; }
+.note { border-left: 3px solid var(--accent); background: var(--surface); padding: 0.75rem 1rem; }

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="What data drain uses, where it is stored and how to remove it.">
+<title>drain privacy policy</title>
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="./">&larr; drain</a></nav>
+<main>
+<h1>Privacy policy</h1>
+<p class="muted">Effective 27 December 2026</p>
+
+<p>drain is a desktop email client that runs on your computer, published as open source by an individual developer (<a href="https://github.com/pablopunk">pablopunk</a>). This policy covers the drain app and this website.</p>
+<p class="note">Gmail support is not released yet: the current prototype shows a made-up inbox and accesses no Google account. This policy describes how drain handles data once you can sign in.</p>
+
+<h2>In short</h2>
+<ul>
+<li>drain talks to Google directly from your computer.</li>
+<li>The developer runs no servers for drain. drain does not store or transmit Gmail data, or any other restricted-scope data, on any server operated by the developer.</li>
+<li>The developer cannot read your mail.</li>
+<li>No analytics, telemetry or ads. Your data is not sold.</li>
+</ul>
+
+<h2>Google data drain uses, and why</h2>
+<p>You sign in with Google in your web browser (OAuth for installed apps, with PKCE and a redirect back to your own computer). drain never sees your password. It requests the scope <code>https://www.googleapis.com/auth/gmail.modify</code>.</p>
+<ul>
+<li><strong>Messages</strong> (sender, recipients, subject, date, snippet, body and labels): to show your inbox and the messages you open.</li>
+<li><strong>Labels and read state</strong>: to archive, mark read or unread, and undo.</li>
+<li><strong>Sign-in tokens</strong>: to keep you signed in.</li>
+</ul>
+<p>The scope technically allows more than this, such as composing and sending mail. drain does not use it for anything beyond the features above. If that changes, this policy will be updated first.</p>
+<p>drain uses this data only to provide the features you see. It is not used for advertising, profiling or credit decisions, and not used to train AI models by drain or its developer.</p>
+
+<h2>Where data is stored</h2>
+<ul>
+<li><strong>OAuth tokens</strong>: in your operating system's keyring.</li>
+<li><strong>Mail</strong>: handled on your computer. It is not uploaded to the developer.</li>
+<li><strong>Sender icons</strong>: cached in <code>~/.cache/drain/favicons</code>. The file names are sender domain names.</li>
+</ul>
+<p>Data on your computer is protected by your computer's own security. Connections to Google use HTTPS.</p>
+
+<h2>Sender icons (favicons)</h2>
+<p>To show an icon next to a sender, drain takes the domain of the sender's address and requests <code>apple-touch-icon.png</code>, then <code>favicon.ico</code>, over HTTPS <strong>directly from that domain</strong>. That website (and any site it redirects to) learns your IP address and that its icon was requested. No message content, address or subject is sent. Common personal mail providers such as gmail.com are skipped. No third-party icon service is used.</p>
+
+<h2>Optional AI features (not built yet, off by default)</h2>
+<p><strong>This feature does not exist today.</strong> If it is added, it stays off unless you turn it on, after drain shows you what will be sent and you agree.</p>
+<ul>
+<li>You connect <strong>your own OpenRouter account and API key</strong>.</li>
+<li>For the messages being sorted, drain sends the <strong>sender, subject and a short snippet</strong>, plus the category names you defined, from your computer to <a href="https://openrouter.ai">OpenRouter</a>, which passes them to a model provider (planned model: <code>openai/gpt-6-luna-decisions</code>).</li>
+<li>The only purpose is to file mail into your categories and to preselect messages. You decide what happens to them.</li>
+<li>drain will ask OpenRouter to use only providers that offer zero data retention and do not collect data for training.</li>
+</ul>
+<p>Those last points rely on OpenRouter and the model provider keeping their commitments. The developer of drain cannot verify or enforce them. What they do with your data, including any logging or safety retention, is governed by their terms and privacy policies and your OpenRouter account settings. See <a href="https://openrouter.ai/privacy">OpenRouter's privacy policy</a>.</p>
+<p>Turn the feature off at any time to stop further data being sent.</p>
+
+<h2>Sharing</h2>
+<p>The developer receives none of your Google data, so does not share or sell it. Data leaves your computer only to reach Google, the sender websites described under sender icons, and, if you turn on the AI feature, OpenRouter and its model provider.</p>
+
+<h2>Google API Limited Use</h2>
+<p>drain's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+<h2>Revoking access and deleting your data</h2>
+<ol>
+<li>Remove drain's access on your <a href="https://myaccount.google.com/permissions">Google Account permissions page</a>.</li>
+<li>Delete drain's entry from your operating system's keyring.</li>
+<li>Delete the cache: <code>rm -rf ~/.cache/drain</code></li>
+<li>If you used the AI feature, also delete the API key in your OpenRouter account.</li>
+</ol>
+<p>The developer holds no copy of your data, so there is nothing to delete on their side.</p>
+
+<h2>This website and issue reports</h2>
+<p>This site has no cookies, scripts or analytics. It is hosted on GitHub Pages, and GitHub may log visitors' IP addresses under <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">its privacy statement</a>. Anything you post in a GitHub issue is public, so do not include mail contents or tokens.</p>
+
+<h2>Changes</h2>
+<p>Changes are published on this page with a new effective date; the history is in the <a href="https://github.com/pablopunk/drain/commits/main/site/privacy.html">repository</a>. If drain starts using Google data in a new way, it will ask for your consent first.</p>
+
+<h2>Contact</h2>
+<p>Open an issue at <a href="https://github.com/pablopunk/drain/issues">github.com/pablopunk/drain/issues</a>.</p>
+</main>
+<footer>
+<p><a href="./">drain</a><a href="privacy.html">Privacy policy</a><a href="terms.html">Terms</a><a href="https://github.com/pablopunk/drain">Source code</a></p>
+</footer>
+</body>
+</html>

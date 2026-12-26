@@ -21,3 +21,5 @@ bin/install
 ```
 
 Tested on Omarchy only. macOS is untested.
+
+[Privacy policy](https://pablopunk.github.io/drain/privacy.html)
