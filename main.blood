@@ -89,6 +89,9 @@ pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let home = std.sys.Env.var("HOME") ?? ""
         let state = State { inbox: drain.fake.inbox(), pal: read_palette(home), radius: rounding() }
+        let net = drain.ai.Net.system(home)
+        defer drain.ai.Net.close(move net)
+        drain.ai.load(mut net, mut state.ai)
         let seen = generation(home)
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
@@ -145,6 +148,9 @@ pub fn main() -> u8 {
                 waiting = still
                 if added { r.invalidate_all() }
             }
+            if drain.ai.pump(mut net, mut state.ai, state.inbox) { r.invalidate_all() }
+            // Wake often while AI requests or the sign-in are in flight.
+            r.set_idle_wait_ms(if net.busy() { 100 } else { 1000 })
             let now = generation(home)
             if now != seen {
                 seen = now

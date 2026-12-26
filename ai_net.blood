@@ -1,0 +1,538 @@
+/// The side of AI categories that touches the outside world: the config and cache files, the
+/// keyring, the sign-in's loopback listener, and the `curl` requests. `pump` runs once per turn
+/// of the window loop and never waits for the network.
+namespace drain.ai
+
+/// Requests in flight at once, one mail each.
+pub const PARALLEL: u64 = 6
+const REQUEST_NS: u64 = 45_000_000_000
+const SIGN_IN_NS: u64 = 600_000_000_000
+/// Network failures in a row before sorting stops until the user asks again.
+const GIVE_UP_AFTER: u64 = 6
+
+/// Where drain keeps its files.
+pub struct Paths {
+    pub config: str
+    pub cache: str
+}
+
+pub fn Paths.of(home: str, xdg_config: str, xdg_cache: str) -> Paths {
+    let config_home = if xdg_config.is_empty() { std.path.join(home, ".config") } else { xdg_config.clone() }
+    let cache_home = if xdg_cache.is_empty() { std.path.join(home, ".cache") } else { xdg_cache.clone() }
+    Paths { config: config_home, cache: std.path.join(cache_home, "drain/categories.json") }
+}
+
+priv enum Kind {
+    /// Which category is mail `id` in? The answer is cached under `key`.
+    Classify { id: u64, key: str }
+    /// The sign-in's code for a key.
+    Exchange
+}
+
+/// A `curl` in flight. Linear, because the child process is.
+priv struct Job {
+    kind: Kind
+    child: std.sys.PipeChild
+    out: std.bytes.Bytes
+    deadline: u64
+}
+
+/// A connection to the loopback listener whose request hasn't fully arrived.
+priv struct Conn {
+    fd: std.os.Fd
+    buf: std.bytes.Bytes
+    deadline: u64
+}
+
+/// The sign-in in progress.
+priv struct SignIn {
+    verifier: str = ""
+    state: str = ""
+    deadline: u64 = 0
+}
+
+pub struct Net {
+    pub paths: Paths
+    pub vault: drain.openrouter.Vault
+    pub opener: str
+    pub decisions_url: str = "https://openrouter.ai/api/v1/decisions"
+    pub keys_url: str = "https://openrouter.ai/api/v1/auth/keys"
+    /// The OpenRouter key. Only ever leaves for `curl`'s stdin and the vault.
+    priv key: str = ""
+    priv jobs: Vec<Job>
+    priv listener: Vec<std.os.Fd>
+    priv conns: Vec<Conn>
+    priv sign_in: SignIn = SignIn {}
+    /// Mails whose request failed for good: not asked again until something changes.
+    priv failed: Set<str> = Set.new()
+    priv failures: u64 = 0
+    priv wait_until: u64 = 0
+    priv halted: bool = false
+}
+
+pub fn Net.new(move paths: Paths, move vault: drain.openrouter.Vault, move opener: str) -> Net {
+    Net {
+        paths
+        vault
+        opener
+        jobs: Vec.new_linear<Job>()
+        listener: Vec.new_linear<std.os.Fd>()
+        conns: Vec.new_linear<Conn>()
+    }
+}
+
+/// How drain runs: the OS keyring and the desktop's browser.
+pub fn Net.system(home: str) -> Net needs { std.sys.Env } {
+    let paths = Paths.of(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("XDG_CACHE_HOME") ?? "")
+    let vault = drain.openrouter.Vault.system(paths.config)
+    let opener = if std.os.target() is .MacOs { "open" } else { "xdg-open" }
+    Net.new(move paths, move vault, opener)
+}
+
+/// Kills what is still running and closes the sockets.
+pub fn Net.close(move n: Net) needs { std.sys.Process, std.sys.Net } {
+    let Net { jobs, listener, conns, .. } = move n
+    std.Vec.drain_with(move jobs) { move j =>
+        let Job { child, .. } = move j
+        child.abort()
+    }
+    close_conns(move conns)
+    std.Vec.drain_with(move listener) { move fd => std.sys.Net.close_quiet(move fd) }
+}
+
+/// Whether the loop should wake often.
+pub fn Net.busy(n: Net) -> bool {
+    std.Vec.len_linear(n.jobs) > 0 || std.Vec.len_linear(n.listener) > 0
+}
+
+pub fn Net.in_flight(n: Net) -> u64 { std.Vec.len_linear(n.jobs) }
+
+/// Reads the settings, and only when AI is on, the cache and the key.
+pub fn load(mut n: Net, mut ai: Ai) needs { std.sys.Fs, std.sys.Process } {
+    ai.config_path = drain.categories.path(n.paths.config)
+    let text = std.sys.Fs.read_text(ai.config_path) ?? ""
+    ai.set_config(drain.categories.parse(text))
+    if !ai.config.enabled { return }
+    load_cache(n, mut ai)
+    let .Some(key) = n.vault.load() else {
+        ai.error = "AI is on but not connected. Press c"
+        return
+    }
+    n.key = key
+    ai.connected = true
+    warn_if_in_file(n, mut ai)
+}
+
+/// Does the queued work, moves requests along and starts new ones. Returns whether anything on
+/// screen changed.
+pub fn pump(mut n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock } {
+    let changed = !ai.todo.is_empty()
+    let todo = std.mem.take(mut ai.todo)
+    for t in todo {
+        match t {
+            .Connect => connect(mut n, mut ai)
+            .Cancel => cancel_sign_in(mut n)
+            .Disconnect => disconnect(mut n, mut ai)
+            .Save => {
+                save_config(mut ai)
+                retry(mut n)
+            }
+            .Retry => retry(mut n)
+        }
+    }
+    if listen(mut n, mut ai) { changed = true }
+    if collect(mut n, mut ai) { changed = true }
+    start(mut n, mut ai, inbox)
+    if progress(n, mut ai, inbox) { changed = true }
+    changed
+}
+
+priv fn retry(mut n: Net) {
+    n.failed = Set.new()
+    n.failures = 0
+    n.wait_until = 0
+    n.halted = false
+}
+
+priv fn save_config(mut ai: Ai) needs { std.sys.Fs } {
+    let dir = std.path.parent(ai.config_path) catch { NotFound => "." }
+    let text = drain.categories.render(ai.config)
+    let saved = (try std.sys.Fs.make_dir_all(dir)).is_ok() && (try std.sys.Fs.write_atomic(ai.config_path, std.bytes.of_str(text))).is_ok()
+    if !saved { ai.error = "Could not write ${ai.config_path}" }
+}
+
+// The cache
+
+@derive(std.Json)
+priv struct Entry {
+    key: str
+    category: str
+    confidence: f64
+}
+
+@derive(std.Json)
+priv struct CacheFile {
+    entries: Vec<Entry>
+}
+
+priv fn load_cache(n: Net, mut ai: Ai) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(n.paths.cache) ?? ""
+    let file = std.json.decode<CacheFile>(text) catch { std.json.Bad { .. } => return }
+    for e in file.entries {
+        ai.cache.insert(e.key.clone(), Cached { category: e.category.clone(), confidence: e.confidence })
+    }
+}
+
+/// Writes the answers for the current model and categories; older ones can't match again.
+priv fn save_cache(n: Net, ai: Ai) needs { std.sys.Fs } {
+    let current = ai.key_for(0)
+    let suffix: view str = current[1..]
+    let file = CacheFile { entries: [] }
+    for key in ai.cache.keys_view() {
+        if !key.ends_with(suffix) { continue }
+        let .Some(c) = ai.cache.get_view(key) else { continue }
+        file.entries.push(Entry { key: key.clone(), category: c.category.clone(), confidence: c.confidence })
+    }
+    let dir = std.path.parent(n.paths.cache) catch { NotFound => "." }
+    let text = std.json.encode(file)
+    // A cache that can't be written only means asking again next time.
+    let _ = (try std.sys.Fs.make_dir_all(dir)).is_ok() && (try std.sys.Fs.write_atomic(n.paths.cache, std.bytes.of_str(text))).is_ok()
+}
+
+// Signing in
+
+/// Stops listening, and drops a code exchange still in flight: a cancelled sign-in must not
+/// turn AI on a moment later.
+priv fn cancel_sign_in(mut n: Net) needs { std.sys.Process, std.sys.Net } {
+    stop_listening(mut n)
+    let others = Vec.new_linear<Job>()
+    while std.Vec.len_linear(n.jobs) > 0 {
+        let j = std.Vec.pop_linear(mut n.jobs) catch { NotFound => break }
+        let Job { kind, child, out, deadline } = move j
+        if kind is .Exchange {
+            child.abort()
+        } else {
+            others.push_linear(Job { kind, child, out, deadline })
+        }
+    }
+    std.Vec.drain_with(move others) { move j => n.jobs.push_linear(move j) }
+}
+
+priv fn connect(mut n: Net, mut ai: Ai) needs { std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock } {
+    cancel_sign_in(mut n)
+    let .Ok(random) = (try std.sys.Random.bytes(48)) else {
+        sign_in_failed(mut ai, "No secure random numbers")
+        return
+    }
+    let verifier = drain.openrouter.token(random.view_of()[0..32])
+    let state = drain.openrouter.token(random.view_of()[32..48])
+    let .Some(port) = start_listening(mut n) else {
+        sign_in_failed(mut ai, "Could not listen on localhost")
+        return
+    }
+    let url = drain.openrouter.auth_url(port, drain.openrouter.challenge(verifier), state)
+    ai.auth_url = url.clone()
+    n.sign_in = SignIn { verifier, state, deadline: std.sys.Clock.now() + SIGN_IN_NS }
+    if !drain.openrouter.open_browser(n.opener, url) { ai.error = "Could not open a browser; go to the address shown" }
+}
+
+priv fn start_listening(mut n: Net) -> Option<u16> needs { std.sys.Net } {
+    let .Ok(fd) = (try std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})) else { return .None }
+    let ready = (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+    let port = std.sys.Net.local_port(fd) ?? 0
+    if !ready || port == 0 {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    n.listener.push_linear(move fd)
+    .Some(port)
+}
+
+priv fn close_conns(move conns: Vec<Conn>) needs { std.sys.Net } {
+    std.Vec.drain_with(move conns) { move c =>
+        let Conn { fd, .. } = move c
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn stop_listening(mut n: Net) needs { std.sys.Net } {
+    while std.Vec.len_linear(n.conns) > 0 {
+        let c = std.Vec.pop_linear(mut n.conns) catch { NotFound => break }
+        let Conn { fd, .. } = move c
+        std.sys.Net.close_quiet(move fd)
+    }
+    while std.Vec.len_linear(n.listener) > 0 {
+        let fd = std.Vec.pop_linear(mut n.listener) catch { NotFound => break }
+        std.sys.Net.close_quiet(move fd)
+    }
+    n.sign_in = SignIn {}
+}
+
+priv fn sign_in_failed(mut ai: Ai, why: str) {
+    ai.error = why.clone()
+    ai.auth_url = ""
+    if ai.screen == .Waiting { ai.screen = .Disclosure }
+}
+
+/// Takes new connections and reads the ones waiting, until one is the callback.
+priv fn listen(mut n: Net, mut ai: Ai) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Clock } {
+    if std.Vec.len_linear(n.listener) == 0 { return false }
+    let now = std.sys.Clock.now()
+    if now > n.sign_in.deadline {
+        stop_listening(mut n)
+        sign_in_failed(mut ai, "Sign-in timed out")
+        return true
+    }
+    while std.Vec.len_linear(n.conns) < 16 {
+        let fd = std.sys.Net.accept_nonblocking(n.listener[0]) catch { std.sys.IoError { .. } => break }
+        let _ = (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+        n.conns.push_linear(Conn { fd, buf: std.bytes.Bytes.new(), deadline: now + 5_000_000_000 })
+    }
+    // Each connection is taken out once; the ones with more to read go back afterwards.
+    let waiting = Vec.new_linear<Conn>()
+    while std.Vec.len_linear(n.conns) > 0 {
+        let c = std.Vec.pop_linear(mut n.conns) catch { NotFound => break }
+        let Conn { fd, buf, deadline } = move c
+        let closed = false
+        let got = try std.sys.Net.recv_upto(fd, mut buf, 4096)
+        match got {
+            .Ok(count) => closed = count == 0
+            .Err(e) => closed = !(e.kind is .WouldBlock)
+        }
+        let request = std.text.from_utf8_slice(buf.view_of()) ?? ""
+        let whole = request.contains("\r\n\r\n") || buf.len() > 16384
+        if !whole && !closed && now <= deadline {
+            waiting.push_linear(Conn { fd, buf, deadline })
+            continue
+        }
+        let callback = if whole { drain.openrouter.read_callback(request, n.sign_in.state) } else { drain.openrouter.Callback.Ignore }
+        match callback {
+            .Code(code) => {
+                respond(fd, "200 OK", "Signed in. You can close this tab and go back to drain.")
+                std.sys.Net.close_quiet(move fd)
+                let verifier = n.sign_in.verifier.clone()
+                close_conns(move waiting)
+                stop_listening(mut n)
+                exchange(mut n, mut ai, code, verifier)
+                return true
+            }
+            .Denied => {
+                respond(fd, "200 OK", "drain was not connected. You can close this tab.")
+                std.sys.Net.close_quiet(move fd)
+                close_conns(move waiting)
+                stop_listening(mut n)
+                sign_in_failed(mut ai, "OpenRouter did not authorize drain")
+                return true
+            }
+            .Ignore => {
+                respond(fd, "404 Not Found", "Not found.")
+                std.sys.Net.close_quiet(move fd)
+            }
+        }
+    }
+    std.Vec.drain_with(move waiting) { move c => n.conns.push_linear(move c) }
+    false
+}
+
+priv fn respond(fd: std.os.Fd, status: str, text: str) needs { std.sys.Net } {
+    let page = "<!doctype html><meta charset=\"utf-8\"><title>drain</title><p>$text</p>"
+    let head = "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ${page.len()}\r\n\r\n$page"
+    // The browser may already be gone; the sign-in doesn't depend on this page.
+    let _ = (try std.sys.Net.send(fd, std.bytes.of_str(head))).is_ok()
+}
+
+priv fn exchange(mut n: Net, mut ai: Ai, code: str, verifier: str) needs { std.sys.Process, std.sys.Clock } {
+    let config = drain.openrouter.curl_config(n.keys_url, "", drain.openrouter.exchange_body(code, verifier))
+    let started = try drain.openrouter.post(config)
+    let .Ok(child) = move started else {
+        sign_in_failed(mut ai, "Could not run curl")
+        return
+    }
+    n.jobs.push_linear(Job { kind: .Exchange, child, out: std.bytes.Bytes.new(), deadline: std.sys.Clock.now() + REQUEST_NS })
+}
+
+priv fn connected(mut n: Net, mut ai: Ai, key: str) needs { std.sys.Fs, std.sys.Process } {
+    n.key = key.clone()
+    retry(mut n)
+    ai.connected = true
+    ai.config.enabled = true
+    ai.error = ""
+    ai.auth_url = ""
+    ai.notice = "Connected to OpenRouter"
+    load_cache(n, mut ai)
+    save_config(mut ai)
+    match n.vault.store(key) {
+        .Keyring => ai.key_warning = ""
+        .File => warn_if_in_file(n, mut ai)
+        .Failed => ai.key_warning = "The key could not be saved; you will have to sign in again next time."
+    }
+    if ai.screen == .Waiting {
+        ai.screen = if ai.config.categories.is_empty() { .Manage } else { .Closed }
+        ai.cursor = 0
+    }
+}
+
+priv fn warn_if_in_file(n: Net, mut ai: Ai) needs { std.sys.Fs } {
+    if n.vault.in_file() {
+        ai.key_warning = "No keyring: the key is in ${n.vault.file}, readable only by you (mode 600)."
+    }
+}
+
+priv fn disconnect(mut n: Net, mut ai: Ai) needs { std.sys.Fs, std.sys.Process, std.sys.Net } {
+    stop_listening(mut n)
+    while std.Vec.len_linear(n.jobs) > 0 {
+        let j = std.Vec.pop_linear(mut n.jobs) catch { NotFound => break }
+        let Job { child, .. } = move j
+        child.abort()
+    }
+    n.key = ""
+    n.vault.forget()
+    retry(mut n)
+    ai.key_warning = ""
+    ai.cache = Map.new()
+    let _ = (try std.sys.Fs.remove(n.paths.cache)).is_ok()
+    save_config(mut ai)
+}
+
+// Requests
+
+priv fn start(mut n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) needs { std.sys.Process, std.sys.Clock } {
+    // Not while the categories are being edited: every change would ask about every mail again.
+    if !ai.on() || n.halted || ai.config.categories.is_empty() { return }
+    if ai.screen == .Manage || ai.screen == .Edit { return }
+    let now = std.sys.Clock.now()
+    if now < n.wait_until { return }
+    let busy: Set<str> = Set.new()
+    for i in 0..std.Vec.len_linear(n.jobs) {
+        if n.jobs[i].kind is .Classify { key, .. } { busy.insert(key.clone()) }
+    }
+    for m in inbox.mails {
+        if std.Vec.len_linear(n.jobs) >= PARALLEL { break }
+        let key = ai.key_for(m.id)
+        if ai.cache.contains(key) || n.failed.contains(key) || busy.contains(key) { continue }
+        let body = drain.decisions.request(ai.config.model, ai.config.categories.view_of(), m)
+        let started = try drain.openrouter.post(drain.openrouter.curl_config(n.decisions_url, n.key, body))
+        let .Ok(child) = move started else {
+            halt(mut n, mut ai, "Could not run curl")
+            return
+        }
+        n.jobs.push_linear(Job { kind: .Classify { id: m.id, key }, child, out: std.bytes.Bytes.new(), deadline: now + REQUEST_NS })
+    }
+}
+
+/// Reads what has arrived from each `curl`, and handles the ones that finished.
+priv fn collect(mut n: Net, mut ai: Ai) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let changed = false
+    let answered = false
+    let i: u64 = 0
+    while i < std.Vec.len_linear(n.jobs) {
+        let finished = false
+        let timed_out = false
+        loop {
+            let got = try std.sys.PipeChild.read_within(mut n.jobs[i].child, mut n.jobs[i].out, 0)
+            match got {
+                .Ok(count) => {
+                    if count == 0 {
+                        finished = true
+                        break
+                    }
+                }
+                .Err(e) => {
+                    if !(e.kind is .TimedOut) { finished = true }
+                    break
+                }
+            }
+        }
+        if !finished && now > n.jobs[i].deadline { timed_out = true }
+        if !finished && !timed_out {
+            i += 1
+            continue
+        }
+        let job = n.jobs.remove(i) catch { NotFound => break }
+        let Job { kind, child, out, .. } = move job
+        if timed_out {
+            child.abort()
+        } else {
+            let _ = (try child.close_exit()).is_ok()
+        }
+        let text = std.text.from_utf8_slice(out.view_of()) ?? ""
+        let reply = if timed_out { drain.openrouter.Reply {} } else { drain.openrouter.split_reply(text) }
+        changed = true
+        match kind {
+            .Exchange => {
+                let key = if reply.status == 200 { drain.openrouter.key_from_reply(reply.body) } else { Option<str>.None }
+                if key is .Some(k) {
+                    connected(mut n, mut ai, k)
+                } else {
+                    sign_in_failed(mut ai, "Sign-in failed (HTTP ${reply.status})")
+                }
+            }
+            .Classify { id: _, key } => {
+                if classified(mut n, mut ai, key, reply) { answered = true }
+            }
+        }
+    }
+    if answered { save_cache(n, ai) }
+    changed
+}
+
+/// Handles one classification reply. Returns whether it added an answer to the cache.
+priv fn classified(mut n: Net, mut ai: Ai, key: str, reply: drain.openrouter.Reply) -> bool needs { std.sys.Clock } {
+    let status = reply.status
+    if status == 200 {
+        let answer = drain.decisions.parse(reply.body, ai.config.categories.view_of()) catch {
+            drain.decisions.BadReply { .. } => {
+                n.failed.insert(key.clone())
+                ai.error = "OpenRouter sent an answer drain can't read"
+                return false
+            }
+        }
+        // An answer for categories that have changed since is kept under its old key, unused.
+        ai.cache.insert(key.clone(), Cached { category: answer.category.clone(), confidence: answer.confidence })
+        n.failures = 0
+        return true
+    }
+    let why = drain.decisions.error_message(reply.body)
+    if status == 0 || status == 408 || status == 429 || status >= 500 {
+        // Requests that were in flight together fail together: that counts once.
+        let now = std.sys.Clock.now()
+        if now >= n.wait_until {
+            n.failures += 1
+            n.wait_until = now + n.failures * 2_000_000_000
+        }
+        if n.failures >= GIVE_UP_AFTER { halt(mut n, mut ai, "OpenRouter is not answering. Press c to retry") }
+    } else if status == 403 || status == 413 {
+        // About this one mail (moderation, size): the others can still be sorted.
+        n.failed.insert(key.clone())
+        ai.error = "OpenRouter refused a mail ($status): ${drain.fit(why, 60)}"
+    } else if status == 401 {
+        halt(mut n, mut ai, "OpenRouter refused the key. Disconnect (C, D D) and connect again")
+    } else if status == 402 {
+        halt(mut n, mut ai, "Out of OpenRouter credits. Add some, then press c")
+    } else {
+        halt(mut n, mut ai, "OpenRouter error $status: ${drain.fit(why, 80)}")
+    }
+    false
+}
+
+priv fn halt(mut n: Net, mut ai: Ai, why: str) {
+    n.halted = true
+    ai.error = why.clone()
+}
+
+/// Updates the footer's count. Returns whether it changed.
+priv fn progress(n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) -> bool {
+    let done: u64 = 0
+    let total: u64 = 0
+    if ai.on() && !ai.config.categories.is_empty() {
+        total = inbox.mails.len()
+        for m in inbox.mails { if ai.cache.contains(ai.key_for(m.id)) { done += 1 } }
+    }
+    let waiting = !n.halted && done < total && (n.in_flight() > 0 || n.wait_until > 0 && n.failures > 0)
+    let changed = waiting != ai.sorting || done != ai.done || total != ai.total
+    ai.sorting = waiting
+    ai.done = done
+    ai.total = total
+    changed
+}

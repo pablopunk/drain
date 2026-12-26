@@ -1,0 +1,298 @@
+/// The network side against a mock OpenRouter on the loopback interface: real `curl`, real
+/// sockets, nothing leaves the machine.
+namespace drain.ai
+
+const WAIT_NS: u64 = 10_000_000_000
+
+/// A listening socket standing in for OpenRouter.
+priv fn mock() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    assert (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+    fd
+}
+
+/// Whether nobody has tried to connect to the mock.
+priv fn untouched(server: std.os.Fd) -> bool needs { std.sys.Net } {
+    let got = try std.sys.Net.accept_nonblocking(server)
+    match move got {
+        .Ok(client) => {
+            std.sys.Net.close_quiet(move client)
+            false
+        }
+        .Err(e) => e.kind is .WouldBlock
+    }
+}
+
+/// The content length a request head declares.
+priv fn length(head: str) -> u64 {
+    for line in head.lines() {
+        if line.starts_with("Content-Length:") { return std.num.parse_u64(line[15..].trim()) ?? 0 }
+    }
+    0
+}
+
+/// Accepts one request, answers it, and returns what was received.
+priv fn serve(server: std.os.Fd, status: str, reply: str) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + WAIT_NS
+    loop {
+        let got = try std.sys.Net.accept_nonblocking(server)
+        match move got {
+            .Ok(client) => {
+                defer std.sys.Net.close_quiet(move client)
+                assert (try std.sys.Net.set_nonblocking(client, false)).is_ok()
+                let buf = std.bytes.Bytes.new()
+                let request = ""
+                loop {
+                    let n = std.sys.Net.recv_upto(client, mut buf, 4096)?
+                    request = std.text.from_utf8_slice(buf.view_of()) ?? ""
+                    if n == 0 { break }
+                    let end = request.find("\r\n\r\n") catch { NotFound => continue }
+                    if request.len() >= end + 4 + length(request) { break }
+                }
+                let out = "HTTP/1.1 $status\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${reply.len()}\r\n\r\n$reply"
+                std.sys.Net.send(client, std.bytes.of_str(out))?
+                return request
+            }
+            .Err(e) => {
+                assert e.kind is .WouldBlock && std.sys.Clock.now() < deadline
+            }
+        }
+    }
+}
+
+priv fn inbox() -> drain.inbox.Inbox {
+    let mails: Vec<drain.inbox.Mail> = []
+    mails.push(drain.inbox.Mail { id: 7, from: "Parcelbox", address: "shipping@parcelbox.example", subject: "Shipped", preview: "Order \\ \"48213\"\nis on its way", when: "09:00" })
+    drain.inbox.Inbox.new(move mails)
+}
+
+priv fn test_net(dir: str) -> Net {
+    let paths = Paths { config: std.path.join(dir, "config"), cache: std.path.join(dir, "cache/categories.json") }
+    let vault = drain.openrouter.Vault { tool: "drain-no-such-keyring-tool", file: std.path.join(dir, "config/drain/openrouter.key") }
+    Net.new(move paths, move vault, "true")
+}
+
+priv fn receipts(enabled: bool) -> drain.categories.Config {
+    drain.categories.Config { enabled, categories: [drain.categories.Category { name: "Receipts", description: "invoices" }] }
+}
+
+/// Pumps until `ai` satisfies `done`, or fails after a few seconds.
+priv fn pump_until(mut n: Net, mut ai: Ai, box: drain.inbox.Inbox, done: (Ai, u64) -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + WAIT_NS
+    loop {
+        let _ = pump(mut n, mut ai, box)
+        if done(ai, n.in_flight()) { break }
+        assert std.sys.Clock.now() < deadline
+    }
+}
+
+test "with AI off nothing is sent, read from the keyring or tagged" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-off")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let server = mock()?
+        defer std.sys.Net.close_quiet(move server)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        n.decisions_url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/api/v1/decisions"
+        let ai = Ai {}
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "config/drain"))?
+        std.sys.Fs.write_atomic(std.path.join(dir.path(), "config/drain/categories.toml"), std.bytes.of_str(drain.categories.render(receipts(false))))?
+        assert n.vault.store("sk-or-v1-feedface") is .File
+        load(mut n, mut ai)
+        assert !ai.connected
+        let box = inbox()
+        // Even holding a key, a disabled drain asks nothing.
+        ai.connected = true
+        n.key = "sk-or-v1-feedface"
+        for _ in 0..20u64 { let _ = pump(mut n, mut ai, box) }
+        assert n.in_flight() == 0
+        assert untouched(server)
+        assert tag(ai, 7).is_none()
+        assert footer(ai) == ""
+    }
+}
+
+test "a mail is classified once, cached on disk, and tagged" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-classify")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let server = mock()?
+        defer std.sys.Net.close_quiet(move server)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/api/v1/decisions"
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        n.decisions_url = url.clone()
+        n.key = "sk-or-v1-feedface"
+        let ai = Ai { connected: true }
+        ai.set_config(receipts(true))
+        let box = inbox()
+
+        let _ = pump(mut n, mut ai, box)
+        assert n.in_flight() == 1
+        assert ai.sorting && footer(ai) == "AI sorting 0/1"
+        let request = serve(server, "200 OK", "{\"answers\":{\"category\":{\"type\":\"choice\",\"choice\":\"c1\",\"confidence\":0.97}}}")?
+        assert request.starts_with("POST /api/v1/decisions HTTP/1.1\r\n")
+        assert request.contains("Authorization: Bearer sk-or-v1-feedface\r\n")
+        // What arrived is byte for byte what was built, quotes and backslashes included.
+        let body = drain.decisions.request(ai.config.model, ai.config.categories.view_of(), box.mails[0])
+        assert request.ends_with("\r\n\r\n$body")
+
+        pump_until(mut n, mut ai, box) { _, flying => flying == 0 }
+        assert tag(ai, 7) == .Some("Receipts")
+        assert !ai.sorting
+        assert untouched(server)
+        let cached = std.sys.Fs.read_text(n.paths.cache)?
+        assert cached.contains("Receipts") && !cached.contains("feedface") && !cached.contains("48213")
+
+        // A second start reads the answer back and asks nothing.
+        let n2 = test_net(dir.path())
+        defer Net.close(move n2)
+        n2.decisions_url = url.clone()
+        n2.key = "sk-or-v1-feedface"
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "config/drain"))?
+        std.sys.Fs.write_atomic(std.path.join(dir.path(), "config/drain/categories.toml"), std.bytes.of_str(drain.categories.render(receipts(true))))?
+        assert n2.vault.store("sk-or-v1-feedface") is .File
+        let again = Ai {}
+        load(mut n2, mut again)
+        assert again.connected && !again.key_warning.is_empty()
+        let _ = pump(mut n2, mut again, box)
+        assert n2.in_flight() == 0
+        assert tag(again, 7) == .Some("Receipts")
+    }
+}
+
+test "a refused key stops the sorting and says why" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-401")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let server = mock()?
+        defer std.sys.Net.close_quiet(move server)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        n.decisions_url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/api/v1/decisions"
+        n.key = "sk-or-v1-feedface"
+        let ai = Ai { connected: true }
+        ai.set_config(receipts(true))
+        let box = inbox()
+        let _ = pump(mut n, mut ai, box)
+        let _ = serve(server, "401 Unauthorized", "{\"error\":{\"code\":401,\"message\":\"No auth\"}}")?
+        pump_until(mut n, mut ai, box) { _, flying => flying == 0 }
+        assert ai.error.starts_with("OpenRouter refused the key")
+        for _ in 0..5u64 { let _ = pump(mut n, mut ai, box) }
+        assert n.in_flight() == 0 && !ai.sorting
+        assert untouched(server)
+    }
+}
+
+priv fn param(url: str, name: str) -> str {
+    let at = url.find("$name=") catch { NotFound => return "" }
+    let rest = url[at + name.len() + 1..].clone()
+    let end = rest.find("&") catch { NotFound => return rest }
+    rest[0..end].clone()
+}
+
+test "sign-in: the callback's code is exchanged with the matching verifier and the key is kept" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-signin")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let server = mock()?
+        defer std.sys.Net.close_quiet(move server)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        n.keys_url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/api/v1/auth/keys"
+        let ai = Ai {}
+        load(mut n, mut ai)
+        let box = inbox()
+        ai.screen = .Waiting
+        ai.todo.push(.Connect)
+        let _ = pump(mut n, mut ai, box)
+        assert ai.auth_url.starts_with("https://openrouter.ai/auth?callback_url=http%3A%2F%2Flocalhost%3A")
+        assert n.busy()
+        let challenge = param(ai.auth_url, "code_challenge")
+        let state = param(ai.auth_url, "state")
+        let after: view str = ai.auth_url[ai.auth_url.find("localhost%3A")? + 12..]
+        let port = std.num.parse_u64(after[0..after.find("%2F")?])?.to_u16()
+
+        // A request with the wrong state is answered and ignored.
+        let stranger = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move stranger)
+        std.sys.Net.send(stranger, std.bytes.of_str("GET /callback?code=evil&state=nope HTTP/1.1\r\n\r\n"))?
+        pump_until(mut n, mut ai, box) { _, _ => true }
+        for _ in 0..50u64 { let _ = pump(mut n, mut ai, box) }
+        assert n.in_flight() == 0 && !ai.connected
+
+        let browser = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move browser)
+        std.sys.Net.send(browser, std.bytes.of_str("GET /callback?code=the-code&state=$state HTTP/1.1\r\nHost: localhost\r\n\r\n"))?
+        pump_until(mut n, mut ai, box) { _, flying => flying == 1 }
+        let page = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv_upto(browser, mut page, 4096)?
+        assert (std.text.from_utf8_slice(page.view_of())?).starts_with("HTTP/1.1 200 OK")
+
+        let request = serve(server, "200 OK", "{\"key\":\"sk-or-v1-fromexchange\"}")?
+        assert request.starts_with("POST /api/v1/auth/keys HTTP/1.1\r\n")
+        assert !request.contains("Authorization:")
+        let bytes = std.bytes.of_str(request[request.find("\r\n\r\n")? + 4..])
+        let body = std.json.Cursor.new(bytes)
+        assert body.field("code")?.as_str()? == "the-code"
+        assert body.field("code_challenge_method")?.as_str()? == "S256"
+        assert drain.openrouter.challenge(body.field("code_verifier")?.as_str()?) == challenge
+
+        pump_until(mut n, mut ai, box) { a, _ => a.connected }
+        assert ai.on()
+        // No categories yet, so it goes straight to the manager and sends nothing.
+        assert ai.screen == .Manage
+        assert n.in_flight() == 0 && !n.busy()
+        assert n.vault.load() == .Some("sk-or-v1-fromexchange")
+        assert !ai.key_warning.is_empty()
+        let saved = std.sys.Fs.read_text(ai.config_path)?
+        assert saved.contains("enabled = true") && !saved.contains("fromexchange")
+
+        ai.todo.push(.Disconnect)
+        ai.config.enabled = false
+        ai.connected = false
+        let _ = pump(mut n, mut ai, box)
+        assert n.key == "" && n.vault.load().is_none()
+        assert std.sys.Fs.read_text(ai.config_path)?.contains("enabled = false")
+    }
+}
+
+test "cancelling drops a code exchange in flight" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-cancel")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let server = mock()?
+        defer std.sys.Net.close_quiet(move server)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        n.keys_url = "http://127.0.0.1:${std.sys.Net.local_port(server) ?? 0}/api/v1/auth/keys"
+        let ai = Ai {}
+        exchange(mut n, mut ai, "the-code", "the-verifier")
+        assert n.in_flight() == 1
+        ai.todo.push(.Cancel)
+        let _ = pump(mut n, mut ai, inbox())
+        assert n.in_flight() == 0 && !ai.connected && !ai.config.enabled
+    }
+}
+
+test "requests that fail together count as one failure, and a refused mail is skipped" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-busy")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        let ai = Ai { connected: true }
+        ai.set_config(receipts(true))
+        for i in 0..6u64 {
+            let key = ai.key_for(i)
+            let _ = classified(mut n, mut ai, key, drain.openrouter.Reply { status: 429 })
+        }
+        assert n.failures == 1 && !n.halted && ai.error.is_empty()
+        let key = ai.key_for(1)
+        let _ = classified(mut n, mut ai, key, drain.openrouter.Reply { status: 403 })
+        assert !n.halted && n.failed.contains(key)
+        let _ = classified(mut n, mut ai, key, drain.openrouter.Reply { status: 402 })
+        assert n.halted && ai.error.starts_with("Out of OpenRouter credits")
+    }
+}

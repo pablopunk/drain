@@ -1,0 +1,224 @@
+/// The AI screens through drain's real `draw` and `on`, with no window and no network.
+namespace drain
+
+priv fn category(name: str) -> drain.categories.Category {
+    drain.categories.Category { name: name.clone() }
+}
+
+/// The fake inbox with AI on: mails 1, 2 and 3 answered "Receipts", "Receipts" and "Work",
+/// mail 4 "Receipts" but unsure.
+priv fn sorted() -> State {
+    let s = State { inbox: drain.fake.inbox() }
+    s.ai.set_config(drain.categories.Config { enabled: true, categories: [category("Receipts"), category("Work")] })
+    s.ai.connected = true
+    answer(mut s, s.inbox.mails[1].id, "Receipts", 0.9)
+    answer(mut s, s.inbox.mails[3].id, "Receipts", 0.95)
+    answer(mut s, s.inbox.mails[4].id, "Work", 0.8)
+    answer(mut s, s.inbox.mails[5].id, "Receipts", 0.3)
+    s
+}
+
+priv fn answer(mut s: State, id: u64, category: str, confidence: f64) {
+    let key = s.ai.key_for(id)
+    s.ai.cache.insert(move key, drain.ai.Cached { category: category.clone(), confidence })
+}
+
+priv fn send(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
+    w.input_with(mut s, ev, draw) { mut st, move m, move c =>
+        let cmds = move c
+        on(mut st, move m, mut cmds)
+        move cmds
+    }
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "AI is off by default: no tags, and c shows what would be sent" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    assert !s.ai.on()
+    for m in s.inbox.mails { assert drain.ai.tag(s.ai, m.id).is_none() }
+    press(mut w, mut s, char('c'), ui.Mods {})
+    assert s.ai.screen == .Disclosure
+    assert s.ai.todo.is_empty()
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    assert s.ai.screen == .Closed
+    assert s.ai.todo.is_empty()
+    assert s.inbox.selected_count() == 0
+}
+
+test "answers already cached show no tags once AI is off" {
+    let s = sorted()
+    assert drain.ai.tag(s.ai, s.inbox.mails[1].id) == .Some("Receipts")
+    s.ai.config.enabled = false
+    assert drain.ai.tag(s.ai, s.inbox.mails[1].id).is_none()
+}
+
+test "only Enter on the disclosure asks to connect" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.reading && s.ai.todo.is_empty()
+    press(mut w, mut s, char('c'), ui.Mods {})
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.inbox.len() == 30
+    assert s.ai.screen == .Disclosure && s.ai.todo.is_empty()
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.ai.screen == .Waiting
+    assert s.ai.todo.len() == 1 && s.ai.todo[0] == .Connect
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    assert s.ai.screen == .Disclosure
+    assert s.ai.todo.len() == 2 && s.ai.todo[1] == .Cancel
+}
+
+test "tags follow the threshold, and counts follow the tags" {
+    let s = sorted()
+    assert drain.ai.tag(s.ai, s.inbox.mails[5].id).is_none()
+    assert drain.ai.counts(s.ai, s.inbox) == [2, 1]
+    s.ai.config.threshold = 0.2
+    assert drain.ai.counts(s.ai, s.inbox) == [3, 1]
+}
+
+test "editing the categories makes the cached answers stop counting" {
+    let s = sorted()
+    let before = s.ai.key_for(1)
+    s.ai.config.categories[1].description = "from colleagues"
+    let config = drain.categories.Config { enabled: true, categories: s.ai.config.categories.clone() }
+    s.ai.set_config(move config)
+    assert s.ai.key_for(1) != before
+    assert drain.ai.counts(s.ai, s.inbox) == [0, 0]
+}
+
+test "the cache key holds the mail, the model and the definitions" {
+    assert drain.ai.cache_key(1, "a/b", "f1") != drain.ai.cache_key(2, "a/b", "f1")
+    assert drain.ai.cache_key(1, "a/b", "f1") != drain.ai.cache_key(1, "a/c", "f1")
+    assert drain.ai.cache_key(1, "a/b", "f1") != drain.ai.cache_key(1, "a/b", "f2")
+    assert drain.ai.cache_key(1, "a/b", "f1") == drain.ai.cache_key(1, "a/b", "f1")
+}
+
+test "c then Enter selects a whole category, e archives it and u brings it back" {
+    let w = scene()
+    let s = sorted()
+    let first = s.inbox.mails[1].id
+    let second = s.inbox.mails[3].id
+    press(mut w, mut s, char('c'), ui.Mods {})
+    assert s.ai.screen == .Picker
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.ai.screen == .Closed
+    assert s.inbox.selected_count() == 2
+    assert s.inbox.cursor == 1
+    // Selecting archives nothing by itself.
+    assert s.inbox.len() == 30
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.inbox.len() == 28
+    for m in s.inbox.mails { assert m.id != first && m.id != second }
+    assert drain.ai.counts(s.ai, s.inbox) == [0, 1]
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert s.inbox.len() == 30
+    assert drain.ai.counts(s.ai, s.inbox) == [2, 1]
+}
+
+test "a number or j picks a category in the picker" {
+    let w = scene()
+    let s = sorted()
+    press(mut w, mut s, char('c'), ui.Mods {})
+    press(mut w, mut s, char('2'), ui.Mods {})
+    assert s.inbox.selected_count() == 1
+    assert s.inbox.cursor == 4
+    s.inbox.clear_selection()
+    press(mut w, mut s, char('c'), ui.Mods {})
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.inbox.selected_count() == 1
+}
+
+test "inbox keys do nothing behind an AI screen" {
+    let w = scene()
+    let s = sorted()
+    press(mut w, mut s, char('c'), ui.Mods {})
+    press(mut w, mut s, char('e'), ui.Mods {})
+    press(mut w, mut s, char('a'), ui.Mods { cmd: true })
+    assert s.inbox.len() == 30 && s.inbox.selected_count() == 0
+}
+
+test "C opens the manager even with AI off, and adding a category is typed and saved" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('C'), ui.Mods { shift: true })
+    assert s.ai.screen == .Manage
+    press(mut w, mut s, char('a'), ui.Mods {})
+    assert s.ai.screen == .Edit
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.focused() == drain.ai.field_id("name")
+    send(mut w, mut s, .Commit { text: "Receipts" })
+    assert s.ai.name == "Receipts"
+    send(mut w, mut s, .Key { key: ui.KeyIn.Tab })
+    send(mut w, mut s, .Commit { text: "invoices" })
+    assert s.ai.description == "invoices"
+    send(mut w, mut s, .Key { key: ui.KeyIn.Enter })
+    assert s.ai.screen == .Manage
+    assert s.ai.config.categories.len() == 1
+    assert s.ai.config.categories[0].name == "Receipts"
+    assert s.ai.config.categories[0].description == "invoices"
+    assert s.ai.todo.len() == 1 && s.ai.todo[0] == .Save
+    assert !s.ai.config.enabled
+}
+
+test "the form refuses an empty or repeated name" {
+    let w = scene()
+    let s = sorted()
+    press(mut w, mut s, char('C'), ui.Mods { shift: true })
+    press(mut w, mut s, char('a'), ui.Mods {})
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.ai.screen == .Edit && !s.ai.form_error.is_empty()
+    s.ai.name = "work"
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.ai.screen == .Edit
+    assert s.ai.config.categories.len() == 2
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    assert s.ai.screen == .Manage
+}
+
+test "renaming keeps the place and deleting takes two presses" {
+    let w = scene()
+    let s = sorted()
+    press(mut w, mut s, char('C'), ui.Mods { shift: true })
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.ai.screen == .Edit && s.ai.name == "Work"
+    s.ai.name = "Job"
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.ai.config.categories[1].name == "Job"
+    press(mut w, mut s, char('d'), ui.Mods {})
+    assert s.ai.config.categories.len() == 2
+    press(mut w, mut s, char('k'), ui.Mods {})
+    press(mut w, mut s, char('d'), ui.Mods {})
+    assert s.ai.config.categories.len() == 2
+    press(mut w, mut s, char('d'), ui.Mods {})
+    assert s.ai.config.categories.len() == 1
+    assert s.ai.config.categories[0].name == "Job"
+}
+
+test "disconnecting takes two presses of D and turns AI off" {
+    let w = scene()
+    let s = sorted()
+    press(mut w, mut s, char('c'), ui.Mods {})
+    press(mut w, mut s, char('D'), ui.Mods { shift: true })
+    assert s.ai.on()
+    press(mut w, mut s, char('D'), ui.Mods { shift: true })
+    assert !s.ai.on() && !s.ai.config.enabled
+    assert s.ai.todo.len() == 1 && s.ai.todo[0] == .Disconnect
+    for m in s.inbox.mails { assert drain.ai.tag(s.ai, m.id).is_none() }
+}
+
+test "the footer shows progress, then errors" {
+    let s = sorted()
+    s.ai.sorting = true
+    s.ai.done = 12
+    s.ai.total = 30
+    s.ai.error = "Out of credits"
+    assert drain.ai.footer(s.ai) == "AI sorting 12/30"
+    s.ai.sorting = false
+    assert drain.ai.footer(s.ai) == "Out of credits"
+}

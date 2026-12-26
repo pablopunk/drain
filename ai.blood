@@ -1,0 +1,320 @@
+/// The AI categories the window shows: their settings, the cached answers and the screens to
+/// manage them. Everything here is pure; what needs the network, the disk or the keyring is
+/// queued in `todo` for `ai_net.blood` to do after the frame.
+namespace drain.ai
+
+/// The full-window screen showing in place of the inbox, if any.
+@derive(Copy, Eq)
+pub enum Screen {
+    Closed
+    /// What turning AI on sends, before anything is sent.
+    Disclosure
+    /// The browser is open and we are waiting for OpenRouter to call back.
+    Waiting
+    /// Choose a category to select its mails.
+    Picker
+    Manage
+    /// The form to add or change one category.
+    Edit
+}
+
+@derive(Eq)
+pub enum Msg {
+    /// `c`: choose a category, or the disclosure when AI isn't set up.
+    Pick
+    /// `C`: the category manager.
+    Manage
+    Back
+    Up
+    Down
+    Choose
+    Number(u64)
+    Connect
+    Disconnect
+    Add
+    Change
+    Remove
+    Name(str)
+    Description(str)
+    Save
+}
+
+/// Work for the loop, which is the only part with access to the outside world.
+@derive(Copy, Eq)
+pub enum Todo {
+    /// Start the OpenRouter sign-in.
+    Connect
+    /// Stop waiting for it.
+    Cancel
+    /// Forget the key.
+    Disconnect
+    /// Write `categories.toml`.
+    Save
+    /// The user asked again after an error.
+    Retry
+}
+
+/// One cached answer. `category` is empty for "none".
+pub struct Cached {
+    pub category: str = ""
+    pub confidence: f64 = 0.0
+}
+
+pub struct Ai {
+    pub config: drain.categories.Config = drain.categories.Config {}
+    pub fingerprint: str = ""
+    /// Whether there is an OpenRouter key. The key itself stays with the network side.
+    pub connected: bool = false
+    pub screen: Screen = Screen.Closed
+    /// The row under the cursor in the picker and the manager.
+    pub cursor: u64 = 0
+    /// The form's fields, and the category being changed (none when adding one).
+    pub name: str = ""
+    pub description: str = ""
+    pub editing: Option<u64> = .None
+    pub form_error: str = ""
+    /// `d` and `D` act on the second press.
+    pub confirm_remove: bool = false
+    pub confirm_disconnect: bool = false
+    pub cache: Map<str, Cached> = Map.new()
+    pub todo: Vec<Todo> = []
+    /// Mails sorted so far and in total, while requests are in flight.
+    pub done: u64 = 0
+    pub total: u64 = 0
+    pub sorting: bool = false
+    /// Why sorting stopped or the last action failed. Never holds the key.
+    pub error: str = ""
+    /// A message about the last action.
+    pub notice: str = ""
+    /// The sign-in page, shown while waiting in case the browser didn't open.
+    pub auth_url: str = ""
+    /// Where the config file is, to show it.
+    pub config_path: str = ""
+    /// Set when the key is in a plain file because no keyring would take it.
+    pub key_warning: str = ""
+}
+
+/// Whether AI is on: the user turned it on and connected an account.
+pub fn Ai.on(ai: Ai) -> bool { ai.config.enabled && ai.connected }
+
+pub fn Ai.open(ai: Ai) -> bool { ai.screen != .Closed }
+
+/// Replaces the settings, with the hash that goes into cache keys.
+pub fn Ai.set_config(mut ai: Ai, move config: drain.categories.Config) {
+    ai.config = config
+    ai.rehash()
+}
+
+priv fn Ai.rehash(mut ai: Ai) {
+    ai.fingerprint = drain.categories.fingerprint(ai.config)
+}
+
+/// Mail id, model, and a hash of the category definitions (and of the question asked): change
+/// any of them and the mail is asked about again.
+pub fn cache_key(id: u64, model: str, fingerprint: str) -> str {
+    "$id:$model:$fingerprint:${drain.decisions.INSTRUCTIONS.len()}"
+}
+
+pub fn Ai.key_for(ai: Ai, id: u64) -> str { cache_key(id, ai.config.model, ai.fingerprint) }
+
+/// The category to show on a mail: none while AI is off, when it hasn't been asked yet, or
+/// when the answer was "none" or not sure enough.
+pub fn tag(ai: Ai, id: u64) -> Option<str> {
+    if !ai.on() { return .None }
+    let .Some(c) = ai.cache.get_view(ai.key_for(id)) else { return .None }
+    let .Some(name) = drain.decisions.pick(c.category, c.confidence, ai.config.threshold) else { return .None }
+    if drain.categories.index_of(ai.config, name).is_none() { return .None }
+    .Some(name)
+}
+
+/// How many mails in the inbox are in each category, in the order of the categories.
+pub fn counts(ai: Ai, inbox: drain.inbox.Inbox) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in ai.config.categories { out.push(0) }
+    for m in inbox.mails {
+        let .Some(name) = tag(ai, m.id) else { continue }
+        if drain.categories.index_of(ai.config, name) is .Some(i) { out[i] += 1 }
+    }
+    out
+}
+
+/// Adds every mail in category `i` to the selection and puts the cursor on the first of them,
+/// ready for `e`. Nothing is archived here. Returns how many mails are in the category.
+pub fn select_category(ai: Ai, mut inbox: drain.inbox.Inbox, i: u64) -> u64 {
+    if i >= ai.config.categories.len() { return 0 }
+    let want = ai.config.categories[i].name.clone()
+    let n: u64 = 0
+    for at in 0..inbox.mails.len() {
+        if tag(ai, inbox.mails[at].id) is .Some(name) && name == want {
+            inbox.mails[at].selected = true
+            if n == 0 { inbox.cursor = at }
+            n += 1
+        }
+    }
+    n
+}
+
+/// The footer note: progress while sorting, else the last error or message.
+pub fn footer(ai: Ai) -> str {
+    if ai.sorting { return "AI sorting ${ai.done}/${ai.total}" }
+    if !ai.error.is_empty() { return ai.error.clone() }
+    ai.notice.clone()
+}
+
+/// The id of a field in the form, to put the cursor in it.
+pub fn field_id(name: str) -> ui.Id {
+    ui.key("ai").child("form").child(name)
+}
+
+/// What a key or field on an AI screen does.
+pub fn update(mut ai: Ai, mut inbox: drain.inbox.Inbox, move msg: Msg, mut cmds: ui.Cmds<drain.Msg>) {
+    match msg {
+        .Remove => {}
+        _ => ai.confirm_remove = false
+    }
+    match msg {
+        .Disconnect => {}
+        _ => ai.confirm_disconnect = false
+    }
+    match msg {
+        .Name(s) => ai.name = s.clone()
+        .Description(s) => ai.description = s.clone()
+        .Pick => pick(mut ai)
+        .Manage => {
+            ai.notice = ""
+            ai.cursor = 0
+            ai.screen = .Manage
+        }
+        .Back => back(mut ai)
+        .Up => { if ai.cursor > 0 { ai.cursor -= 1 } }
+        .Down => { if ai.cursor + 1 < ai.config.categories.len() { ai.cursor += 1 } }
+        .Choose => {
+            if ai.screen == .Picker {
+                choose(mut ai, mut inbox, ai.cursor)
+            } else if ai.screen == .Manage {
+                change(mut ai, mut cmds)
+            }
+        }
+        .Number(i) => { if ai.screen == .Picker { choose(mut ai, mut inbox, i) } }
+        .Connect => {
+            ai.error = ""
+            ai.notice = ""
+            if ai.screen == .Disclosure {
+                ai.screen = .Waiting
+                ai.auth_url = ""
+                ai.todo.push(.Connect)
+            }
+        }
+        .Disconnect => {
+            if !ai.connected && !ai.config.enabled {
+                ai.notice = "Not connected"
+            } else if ai.confirm_disconnect {
+                ai.confirm_disconnect = false
+                ai.config.enabled = false
+                ai.connected = false
+                ai.sorting = false
+                ai.error = ""
+                ai.screen = .Closed
+                ai.notice = "AI off. Revoke the key at openrouter.ai/settings/keys"
+                ai.todo.push(.Disconnect)
+            } else {
+                ai.confirm_disconnect = true
+            }
+        }
+        .Add => {
+            ai.editing = .None
+            ai.name = ""
+            ai.description = ""
+            ai.form_error = ""
+            ai.screen = .Edit
+            cmds.focus(field_id("name"))
+        }
+        .Change => change(mut ai, mut cmds)
+        .Remove => {
+            if ai.cursor >= ai.config.categories.len() { return }
+            if !ai.confirm_remove {
+                ai.confirm_remove = true
+                return
+            }
+            ai.confirm_remove = false
+            let _ = (try ai.config.categories.remove(ai.cursor)).is_ok()
+            if ai.cursor > 0 && ai.cursor >= ai.config.categories.len() { ai.cursor -= 1 }
+            changed(mut ai)
+        }
+        .Save => save(mut ai)
+    }
+}
+
+priv fn pick(mut ai: Ai) {
+    ai.notice = ""
+    if !ai.on() {
+        ai.screen = .Disclosure
+        return
+    }
+    if !ai.error.is_empty() {
+        ai.error = ""
+        ai.todo.push(.Retry)
+    }
+    ai.cursor = 0
+    ai.screen = .Picker
+}
+
+priv fn back(mut ai: Ai) {
+    match ai.screen {
+        .Edit => ai.screen = .Manage
+        .Waiting => {
+            ai.todo.push(.Cancel)
+            ai.screen = .Disclosure
+        }
+        _ => ai.screen = .Closed
+    }
+}
+
+priv fn choose(mut ai: Ai, mut inbox: drain.inbox.Inbox, i: u64) {
+    if i >= ai.config.categories.len() { return }
+    let n = select_category(ai, mut inbox, i)
+    ai.screen = .Closed
+    let name = ai.config.categories[i].name.clone()
+    // With mails selected the header and footer already say what `e` will do.
+    ai.notice = if n == 0 { "Nothing in $name" } else { "" }
+}
+
+priv fn change(mut ai: Ai, mut cmds: ui.Cmds<drain.Msg>) {
+    let .Some(cat) = ai.config.categories.get_view(ai.cursor) else { return }
+    ai.name = cat.name.clone()
+    ai.description = cat.description.clone()
+    ai.editing = .Some(ai.cursor)
+    ai.form_error = ""
+    ai.screen = .Edit
+    cmds.focus(field_id("name"))
+}
+
+priv fn save(mut ai: Ai) {
+    if ai.screen != .Edit { return }
+    let name = ai.name.trim()
+    if name.is_empty() {
+        ai.form_error = "A category needs a name."
+        return
+    }
+    let same = drain.categories.index_of(ai.config, name)
+    if same is .Some(j) && (ai.editing ?? std.u64.MAX) != j {
+        ai.form_error = "There is already a category with that name."
+        return
+    }
+    let cat = drain.categories.Category { name: name.clone(), description: ai.description.trim() }
+    if ai.editing is .Some(i) && i < ai.config.categories.len() {
+        ai.config.categories[i] = cat
+        ai.cursor = i
+    } else {
+        ai.config.categories.push(cat)
+        ai.cursor = ai.config.categories.len() - 1
+    }
+    ai.screen = .Manage
+    changed(mut ai)
+}
+
+priv fn changed(mut ai: Ai) {
+    ai.rehash()
+    ai.error = ""
+    ai.todo.push(.Save)
+}

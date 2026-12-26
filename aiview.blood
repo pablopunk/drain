@@ -1,0 +1,249 @@
+/// The full-window AI screens, shown in place of the inbox: what turning AI on sends, the
+/// sign-in, the category picker, the category manager and its form.
+namespace drain.aiview
+
+/// The extra rows of the help screen.
+pub const HELP_KEYS: [str; 2] = ["c", "C"]
+pub const HELP_WHAT: [str; 2] = ["select a category (AI)", "manage AI categories"]
+
+@derive(Copy)
+priv struct Looks {
+    text: ui.StyleId
+    strong: ui.StyleId
+    muted: ui.StyleId
+    accent: ui.StyleId
+    title: ui.StyleId
+    at_cursor: ui.StyleId
+    input: ui.StyleId
+}
+
+priv fn looks(s: drain.State, mut v: ui.View<drain.Msg>) -> Looks {
+    let p = s.pal
+    let mono = ui.Font.sized(drain.TEXT_PT, ui.FACE_MONO)
+    let bold = ui.Font.sized(drain.TEXT_PT, drain.FACE_MONO_BOLD)
+    Looks {
+        text: v.style(ui.Style { color: .Some(p.text), font: mono })
+        strong: v.style(ui.Style { color: .Some(p.text), font: bold })
+        muted: v.style(ui.Style { color: .Some(p.muted), font: mono })
+        accent: v.style(ui.Style { color: .Some(p.accent), font: bold })
+        title: v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(18.0, drain.FACE_MONO_BOLD) })
+        at_cursor: v.style(ui.Style { bg: .Some(p.selected()) })
+        input: v.style(ui.Style { color: .Some(p.text), bg: .Some(p.surface), border_w: 1.0, border: .Some(p.muted), radius: s.radius, font: mono, pad: ui.Insets.xy(10.0, 6.0) })
+    }
+}
+
+priv fn key(mut v: ui.View<drain.Msg>, k: ui.KeyIn, move msg: drain.ai.Msg) {
+    v.key(k, ui.Mods {}, .Ai(msg))
+}
+
+/// A letter that needs Shift, which shells report with or without the modifier.
+priv fn capital(mut v: ui.View<drain.Msg>, ch: u32, move msg: drain.ai.Msg) {
+    v.key(ui.KeyIn.Char { ch }, ui.Mods { shift: true }, .Ai(msg.clone()))
+    v.key(ui.KeyIn.Char { ch }, ui.Mods {}, .Ai(msg))
+}
+
+priv fn keys(s: drain.State, mut v: ui.View<drain.Msg>) {
+    let ai = s.ai.screen
+    key(mut v, ui.KeyIn.Escape, .Back)
+    match ai {
+        .Closed => {}
+        .Disclosure => key(mut v, ui.KeyIn.Enter, .Connect)
+        .Waiting => {}
+        .Edit => key(mut v, ui.KeyIn.Enter, .Save)
+        .Picker | .Manage => {
+            key(mut v, ui.KeyIn.Char { ch: 'j' }, .Down)
+            key(mut v, ui.KeyIn.Down, .Down)
+            key(mut v, ui.KeyIn.Char { ch: 'k' }, .Up)
+            key(mut v, ui.KeyIn.Up, .Up)
+            key(mut v, ui.KeyIn.Enter, .Choose)
+            capital(mut v, 'D', .Disconnect)
+        }
+    }
+    if ai == .Picker {
+        key(mut v, ui.KeyIn.Char { ch: 'm' }, .Manage)
+        capital(mut v, 'C', .Manage)
+        for i in 0..9u64 {
+            key(mut v, ui.KeyIn.Char { ch: '1' + i.to_u32() }, .Number(i))
+        }
+    }
+    if ai == .Manage {
+        key(mut v, ui.KeyIn.Char { ch: 'a' }, .Add)
+        key(mut v, ui.KeyIn.Char { ch: 'd' }, .Remove)
+        key(mut v, ui.KeyIn.Char { ch: 'c' }, .Pick)
+    }
+}
+
+priv fn hints(s: drain.State) -> str {
+    let ai = s.ai.screen
+    match ai {
+        .Closed => ""
+        .Disclosure => "enter connect OpenRouter  esc not now"
+        .Waiting => "esc cancel"
+        .Picker => if s.ai.confirm_disconnect { "D again to disconnect" } else { "enter select  m manage  D disconnect  esc back" }
+        .Manage => if s.ai.confirm_disconnect {
+            "D again to disconnect"
+        } else if s.ai.confirm_remove {
+            "d again to delete"
+        } else if s.ai.on() {
+            "a add  enter edit  d delete  D disconnect  esc back"
+        } else {
+            "a add  enter edit  d delete  c connect  esc back"
+        }
+        .Edit => "enter save  tab next field  esc cancel"
+    }
+}
+
+priv fn heading(s: drain.State) -> str {
+    match s.ai.screen {
+        .Picker => "Select a category"
+        .Manage | .Edit => "AI categories"
+        _ => "AI categories are off"
+    }
+}
+
+/// Draws the whole window while an AI screen is open.
+pub fn draw(s: drain.State, mut v: ui.View<drain.Msg>) {
+    let p = s.pal
+    let vp = ui.Size { w: v.width(), h: v.height() }
+    let l = looks(s, mut v)
+    let root = v.style(ui.Style { bg: .Some(p.bg) })
+    let rule = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.35)) })
+    let body_h = vp.h - drain.HEADER_H - drain.FOOTER_H - 2.0
+
+    keys(s, mut v)
+    v.col("ai", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(drain.HEADER_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            if !s.icon_small.is_none() { v.image("logo", ui.Size { w: 22.0, h: 22.0 }, s.icon_small) }
+            v.text("name", "drain", l.accent)
+            v.text("screen", heading(s), l.strong)
+        }
+        v.rect("rule-top", ui.Box { h: .Fixed(1.0), style: rule })
+        v.col("form", ui.Box { h: .Fixed(body_h), gap: 8.0, max_w: 760.0, pad: ui.Insets.xy(40.0, 24.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            match s.ai.screen {
+                .Closed => {}
+                .Disclosure => disclosure(s, mut v, l)
+                .Waiting => waiting(s, mut v, l)
+                .Picker => picker(s, mut v, l)
+                .Manage => manage(s, mut v, l)
+                .Edit => form(s, mut v, l)
+            }
+        }
+        v.rect("rule-bottom", ui.Box { h: .Fixed(1.0), style: rule })
+        v.row("foot", ui.Box { h: .Fixed(drain.FOOTER_H), align: .Center, gap: 18.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            let note = drain.ai.footer(s.ai)
+            if !note.is_empty() { v.text("note", note, l.text) }
+            v.space()
+            v.text("hints", hints(s), l.muted)
+        }
+    }
+}
+
+/// One paragraph that wraps to the window.
+priv fn para(mut v: ui.View<drain.Msg>, key: str, text: str, style: ui.StyleId) {
+    v.text_box(key, text, .Fill, .Hug, style)
+}
+
+/// What turning AI on sends. It scrolls, so a small tiled window can't cut any of it off.
+priv fn disclosure(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks) {
+    let model = s.ai.config.model.clone()
+    let sent = "• the sender's name and address\n• the subject\n• a short snippet: the first ${drain.decisions.SNIPPET_CHARS} characters of the preview\n• your category names and descriptions"
+    v.scroll("disclosure", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        para(mut v, "title", "Sort your inbox into your own categories", l.title)
+        para(mut v, "intro", "You name the categories; a model files each mail into one of them, or none. It only labels and selects. It never archives.", l.text)
+        para(mut v, "sent", "What is sent, for each mail in your inbox:", l.strong)
+        para(mut v, "list", sent, l.text)
+        para(mut v, "never", "Never sent: message bodies beyond that snippet, or attachments.", l.strong)
+        para(mut v, "where", "Where it goes: straight from this computer to OpenRouter, and on to the model's provider (model $model). drain has no server.", l.text)
+        para(mut v, "zdr", "Every request asks for zero data retention and refuses providers that collect data.", l.text)
+        para(mut v, "choice", "It uses your own OpenRouter account and spends its credits. It is your choice: drain works the same without it.", l.text)
+        para(mut v, "go", "Press Enter to connect in your browser, or Esc.", l.accent)
+    }
+}
+
+priv fn waiting(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks) {
+    para(mut v, "title", "Waiting for OpenRouter", l.title)
+    para(mut v, "what", "Authorize drain in your browser. Nothing from your inbox is sent until you have added a category.", l.text)
+    if !s.ai.auth_url.is_empty() {
+        para(mut v, "if", "If the browser didn't open, go to:", l.muted)
+        // Cut into lines by hand: a URL has no spaces to wrap at.
+        let url = s.ai.auth_url.clone()
+        let cols = std.num.max(((std.num.min(v.width(), 760.0) - 80.0) / (drain.TEXT_PT * 0.6)).to_u64(), 20)
+        loop (at: u64 = 0, row: u64 = 0) {
+            if at >= url.len() { break }
+            let end = std.num.min(at + cols, url.len())
+            v.row_ix(row, ui.Box {}) { mut v => v.text("url", url[at..end], l.text) }
+            continue(end, row + 1)
+        }
+    }
+}
+
+priv fn row_box() -> ui.Box { ui.Box { h: .Fixed(30.0), align: .Center, gap: 14.0, pad: ui.Insets.xy(8.0, 0.0) } }
+
+/// How many cells a category's description gets when `used` points of its row are taken, so
+/// that it is cut rather than wrapped out of the row.
+priv fn room(width: f32, used: f32) -> u64 {
+    let w = std.num.min(width, 760.0) - 80.0 - used
+    if w <= 0.0 { 0 } else { (w / (drain.TEXT_PT * 0.6)).to_u64() }
+}
+
+priv fn picker(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks) {
+    if s.ai.config.categories.is_empty() {
+        para(mut v, "none", "No categories yet. Press m to add one.", l.text)
+        return
+    }
+    let counts = drain.ai.counts(s.ai, s.inbox)
+    let about = room(v.width(), 322.0)
+    let sorted: u64 = 0
+    for i in 0..s.ai.config.categories.len() {
+        let cat = s.ai.config.categories[i]
+        sorted += counts[i]
+        let style = if i == s.ai.cursor { l.at_cursor } else { ui.StyleId.none() }
+        v.row_ix(i, ui.Box { style, ..row_box() }) { mut v =>
+            v.text_box("n", if i < 9 { "${i + 1}" } else { "" }, .Fixed(18.0), .Hug, l.accent)
+            v.text_box("name", drain.fit(cat.name, 24), .Fixed(200.0), .Hug, l.strong)
+            v.text("about", drain.fit(cat.description, about), l.muted)
+            v.space()
+            v.text("count", "${counts[i]}", l.text)
+        }
+    }
+    let left = s.inbox.len() - sorted
+    para(mut v, "rest", "$left in no category", l.muted)
+    if s.ai.sorting { para(mut v, "sorting", "Still sorting: ${s.ai.done} of ${s.ai.total}", l.muted) }
+}
+
+priv fn manage(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks) {
+    let n = s.ai.config.categories.len()
+    if n == 0 {
+        para(mut v, "empty", "No categories yet. Press a to add one, for example \"Receipts\": order confirmations, invoices, payment notices.", l.text)
+    }
+    // Keep the cursor on screen: show as many rows as fit above the notes below.
+    let rows = std.num.max(((v.height() - 300.0) / 38.0).to_u64(), 3)
+    let first = drain.first_row(s.ai.cursor, rows)
+    let about = room(v.width(), 230.0)
+    for i in first..std.num.min(first + rows, n) {
+        let cat = s.ai.config.categories[i]
+        let style = if i == s.ai.cursor { l.at_cursor } else { ui.StyleId.none() }
+        v.row_ix(i, ui.Box { style, ..row_box() }) { mut v =>
+            v.text_box("name", drain.fit(cat.name, 24), .Fixed(200.0), .Hug, l.strong)
+            v.text("about", drain.fit(cat.description, about), l.muted)
+        }
+    }
+    v.spacer("gap", .Fill, .Fixed(10.0))
+    let status = if s.ai.on() {
+        "Connected to OpenRouter. Model ${s.ai.config.model}, answers under ${s.ai.config.threshold} count as none."
+    } else {
+        "AI is off: nothing is sent. Press c to set it up."
+    }
+    para(mut v, "status", status, l.muted)
+    para(mut v, "file", "Saved in ${s.ai.config_path}", l.muted)
+    if !s.ai.key_warning.is_empty() { para(mut v, "warning", s.ai.key_warning, l.accent) }
+}
+
+priv fn form(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks) {
+    para(mut v, "title", if s.ai.editing.is_some() { "Change category" } else { "New category" }, l.title)
+    para(mut v, "name-label", "Name", l.strong)
+    v.field("name", "Name", s.ai.name, ui.FieldSpec { style: l.input }, { move t: str => drain.Msg.Ai(.Name(t)) })
+    para(mut v, "about-label", "What belongs in it (optional)", l.strong)
+    v.field("about", "Description", s.ai.description, ui.FieldSpec { style: l.input }, { move t: str => drain.Msg.Ai(.Description(t)) })
+    if !s.ai.form_error.is_empty() { para(mut v, "error", s.ai.form_error, l.accent) }
+}
