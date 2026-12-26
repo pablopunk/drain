@@ -1,0 +1,63 @@
+namespace drain.job
+
+/// The most a job may print: far above any reply drain asks for.
+const MAX_OUTPUT: u64 = 8_388_608
+
+/// A program running in the background. It is fed on stdin, never through its arguments, which
+/// any user of the machine can read with `ps`.
+pub linear struct Job {
+    child: std.sys.IoChild
+    out: std.bytes.Bytes
+}
+
+/// What a finished program left behind.
+pub struct Done {
+    /// The exit status; 255 when a signal ended it or its output could not be read.
+    pub code: u8
+    pub out: str = ""
+}
+
+/// Starts `program`, writes `input` to its stdin and returns at once.
+pub fn start(program: str, args: [str], input: str) -> Job needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Null
+    let child = std.sys.spawn_io(cmd, opts)?
+    // A program may exit before reading everything; its exit status says what happened.
+    let _ = (try child.write_all(std.bytes.of_str(input))).is_ok()
+    child.close_stdin()
+    Job { child, out: std.bytes.Bytes.new() }
+}
+
+/// Collects whatever the program has printed, without waiting for more, and returns the result
+/// once it has exited. The job still has to be ended with `kill` after that.
+pub fn Job.poll(mut j: Job) -> Option<Done> {
+    loop {
+        match try j.child.read_stdout_within(mut j.out, 0) {
+            .Ok(n) => {
+                if n == 0 { break }
+                if j.out.len() > MAX_OUTPUT { return .Some(Done { code: 255 }) }
+            }
+            .Err(e) => {
+                if e.kind is std.sys.IoKind.TimedOut { return .None }
+                return .Some(Done { code: 255 })
+            }
+        }
+    }
+    // stdout is closed; the exit status may be a moment behind.
+    match try j.child.try_wait() {
+        .Ok(state) => {
+            if state.is_none() { return .None }
+            let code: u8 = if state is .Some(.Code(c)) { c } else { 255 }
+            .Some(Done { code, out: std.text.from_utf8_slice(j.out.view_of()) ?? "" })
+        }
+        .Err(_) => .Some(Done { code: 255 })
+    }
+}
+
+/// Ends the job: stops the program if it is still running, reaps it and forgets its output.
+pub fn Job.kill(move j: Job) needs { std.sys.Process } {
+    let Job { child, out } = move j
+    child.abort()
+}

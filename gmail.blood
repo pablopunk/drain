@@ -1,0 +1,365 @@
+namespace drain.gmail
+
+/// The Gmail REST API: what drain sends and how it reads the answers. No I/O here.
+pub const API: str = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
+/// How many of the newest inbox messages drain loads.
+pub const PAGE_SIZE: u64 = 100
+
+pub fn list_url() -> str {
+    "$API?labelIds=INBOX&maxResults=$PAGE_SIZE"
+}
+
+pub fn message_url(id: str) -> str {
+    "$API/$id?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date"
+}
+
+pub fn modify_url() -> str {
+    "$API/batchModify"
+}
+
+/// Message ids are hex today. Anything that is not plain letters and digits is refused, since ids
+/// go into URLs and request bodies.
+pub fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) { return false }
+    }
+    true
+}
+
+/// The `batchModify` body for one action.
+pub fn modify_body(change: drain.mail.Change) -> str {
+    let ids = ""
+    for id in change.ids {
+        if !valid_id(id) { continue }
+        if !ids.is_empty() { ids.push(",") }
+        ids.push("\"$id\"")
+    }
+    let labels = match change.action {
+        .Archive => "\"removeLabelIds\":[\"INBOX\"]"
+        .Unarchive => "\"addLabelIds\":[\"INBOX\"]"
+        .MarkRead => "\"removeLabelIds\":[\"UNREAD\"]"
+        .MarkUnread => "\"addLabelIds\":[\"UNREAD\"]"
+    }
+    "{\"ids\":[$ids],$labels}"
+}
+
+pub struct Page {
+    pub ids: Vec<str>
+    /// Whether the inbox holds more than this page.
+    pub more: bool
+}
+
+/// Reads a `messages.list` answer. An empty inbox has no `messages` field at all.
+pub fn parse_list(json: str) -> Page fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    let root = std.json.Cursor.new(bytes)
+    let ids: Vec<str> = []
+    if root.get_field("messages")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(item) {
+            let id = item.str_or("id", "")?
+            if valid_id(id) { ids.push(id) }
+        }
+    }
+    let more = !root.str_or("nextPageToken", "")?.is_empty()
+    Page { ids, more }
+}
+
+/// The `error.message` Google puts in a refused request's body, or "" when there is none.
+pub fn error_message(json: str) -> str {
+    let bytes = std.bytes.of_str(json)
+    let found = try read_error(std.json.Cursor.new(bytes))
+    match move found {
+        .Ok(m) => clean(m)
+        .Err(_) => ""
+    }
+}
+
+priv fn read_error(root: std.json.Cursor) -> str fails { std.json.Bad } {
+    root.field("error")?.str_or("message", "")?
+}
+
+/// One message as the API describes it.
+pub struct Message {
+    pub id: str
+    pub from: str = ""
+    pub subject: str = ""
+    pub snippet: str = ""
+    /// Milliseconds since 1970, when Gmail received it.
+    pub sent_ms: u64 = 0
+    pub unread: bool = false
+    pub in_inbox: bool = false
+}
+
+/// Reads a `messages.get` answer made with `format=metadata`.
+pub fn parse_message(json: str) -> Message fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    let root = std.json.Cursor.new(bytes)
+    let id = root.field("id")?.as_str()?
+    let m = Message { id }
+    m.snippet = root.str_or("snippet", "")?
+    m.sent_ms = std.num.parse_u64(root.str_or("internalDate", "0")?) ?? 0
+    if root.get_field("labelIds")? is .Some(found) {
+        let labels = found
+        while labels.next_elem()? is .Some(label) {
+            let name = label.as_str()?
+            if name == "UNREAD" { m.unread = true }
+            if name == "INBOX" { m.in_inbox = true }
+        }
+    }
+    if root.get_field("payload")? is .Some(payload) {
+        if payload.get_field("headers")? is .Some(found) {
+            let headers = found
+            while headers.next_elem()? is .Some(h) {
+                let name = std.text.ascii_lower_str(h.str_or("name", "")?)
+                if name == "from" { m.from = h.str_or("value", "")? }
+                if name == "subject" { m.subject = h.str_or("value", "")? }
+            }
+        }
+    }
+    m
+}
+
+pub struct Sender {
+    pub name: str
+    pub address: str
+}
+
+/// Splits a `From` header into the display name and the address.
+pub fn sender(from: str) -> Sender {
+    let value = from.trim()
+    let name = ""
+    let address = value.clone()
+    let open = value.rfind("<") catch { NotFound => value.len() }
+    if open < value.len() {
+        let close = value.find_from(">", open) catch { NotFound => value.len() }
+        address = value[open + 1..close].trim()
+        name = value[0..open].trim()
+    } else if value.ends_with(")") {
+        // The old form, `ada@example.org (Ada)`.
+        let paren = value.find("(") catch { NotFound => value.len() }
+        if paren < value.len() {
+            address = value[0..paren].trim()
+            name = value[paren + 1..value.len() - 1].trim()
+        }
+    }
+    if name.len() >= 2 && name.starts_with("\"") && name.ends_with("\"") {
+        let inner = name[1..name.len() - 1].clone()
+        name = inner.replace("\\\"", "\"").replace("\\\\", "\\").clone()
+    }
+    let shown = clean(decode_words(name))
+    let address = clean(address)
+    Sender { name: if shown.is_empty() { address.clone() } else { shown }, address }
+}
+
+/// Decodes RFC 2047 encoded words (`=?UTF-8?B?...?=`), for headers that arrive still encoded.
+/// A word in a charset other than UTF-8, ASCII or Latin-1 is left as written.
+pub fn decode_words(text: str) -> str {
+    if !text.contains("=?") { return text.clone() }
+    let out = ""
+    let at: u64 = 0
+    let after_word = false
+    while at < text.len() {
+        let start = text.find_from("=?", at) catch { NotFound => text.len() }
+        let gap = text[at..start]
+        // Space between two encoded words only separates them in the header.
+        let word = if start < text.len() { encoded_word(text, start) } else { Word { end: 0 } }
+        if !(after_word && word.end > 0 && gap.trim().is_empty()) { out.push(gap) }
+        if start >= text.len() { break }
+        if word.end == 0 {
+            out.push("=?")
+            at = start + 2
+            after_word = false
+        } else {
+            out.push(word.text)
+            at = word.end
+            after_word = true
+        }
+    }
+    out
+}
+
+priv struct Word {
+    /// Where the word ends in the header; 0 when it could not be decoded.
+    end: u64
+    text: str = ""
+}
+
+priv fn encoded_word(text: str, start: u64) -> Word {
+    let none = Word { end: 0 }
+    let q1 = text.find_from("?", start + 2) catch { NotFound => return none }
+    let q2 = text.find_from("?", q1 + 1) catch { NotFound => return none }
+    let close = text.find_from("?=", q2 + 1) catch { NotFound => return none }
+    let charset_raw = text[start + 2..q1].clone()
+    let encoding_raw = text[q1 + 1..q2].clone()
+    let charset = std.text.ascii_lower_str(charset_raw)
+    let encoding = std.text.ascii_lower_str(encoding_raw)
+    let body = text[q2 + 1..close].clone()
+    let bytes: Vec<u8> = []
+    if encoding == "b" {
+        let decoded = try std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard)
+        match move decoded {
+            .Ok(d) => bytes = d
+            .Err(_) => return none
+        }
+    } else if encoding == "q" {
+        let i: u64 = 0
+        while i < body.len() {
+            let c = body.byte(i)
+            if c == '_' {
+                bytes.push(' ')
+            } else if c == '=' && i + 2 < body.len() {
+                let .Some(hi) = std.enc.hex_nibble(body.byte(i + 1)) else { return none }
+                let .Some(lo) = std.enc.hex_nibble(body.byte(i + 2)) else { return none }
+                bytes.push(hi * 16 + lo)
+                i += 2
+            } else {
+                bytes.push(c)
+            }
+            i += 1
+        }
+    } else {
+        return none
+    }
+    if charset == "utf-8" || charset == "us-ascii" {
+        let decoded = try std.text.from_utf8_slice(bytes)
+        return match move decoded {
+            .Ok(s) => Word { end: close + 2, text: s }
+            .Err(_) => none
+        }
+    }
+    if charset == "iso-8859-1" {
+        let s = ""
+        for b in bytes { push_char(mut s, b.to_u32()) }
+        return Word { end: close + 2, text: s }
+    }
+    none
+}
+
+/// Appends the UTF-8 form of a Unicode scalar; surrogates and out-of-range values are dropped.
+priv fn push_char(mut s: str, c: u32) {
+    if (c >= 0xD800 && c < 0xE000) || c > 0x10FFFF { return }
+    let b: Vec<u8> = []
+    if c < 0x80 {
+        b.push(c.to_u8())
+    } else if c < 0x800 {
+        b.push((0xC0 | (c >> 6)).to_u8())
+        b.push((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        b.push((0xE0 | (c >> 12)).to_u8())
+        b.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        b.push((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        b.push((0xF0 | (c >> 18)).to_u8())
+        b.push((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        b.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        b.push((0x80 | (c & 0x3F)).to_u8())
+    }
+    s.push(std.text.from_utf8_slice(b) ?? "")
+}
+
+/// The snippet arrives HTML-escaped (`I&#39;m`); this undoes the entities it uses.
+pub fn unescape(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let amp = text.find_from("&", at) catch { NotFound => text.len() }
+        out.push(text[at..amp])
+        if amp >= text.len() { break }
+        let semi = text.find_from(";", amp) catch { NotFound => text.len() }
+        if semi < text.len() && semi - amp <= 9 && push_entity(mut out, text[amp + 1..semi]) {
+            at = semi + 1
+        } else {
+            out.push("&")
+            at = amp + 1
+        }
+    }
+    out
+}
+
+priv fn push_entity(mut out: str, name: str) -> bool {
+    match name {
+        "amp" => out.push("&")
+        "lt" => out.push("<")
+        "gt" => out.push(">")
+        "quot" => out.push("\"")
+        "apos" => out.push("'")
+        "nbsp" => out.push(" ")
+        _ => {
+            if !name.starts_with("#") || name.len() < 2 { return false }
+            let hex = name.byte(1) == 'x' || name.byte(1) == 'X'
+            let from: u64 = if hex { 2 } else { 1 }
+            let base: u32 = if hex { 16 } else { 10 }
+            let n: u32 = 0
+            if from >= name.len() { return false }
+            for i in from..name.len() {
+                let .Some(d) = std.enc.hex_nibble(name.byte(i)) else { return false }
+                if d.to_u32() >= base { return false }
+                n = n * base + d.to_u32()
+            }
+            push_char(mut out, n)
+        }
+    }
+    true
+}
+
+/// Marks that take no room or reorder text: newsletters pad snippets with them, and direction
+/// overrides can disguise a sender.
+priv fn invisible(c: u32) -> bool {
+    c == 0xAD || c == 0x34F || c == 0xFEFF || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069)
+}
+
+/// One line of plain text: control characters and runs of spaces become single spaces.
+pub fn clean(text: str) -> str {
+    let out = ""
+    let space = false
+    for c in text.chars() {
+        if invisible(c) { continue }
+        if c <= 0x20 || (c >= 0x7F && c <= 0xA0) {
+            space = !out.is_empty()
+            continue
+        }
+        if space { out.push(" ") }
+        space = false
+        push_char(mut out, c)
+    }
+    out
+}
+
+/// The short time shown in the list: the hour for today, then "Yesterday", the weekday, the day
+/// and month, and the year too for older mail. Both arguments are local time.
+pub fn when_label(sent: std.time.DateTime, now: std.time.DateTime) -> str {
+    let ago = std.time.days_from_civil(now.date) - std.time.days_from_civil(sent.date)
+    if ago <= 0 { return std.time.format_civil(sent, "%H:%M") }
+    if ago == 1 { return "Yesterday" }
+    if ago < 7 { return std.time.weekday_short(std.time.weekday(sent.date)) }
+    let padded = std.time.format_civil(sent, "%d")
+    let day = if padded.starts_with("0") { padded[1..].clone() } else { padded }
+    let month = std.time.month_short(sent.date.month)
+    if sent.date.year == now.date.year { "$day $month" } else { "$day $month ${sent.date.year}" }
+}
+
+/// The message as a row of the list. The offsets are the local zone's, in seconds east of UTC, at
+/// the two instants.
+pub fn to_mail(m: Message, id: u64, now: std.time.Timestamp, now_offset: i64, sent_offset: i64) -> drain.inbox.Mail {
+    let who = sender(m.from)
+    let subject = clean(decode_words(m.subject))
+    let sent = std.time.Timestamp { ns: sent_ns(m) }
+    drain.inbox.Mail {
+        id
+        gmail_id: m.id.clone()
+        from: who.name.clone()
+        address: who.address.clone()
+        subject: if subject.is_empty() { "(no subject)" } else { subject }
+        preview: clean(unescape(m.snippet))
+        when: when_label(std.time.at_offset(sent, sent_offset), std.time.at_offset(now, now_offset))
+        unread: m.unread
+    }
+}
+
+/// When the message arrived, in nanoseconds; dates past what fits are clamped.
+pub fn sent_ns(m: Message) -> i64 {
+    std.num.min(m.sent_ms, 9_000_000_000_000).to_i64() * 1_000_000
+}

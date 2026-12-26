@@ -134,3 +134,133 @@ test "fit cuts long text with an ellipsis" {
     assert fit("a longer subject line", 10) == "a longer…"
     assert fit("abc", 1) == ""
 }
+
+priv fn remote_state() -> State {
+    let mails: Vec<drain.inbox.Mail> = []
+    for i in 0..3u64 {
+        mails.push(drain.inbox.Mail { id: i + 1, gmail_id: "g$i", from: "P", subject: "S", preview: "B", when: "09:00" })
+    }
+    State { inbox: drain.inbox.Inbox.new(move mails), live: true }
+}
+
+priv fn sends_apply(move reqs: Vec<drain.mail.Request>, action: drain.mail.Action) -> bool {
+    reqs.len() == 1 && reqs[0] is .Apply(c) && c.action == action
+}
+
+test "changes go out one at a time, after the last one is answered" {
+    let w = scene()
+    let s = remote_state()
+    press(mut w, mut s, char('e'), ui.Mods {})
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert sends_apply(outgoing(mut s), .Archive)
+    assert outgoing(mut s).is_empty()
+    apply_event(mut s, .Applied)
+    assert sends_apply(outgoing(mut s), .Archive)
+    apply_event(mut s, .Applied)
+    assert outgoing(mut s).is_empty()
+    assert s.inbox.len() == 1
+}
+
+test "a failed save reverts the list and says so" {
+    let w = scene()
+    let s = remote_state()
+    press(mut w, mut s, char('e'), ui.Mods {})
+    let _ = outgoing(mut s)
+    apply_event(mut s, .ApplyFailed("Gmail said 500"))
+    assert s.inbox.len() == 3
+    assert s.alert == "Not saved, change reverted: Gmail said 500"
+    assert s.note.is_empty()
+    assert outgoing(mut s).is_empty()
+    // The next action clears the message.
+    press(mut w, mut s, char('r'), ui.Mods {})
+    assert s.alert.is_empty()
+    assert sends_apply(outgoing(mut s), .MarkRead)
+}
+
+test "enter on the sign-in screen starts signing in and escape cancels" {
+    let w = scene()
+    let s = remote_state()
+    apply_event(mut s, .SignInNeeded(""))
+    assert s.screen == .SignIn
+    assert s.inbox.is_empty()
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert outgoing(mut s).is_empty()
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.screen == .SigningIn
+    let asked = outgoing(mut s)
+    assert asked.len() == 1 && asked[0] is .SignIn
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    assert s.screen == .SignIn
+    let cancelled = outgoing(mut s)
+    assert cancelled.len() == 1 && cancelled[0] is .CancelSignIn
+}
+
+test "a loaded inbox replaces the loading screen" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox(), live: true, screen: .Checking }
+    apply_event(mut s, .SignedIn)
+    assert s.screen == .Loading
+    apply_event(mut s, .Progress("Loading 3 of 9…"))
+    assert s.status == "Loading 3 of 9…"
+    let mails: Vec<drain.inbox.Mail> = []
+    mails.push(drain.inbox.Mail { id: 1, gmail_id: "g1", from: "P", subject: "S", preview: "B", when: "09:00", unread: false })
+    mails.push(drain.inbox.Mail { id: 2, gmail_id: "g2", from: "Q", subject: "S", preview: "B", when: "09:00" })
+    apply_event(mut s, .Loaded { mails: move mails, more: true })
+    assert s.screen == .Inbox && s.status.is_empty()
+    // Unread first.
+    assert s.inbox.mails[0].gmail_id == "g2"
+    press(mut w, mut s, char('a'), ui.Mods { cmd: true })
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.inbox.is_empty()
+    // Loading more waits for the archive to be saved.
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.screen == .Inbox
+    let _ = outgoing(mut s)
+    apply_event(mut s, .Applied)
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.screen == .Loading
+    let asked = outgoing(mut s)
+    assert asked.len() == 1 && asked[0] is .Load
+}
+
+test "a failed load can be tried again" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox(), live: true, screen: .Loading }
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert outgoing(mut s).is_empty()
+    apply_event(mut s, .LoadFailed("couldn't connect"))
+    assert s.alert == "Couldn't load the inbox: couldn't connect"
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    let asked = outgoing(mut s)
+    assert asked.len() == 1 && asked[0] is .Load
+}
+
+test "a warning while loading is not a failed load" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox(), live: true, screen: .Checking }
+    apply_event(mut s, .Warning("saved in a file"))
+    apply_event(mut s, .SignedIn)
+    assert s.alert == "saved in a file"
+    assert !s.load_failed
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert outgoing(mut s).is_empty()
+}
+
+test "Ctrl+Shift+O signs out of a real account only" {
+    let w = scene()
+    let s = remote_state()
+    press(mut w, mut s, char('O'), ui.Mods { cmd: true, shift: true })
+    assert s.screen == .SignIn
+    assert s.inbox.is_empty()
+    let asked = outgoing(mut s)
+    assert asked.len() == 1 && asked[0] is .SignOut
+    let fake = State { inbox: drain.fake.inbox() }
+    press(mut w, mut fake, char('O'), ui.Mods { cmd: true, shift: true })
+    assert fake.screen == .Inbox
+    assert outgoing(mut fake).is_empty()
+}
+
+test "fit counts characters, not bytes" {
+    assert fit("ma\u{f1}ana", 6) == "ma\u{f1}ana"
+    assert fit("ma\u{f1}ana por la ma\u{f1}ana", 7) == "ma\u{f1}ana…"
+}

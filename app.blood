@@ -19,6 +19,19 @@ pub enum Msg {
     Toggle, ExtendDown, ExtendUp, SelectAll, SelectSender
     Archive, Read, Undo
     Open, Help, Close, Quit
+    SignIn, CancelSignIn, SignOut, Reload
+}
+
+/// What fills the window. Only a real account leaves `.Inbox`.
+@derive(Copy, Eq)
+pub enum Screen {
+    Inbox
+    /// Looking for a saved sign-in.
+    Checking
+    SignIn
+    /// Waiting for Google in the browser.
+    SigningIn
+    Loading
 }
 
 pub struct State {
@@ -36,6 +49,83 @@ pub struct State {
     pub icon_large: ui.ImageId = ui.ImageId.none()
     /// Favicons already on the GPU, by site (`github.com`). A site missing here gets a monogram.
     pub favicons: Map<str, ui.ImageId> = Map.new()
+    pub screen: Screen = Screen.Inbox
+    /// A real account, so there is a sign-in to forget.
+    pub live: bool = false
+    /// What is being waited for.
+    pub status: str = ""
+    /// What went wrong, shown in the footer until the next action.
+    pub alert: str = ""
+    /// The last load did not work; `Enter` tries again.
+    pub load_failed: bool = false
+    /// The provider's inbox holds more than what was loaded.
+    pub more: bool = false
+    /// A change is on its way to the provider; the next one waits for the answer.
+    pub saving: bool = false
+    /// What the provider has been asked and not yet told.
+    pub requests: Vec<drain.mail.Request> = []
+}
+
+/// What to hand the provider now: the pending requests, then the oldest unconfirmed change.
+pub fn outgoing(mut s: State) -> Vec<drain.mail.Request> {
+    let out = std.mem.take(mut s.requests)
+    if !s.saving && s.inbox.next_change() is .Some(change) {
+        out.push(.Apply(change.clone()))
+        s.saving = true
+    }
+    out
+}
+
+/// Puts what the provider reports on screen.
+pub fn apply_event(mut s: State, move ev: drain.mail.Event) {
+    match move ev {
+        .SignInNeeded(why) => {
+            leave_inbox(mut s, .SignIn)
+            s.alert = why
+        }
+        .SignedIn => {
+            s.screen = .Loading
+            s.status = "Loading inbox…"
+        }
+        .Progress(text) => s.status = text
+        .Loaded { mails, more } => {
+            leave_inbox(mut s, .Inbox)
+            s.inbox = drain.inbox.Inbox.new(move mails)
+            s.more = more
+        }
+        .LoadFailed(why) => {
+            s.screen = .Loading
+            s.load_failed = true
+            s.status = ""
+            s.alert = "Couldn't load the inbox: $why"
+        }
+        .Applied => {
+            s.inbox.saved()
+            s.saving = false
+        }
+        .ApplyFailed(why) => {
+            let n = s.inbox.revert()
+            s.saving = false
+            s.note = ""
+            if s.inbox.is_empty() { s.reading = false }
+            s.alert = if n > 1 { "Not saved, ${count(n, "change")} reverted: $why" } else { "Not saved, change reverted: $why" }
+        }
+        .Warning(text) => s.alert = text
+    }
+}
+
+/// Drops the loaded mail and shows `screen`.
+priv fn leave_inbox(mut s: State, screen: Screen) {
+    let empty: Vec<drain.inbox.Mail> = []
+    s.inbox = drain.inbox.Inbox.new(move empty)
+    s.screen = screen
+    s.status = ""
+    s.note = ""
+    s.reading = false
+    s.help = false
+    s.more = false
+    s.saving = false
+    s.load_failed = false
 }
 
 priv fn count(n: u64, one: str) -> str {
@@ -43,6 +133,52 @@ priv fn count(n: u64, one: str) -> str {
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Quit => cmds.quit()
+        .SignIn => {
+            if s.screen == .SignIn {
+                s.screen = .SigningIn
+                s.alert = ""
+                s.status = ""
+                s.requests.push(.SignIn)
+            }
+        }
+        .CancelSignIn => {
+            if s.screen == .SigningIn {
+                s.screen = .SignIn
+                s.status = ""
+                s.requests.push(.CancelSignIn)
+            }
+        }
+        .SignOut => {
+            if !s.live || s.screen == .SignIn { return }
+            if s.inbox.unsaved_count() > 0 {
+                s.alert = "Still saving: try again in a moment"
+                return
+            }
+            leave_inbox(mut s, .SignIn)
+            s.alert = ""
+            s.requests.push(.SignOut)
+        }
+        .Reload => {
+            if s.screen == .Loading && s.load_failed { reload(mut s) }
+        }
+        _ => if s.screen == .Inbox { act(mut s, msg) }
+    }
+}
+
+priv fn reload(mut s: State) {
+    if s.inbox.unsaved_count() > 0 {
+        s.alert = "Still saving: try again in a moment"
+        return
+    }
+    leave_inbox(mut s, .Loading)
+    s.alert = ""
+    s.requests.push(.Load)
+}
+
+/// The keys that work on the list.
+priv fn act(mut s: State, msg: Msg) {
     match msg {
         .Down => s.inbox.down()
         .Up => s.inbox.up()
@@ -56,18 +192,27 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SelectAll => s.inbox.select_all()
         .SelectSender => { let _ = s.inbox.select_sender() }
         .Archive => {
+            s.alert = ""
             let n = s.inbox.archive()
             if n > 0 { s.note = "Archived ${count(n, "mail")}" }
             if s.inbox.is_empty() { s.reading = false }
         }
         .Read => {
+            s.alert = ""
             let n = s.inbox.toggle_read()
             if n > 0 { s.note = "Changed ${count(n, "mail")}" }
         }
         .Undo => {
+            s.alert = ""
             if s.inbox.undo() { s.note = "Undone" }
         }
-        .Open => s.reading = !s.reading && !s.inbox.is_empty()
+        .Open => {
+            if s.inbox.is_empty() && s.more {
+                reload(mut s)
+            } else {
+                s.reading = !s.reading && !s.inbox.is_empty()
+            }
+        }
         .Help => s.help = !s.help
         .Close => {
             if s.help {
@@ -78,14 +223,36 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.inbox.clear_selection()
             }
         }
-        .Quit => cmds.quit()
+        _ => {}
     }
 }
 
-priv fn keys(mut v: ui.View<Msg>) {
+priv fn keys(s: State, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     let shift = ui.Mods { shift: true }
     let ctrl = ui.Mods { cmd: true }
+    let ctrl_shift = ui.Mods { cmd: true, shift: true }
+    v.key(ui.KeyIn.Char { ch: 'q' }, none, .Quit)
+    if s.live && s.screen != .SignIn {
+        v.key(ui.KeyIn.Char { ch: 'O' }, ctrl_shift, .SignOut)
+        v.key(ui.KeyIn.Char { ch: 'o' }, ctrl_shift, .SignOut)
+    }
+    match s.screen {
+        .Inbox => {}
+        .SignIn => {
+            v.key(ui.KeyIn.Enter, none, .SignIn)
+            return
+        }
+        .SigningIn => {
+            v.key(ui.KeyIn.Escape, none, .CancelSignIn)
+            return
+        }
+        .Loading => {
+            v.key(ui.KeyIn.Enter, none, .Reload)
+            return
+        }
+        .Checking => return
+    }
     v.key(ui.KeyIn.Char { ch: 'j' }, none, .Down)
     v.key(ui.KeyIn.Down, none, .Down)
     v.key(ui.KeyIn.Char { ch: 'k' }, none, .Up)
@@ -118,7 +285,6 @@ priv fn keys(mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: '?' }, shift, .Help)
     v.key(ui.KeyIn.Char { ch: '?' }, none, .Help)
     v.key(ui.KeyIn.Escape, none, .Close)
-    v.key(ui.KeyIn.Char { ch: 'q' }, none, .Quit)
 }
 
 /// The first rows that keep the cursor on screen: the list scrolls one row at a time once the
@@ -130,8 +296,16 @@ pub fn first_row(cursor: u64, rows: u64) -> u64 {
 /// `text` cut to `cols` monospace cells, with an ellipsis when it was longer.
 pub fn fit(text: str, cols: u64) -> str {
     if text.len() <= cols { return text.clone() }
+    // Count characters, not bytes: accented text takes one cell a letter.
+    let n: u64 = 0
+    let cut: u64 = 0
+    for i in 0..text.len() {
+        if !text.is_char_boundary(i) { continue }
+        if n + 1 == cols { cut = i }
+        n += 1
+    }
+    if n <= cols { return text.clone() }
     if cols < 2 { return "" }
-    let cut = text.floor_char_boundary(cols - 1)
     let out = text[0..cut].trim()
     out.push("…")
     out
@@ -157,20 +331,24 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let rule = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.35)) })
     let picked = s.inbox.selected_count()
 
-    keys(mut v)
+    keys(s, mut v)
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
             if !s.icon_small.is_none() { v.image("logo", ui.Size { w: 22.0, h: 22.0 }, s.icon_small) }
             v.text("name", "drain", accent)
-            v.text("box", "Inbox", strong)
-            v.space()
-            if picked > 0 { v.text("picked", "$picked selected", accent) }
-            v.text("count", "${s.inbox.len()} left", muted)
-            if s.inbox.archived > 0 { v.text("done", "${s.inbox.archived} archived", muted) }
+            if s.screen == .Inbox {
+                v.text("box", "Inbox", strong)
+                v.space()
+                if picked > 0 { v.text("picked", "$picked selected", accent) }
+                v.text("count", if s.more { "${s.inbox.len()}+ left" } else { "${s.inbox.len()} left" }, muted)
+                if s.inbox.archived > 0 { v.text("done", "${s.inbox.archived} archived", muted) }
+            }
         }
         v.rect("rule-top", ui.Box { h: .Fixed(1.0), style: rule })
         let body_h = vp.h - HEADER_H - FOOTER_H - 2.0
-        if s.help {
+        if s.screen != .Inbox {
+            welcome(s, mut v, body_h)
+        } else if s.help {
             help(s, mut v, body_h)
         } else if s.inbox.is_empty() {
             empty(s, mut v, body_h)
@@ -181,17 +359,24 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         v.rect("rule-bottom", ui.Box { h: .Fixed(1.0), style: rule })
         v.row("foot", ui.Box { h: .Fixed(FOOTER_H), align: .Center, gap: 18.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-            if s.inbox.can_undo() && !s.note.is_empty() {
-                v.text("note", "${s.note} · u undo", text)
-            }
-            v.space()
-            let hints = if picked > 0 {
+            let hints = if s.screen != .Inbox {
+                welcome_hints(s)
+            } else if picked > 0 {
                 "e archive $picked  r read/unread  x toggle  esc clear"
             } else if s.reading {
                 "e archive  r read/unread  esc back"
             } else {
                 "x select  J/K extend  s sender  e archive  ? keys"
             }
+            // What is left of the line beside the hints.
+            let room = cells(vp.w - 54.0, TEXT_PT)
+            let room = if room > hints.len() { room - hints.len() } else { 0 }
+            if !s.alert.is_empty() {
+                v.text("note", fit(s.alert, room), accent)
+            } else if s.screen == .Inbox && s.inbox.can_undo() && !s.note.is_empty() {
+                v.text("note", "${s.note} · u undo", text)
+            }
+            v.space()
             v.text("hints", hints, muted)
         }
     }
@@ -281,6 +466,54 @@ priv fn reader(s: State, mut v: ui.View<Msg>, h: f32) {
     }
 }
 
+priv fn welcome_hints(s: State) -> str {
+    match s.screen {
+        .SignIn => "enter sign in  q quit"
+        .SigningIn => "esc cancel  q quit"
+        .Loading => if s.load_failed { "enter try again  q quit" } else { "q quit" }
+        _ => "q quit"
+    }
+}
+
+/// The screen before there is mail: signing in and the first load.
+priv fn welcome(s: State, mut v: ui.View<Msg>, h: f32) {
+    let p = s.pal
+    let title = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(22.0, FACE_MONO_BOLD) })
+    let text = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
+    let muted = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
+    let button = v.style(ui.Style { bg: .Some(p.selected()), radius: s.radius, pad: ui.Insets.xy(18.0, 10.0) })
+    let label = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
+    v.col("welcome", ui.Box { h: .Fixed(h), align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+        if !s.icon_large.is_none() {
+            v.image("icon", ui.Size { w: 96.0, h: 96.0 }, s.icon_large)
+            v.spacer("icon-gap", .Fixed(1.0), .Fixed(8.0))
+        }
+        v.text("title", "drain", title)
+        match s.screen {
+            .SignIn => {
+                v.col("button", ui.Box { w: .Hug, align: .Center, style: button }) { mut v =>
+                    v.on_click(.SignIn)
+                    v.text("label", "Sign in with Google", label)
+                }
+                v.text("hint", "Enter to start · q to quit", muted)
+            }
+            .SigningIn => {
+                v.text("state", if s.status.is_empty() { "Waiting for Google in your browser…" } else { s.status.clone() }, text)
+                v.text("hint", "Esc to cancel", muted)
+            }
+            .Loading => {
+                if !s.load_failed {
+                    v.text("state", if s.status.is_empty() { "Loading inbox…" } else { s.status.clone() }, text)
+                } else {
+                    v.text("state", "Couldn't load the inbox", text)
+                    v.text("hint", "Enter to try again · q to quit", muted)
+                }
+            }
+            _ => v.text("state", "Checking your sign-in…", text)
+        }
+    }
+}
+
 priv fn empty(s: State, mut v: ui.View<Msg>, h: f32) {
     let p = s.pal
     let title = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(22.0, FACE_MONO_BOLD) })
@@ -290,8 +523,9 @@ priv fn empty(s: State, mut v: ui.View<Msg>, h: f32) {
             v.image("icon", ui.Size { w: 96.0, h: 96.0 }, s.icon_large)
             v.spacer("icon-gap", .Fixed(1.0), .Fixed(8.0))
         }
-        v.text("zero", "Inbox zero", title)
+        v.text("zero", if s.more { "Drained" } else { "Inbox zero" }, title)
         v.text("hint", if s.inbox.can_undo() { "u brings the last ones back" } else { "Nothing left to drain" }, muted)
+        if s.more { v.text("more", "Enter loads more from Gmail", muted) }
     }
 }
 
@@ -319,6 +553,12 @@ priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
                 v.row_ix(i, ui.Box { gap: 16.0 }) { mut v =>
                     v.text_box("key", HELP_KEYS[i], .Fixed(110.0), .Hug, keycap)
                     v.text("what", HELP_WHAT[i], text)
+                }
+            }
+            if s.live {
+                v.row("sign-out", ui.Box { gap: 16.0 }) { mut v =>
+                    v.text_box("key", "Ctrl+Shift+O", .Fixed(110.0), .Hug, keycap)
+                    v.text("what", "sign out", text)
                 }
             }
         }
