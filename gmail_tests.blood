@@ -1,0 +1,136 @@
+namespace drain.gmail
+
+// Every fixture is made up.
+
+const LIST: str = r#"{"messages":[{"id":"18f0aa01","threadId":"18f0aa01"},{"id":"18f0aa02","threadId":"18f0aa02"},{"id":"../etc","threadId":"x"}],"nextPageToken":"123","resultSizeEstimate":201}"#
+
+const MESSAGE: str = r#"{
+  "id": "18f0aa01",
+  "threadId": "18f0aa01",
+  "labelIds": ["UNREAD", "CATEGORY_UPDATES", "INBOX"],
+  "snippet": "Your parcel is on its way &amp; it&#39;s due Monday ‌ ‌",
+  "internalDate": "1798362000000",
+  "payload": {"headers": [
+    {"name": "Date", "value": "Sun, 27 Dec 2026 09:00:00 +0000"},
+    {"name": "From", "value": "\"Parcel Box, Shipping\" <shipping@parcelbox.example>"},
+    {"name": "Subject", "value": "Your order\r\n has shipped"}
+  ]},
+  "sizeEstimate": 4321
+}"#
+
+priv fn change(action: drain.mail.Action) -> drain.mail.Change {
+    drain.mail.Change { action, ids: ["18f0aa01", "18f0aa02"] }
+}
+
+test "batchModify bodies archive, unarchive and mark read" {
+    assert modify_body(change(.Archive)) == r#"{"ids":["18f0aa01","18f0aa02"],"removeLabelIds":["INBOX"]}"#
+    assert modify_body(change(.Unarchive)) == r#"{"ids":["18f0aa01","18f0aa02"],"addLabelIds":["INBOX"]}"#
+    assert modify_body(change(.MarkRead)) == r#"{"ids":["18f0aa01","18f0aa02"],"removeLabelIds":["UNREAD"]}"#
+    assert modify_body(change(.MarkUnread)) == r#"{"ids":["18f0aa01","18f0aa02"],"addLabelIds":["UNREAD"]}"#
+}
+
+test "ids that are not plain letters and digits are refused" {
+    assert valid_id("18f0aa01")
+    assert !valid_id("")
+    assert !valid_id("a/b")
+    assert !valid_id("a\"b")
+    let odd = drain.mail.Change { action: .Archive, ids: ["ok1", "no\"pe"] }
+    assert modify_body(odd) == r#"{"ids":["ok1"],"removeLabelIds":["INBOX"]}"#
+}
+
+test "the list reply gives ids and whether there is more" {
+    let parsed = try parse_list(LIST)
+    let .Ok(page) = move parsed else {
+        assert false
+        return
+    }
+    assert page.ids == ["18f0aa01", "18f0aa02"]
+    assert page.more
+    let empty = try parse_list(r#"{"resultSizeEstimate":0}"#)
+    let .Ok(none) = move empty else {
+        assert false
+        return
+    }
+    assert none.ids.is_empty() && !none.more
+}
+
+test "a message maps to a row of the list" {
+    let parsed = try parse_message(MESSAGE)
+    let .Ok(m) = move parsed else {
+        assert false
+        return
+    }
+    assert m.id == "18f0aa01" && m.unread && m.in_inbox && m.sent_ms == 1798362000000
+    // Two hours after it arrived, on a clock an hour east of UTC.
+    let now = std.time.Timestamp { ns: sent_ns(m) + 7_200_000_000_000 }
+    let mail = to_mail(m, 7, now, 3600, 3600)
+    assert mail.id == 7
+    assert mail.gmail_id == "18f0aa01"
+    assert mail.from == "Parcel Box, Shipping"
+    assert mail.address == "shipping@parcelbox.example"
+    assert mail.subject == "Your order has shipped"
+    assert mail.preview == "Your parcel is on its way & it's due Monday"
+    assert mail.when == "10:00"
+    assert mail.unread
+    assert !mail.selected
+}
+
+test "a message without headers still shows" {
+    let parsed = try parse_message(r#"{"id":"abc1"}"#)
+    let .Ok(m) = move parsed else {
+        assert false
+        return
+    }
+    let mail = to_mail(m, 1, std.time.Timestamp { ns: 0 }, 0, 0)
+    assert mail.subject == "(no subject)" && mail.from == "" && !mail.unread
+    let broken = try parse_message(r#"{"error":{"code":404,"message":"Requested entity was not found."}}"#)
+    assert broken.is_err()
+    assert error_message(r#"{"error":{"code":404,"message":"Requested entity was not found."}}"#) == "Requested entity was not found."
+}
+
+test "From headers split into a name and an address" {
+    let named = sender("Ada Moreno <ada@example.org>")
+    assert named.name == "Ada Moreno" && named.address == "ada@example.org"
+    let bare = sender("ada@example.org")
+    assert bare.name == "ada@example.org" && bare.address == "ada@example.org"
+    let angled = sender("<ada@example.org>")
+    assert angled.name == "ada@example.org"
+    let quoted = sender("\"Ada \\\"Ace\\\" Moreno\" <ada@example.org>")
+    assert quoted.name == "Ada \"Ace\" Moreno"
+    let old = sender("ada@example.org (Ada)")
+    assert old.name == "Ada" && old.address == "ada@example.org"
+    let encoded = sender("=?UTF-8?B?UmVow6HFmQ==?= <rehor@example.org>")
+    assert encoded.name == "Reh\u{e1}\u{159}"
+}
+
+test "encoded words are decoded and broken ones left alone" {
+    assert decode_words("=?utf-8?q?Caf=C3=A9_at_noon?=") == "Caf\u{e9} at noon"
+    assert decode_words("=?ISO-8859-1?Q?Ma=F1ana?= then") == "Ma\u{f1}ana then"
+    assert decode_words("=?UTF-8?Q?one?= =?UTF-8?Q?_two?= three") == "one two three"
+    assert decode_words("=?koi8-r?B?xx?=") == "=?koi8-r?B?xx?="
+    assert decode_words("what =? is this") == "what =? is this"
+    assert decode_words("plain") == "plain"
+}
+
+test "snippets lose their HTML escapes and control marks" {
+    assert unescape("&lt;a&gt; &quot;b&quot; &#x41;&#66; & &nope; &#;") == "<a> \"b\" AB & &nope; &#;"
+    assert clean("  two\r\n\tlines\u{200b} \u{202e}here  ") == "two lines here"
+    assert clean("") == ""
+}
+
+test "times are short and relative" {
+    let now = std.time.at_offset(std.time.Timestamp { ns: 1_798_365_600_000_000_000 }, 0)
+    let day: i64 = 86_400_000_000_000
+    let base: i64 = 1_798_362_000_000_000_000
+    assert when_label(std.time.at_offset(std.time.Timestamp { ns: base }, 0), now) == "09:00"
+    assert when_label(std.time.at_offset(std.time.Timestamp { ns: base - day }, 0), now) == "Yesterday"
+    assert when_label(std.time.at_offset(std.time.Timestamp { ns: base - 2 * day }, 0), now) == "Fri"
+    assert when_label(std.time.at_offset(std.time.Timestamp { ns: base - 15 * day }, 0), now) == "12 Dec"
+    assert when_label(std.time.at_offset(std.time.Timestamp { ns: base - 370 * day }, 0), now) == "22 Dec 2025"
+}
+
+test "only the gmail.modify scope counts as access" {
+    assert granted("openid https://www.googleapis.com/auth/gmail.modify")
+    assert !granted("https://www.googleapis.com/auth/gmail.readonly")
+    assert !granted("")
+}

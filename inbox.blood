@@ -3,6 +3,8 @@ namespace drain.inbox
 /// One message as the list shows it: who sent it, what it is about, and a plain-text glimpse.
 pub struct Mail {
     pub id: u64
+    /// The provider's id for the message; empty in the made-up inbox, whose actions go nowhere.
+    pub gmail_id: str = ""
     /// The sender's display name.
     pub from: str
     /// The sender's address, which picks the favicon.
@@ -35,6 +37,19 @@ priv enum Step {
     Read(Vec<Marked>)
 }
 
+/// The list as it was before an action.
+priv struct Snapshot {
+    mails: Vec<Mail>
+    history: Vec<Step>
+    archived: u64
+}
+
+/// An action the provider has not confirmed yet, and how to get back to before it.
+priv struct Unsaved {
+    change: drain.mail.Change
+    before: Snapshot
+}
+
 /// The inbox being drained: what is left, where the cursor is, what is selected, and what can
 /// be undone.
 pub struct Inbox {
@@ -43,12 +58,18 @@ pub struct Inbox {
     /// How many mails have been archived and not undone.
     pub archived: u64 = 0
     priv history: Vec<Step> = []
+    /// Oldest first. Empty unless the mails came from a provider.
+    priv unsaved: Vec<Unsaved> = []
+    /// The mails came from a provider, so actions have to be saved there.
+    priv remote: bool = false
 }
 
 /// Unread mails go first; each group keeps its incoming order.
 pub fn Inbox.new(move mails: Vec<Mail>) -> Inbox {
     mails.sort_by_key { m => if m.unread { 0u8 } else { 1u8 } }
-    Inbox { mails }
+    let remote = false
+    for m in mails { if !m.gmail_id.is_empty() { remote = true } }
+    Inbox { mails, remote }
 }
 
 pub fn Inbox.len(b: Inbox) -> u64 { b.mails.len() }
@@ -151,6 +172,9 @@ pub fn Inbox.archive(mut b: Inbox) -> u64 {
     let rows = b.targets()
     if rows.is_empty() { return 0 }
     let first = rows[0]
+    let before = b.snapshot()
+    let ids: Vec<str> = []
+    for i in rows { if !b.mails[i].gmail_id.is_empty() { ids.push(b.mails[i].gmail_id.clone()) } }
     let taken: Vec<Taken> = []
     // Remove from the bottom up so the rows still to remove keep their positions.
     let k = rows.len()
@@ -166,6 +190,7 @@ pub fn Inbox.archive(mut b: Inbox) -> u64 {
     b.history.push(.Archived(move taken))
     b.cursor = first
     b.clamp_cursor()
+    b.record(.Archive, move ids, move before)
     n
 }
 
@@ -176,26 +201,35 @@ pub fn Inbox.toggle_read(mut b: Inbox) -> u64 {
     if rows.is_empty() { return 0 }
     let any_unread = false
     for i in rows { if b.mails[i].unread { any_unread = true } }
+    let before = b.snapshot()
+    let ids: Vec<str> = []
     let marks: Vec<Marked> = []
     for i in rows {
         marks.push(Marked { id: b.mails[i].id, was_unread: b.mails[i].unread })
+        if b.mails[i].unread == any_unread && !b.mails[i].gmail_id.is_empty() { ids.push(b.mails[i].gmail_id.clone()) }
         b.mails[i].unread = !any_unread
     }
     let n = marks.len()
     b.history.push(.Read(move marks))
+    b.record(if any_unread { .MarkRead } else { .MarkUnread }, move ids, move before)
     n
 }
 
 /// Reverses the last action, a whole bulk action at once. Archived mails return to their rows,
 /// still selected if they were, and the cursor moves onto the first of them.
 pub fn Inbox.undo(mut b: Inbox) -> bool {
+    if b.history.is_empty() { return false }
+    let before = b.snapshot()
     let step = b.history.pop() catch { NotFound => return false }
+    let ids: Vec<str> = []
+    let action: drain.mail.Action = .Unarchive
     match move step {
         .Archived(taken) => {
             let first: Option<u64> = .None
             // Positions were recorded top-down before removal, so inserting in that order puts
             // every mail back where it was.
             for t in move taken {
+                if !t.mail.gmail_id.is_empty() { ids.push(t.mail.gmail_id.clone()) }
                 let at = std.num.min(t.at, b.mails.len())
                 if first.is_none() { first = .Some(at) }
                 b.mails.insert(at, t.mail) catch { NotFound => continue }
@@ -205,11 +239,66 @@ pub fn Inbox.undo(mut b: Inbox) -> bool {
         }
         .Read(marks) => {
             for mk in marks {
-                for m in mut b.mails { if m.id == mk.id { m.unread = mk.was_unread } }
+                for m in mut b.mails {
+                    if m.id != mk.id || m.unread == mk.was_unread { continue }
+                    m.unread = mk.was_unread
+                    action = if mk.was_unread { .MarkUnread } else { .MarkRead }
+                    if !m.gmail_id.is_empty() { ids.push(m.gmail_id.clone()) }
+                }
             }
         }
     }
+    b.record(action, move ids, move before)
     true
+}
+
+// Saving
+//
+// Actions show at once. Each leaves a change for the provider, confirmed in order; if one is
+// refused, the list goes back to how it was before it, which also drops the ones made after it.
+
+/// The list as it is now, to go back to; empty for the made-up inbox, whose actions are never
+/// refused.
+priv fn Inbox.snapshot(b: Inbox) -> Snapshot {
+    if !b.remote { return Snapshot { mails: [], history: [], archived: 0 } }
+    Snapshot { mails: b.mails.clone(), history: b.history.clone(), archived: b.archived }
+}
+
+priv fn Inbox.record(mut b: Inbox, action: drain.mail.Action, move ids: Vec<str>, move before: Snapshot) {
+    if ids.is_empty() { return }
+    b.unsaved.push(Unsaved { change: drain.mail.Change { action, ids }, before })
+}
+
+pub fn Inbox.unsaved_count(b: Inbox) -> u64 { b.unsaved.len() }
+
+/// The oldest change still to be confirmed.
+pub fn Inbox.next_change(b: Inbox) -> Option<drain.mail.Change> {
+    let .Some(u) = b.unsaved.get_view(0) else { return .None }
+    .Some(u.change.clone())
+}
+
+/// The provider took the oldest change.
+pub fn Inbox.saved(mut b: Inbox) {
+    let _ = (try b.unsaved.remove(0)).is_ok()
+}
+
+/// The provider refused the oldest change: puts the list back as it was before it and forgets
+/// every change waiting. The cursor stays on its mail. Returns how many changes were dropped.
+pub fn Inbox.revert(mut b: Inbox) -> u64 {
+    let n = b.unsaved.len()
+    if n == 0 { return 0 }
+    let here: u64 = if b.current() is .Some(m) { m.id } else { 0 }
+    let oldest = b.unsaved.remove(0) catch { NotFound => return 0 }
+    b.unsaved.clear()
+    let Unsaved { change, before } = move oldest
+    let Snapshot { mails, history, archived } = move before
+    b.mails = mails
+    b.history = history
+    b.archived = archived
+    b.clear_selection()
+    for i in 0..b.mails.len() { if b.mails[i].id == here { b.cursor = i } }
+    b.clamp_cursor()
+    n
 }
 
 priv fn Inbox.clamp_cursor(mut b: Inbox) {

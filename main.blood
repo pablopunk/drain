@@ -85,10 +85,54 @@ priv fn cached_favicon(dir: str, site: str) -> Option<Option<image.Image>> needs
     .None
 }
 
+/// `drain --fake`, or `DRAIN_FAKE=1`: the made-up inbox, with no account and no network but the
+/// favicons.
+priv fn fake() -> bool needs { std.sys.Env } {
+    for a in std.os.args() { if a == "--fake" { return true } }
+    !(std.sys.Env.var("DRAIN_FAKE") ?? "").is_empty()
+}
+
+/// Sends the provider what the window asked for and shows what it answers. Returns whether
+/// anything came back.
+priv fn exchange(mut s: State, mut provider: drain.gmail.Client) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let requests = outgoing(mut s)
+    for r in move requests { provider.send(move r) }
+    let events = provider.poll()
+    let any = !events.is_empty()
+    for ev in move events { apply_event(mut s, move ev) }
+    any
+}
+
+/// Waits, when the window closes, for the changes still on their way and for a sign-in being saved
+/// or forgotten, for at most ten seconds. Returns how many changes were not saved.
+priv fn flush(mut s: State, mut provider: drain.gmail.Client) -> u64 needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    for _ in 0..1000u64 {
+        let _ = exchange(mut s, mut provider)
+        if s.inbox.unsaved_count() == 0 && !provider.storing() { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    s.inbox.unsaved_count()
+}
+
+/// The favicons the inbox needs, after starting to fetch the missing ones.
+priv fn want_favicons(dir: str, b: drain.inbox.Inbox, have: Map<str, ui.ImageId>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    let waiting: Vec<str> = []
+    for site in favicon_sites(b) { if !have.contains(site) { waiting.push(site.clone()) } }
+    fetch_favicons(dir, waiting)
+    waiting
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let home = std.sys.Env.var("HOME") ?? ""
-        let state = State { inbox: drain.fake.inbox(), pal: read_palette(home), radius: rounding() }
+        let offline = fake()
+        let none: Vec<drain.inbox.Mail> = []
+        let state = State { inbox: if offline { drain.fake.inbox() } else { drain.inbox.Inbox.new(move none) }, pal: read_palette(home), radius: rounding() }
+        if !offline {
+            state.live = true
+            state.screen = .Checking
+            state.requests.push(.Start)
+        }
         let seen = generation(home)
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
@@ -98,10 +142,10 @@ pub fn main() -> u8 {
         r.font(FACE_MONO_BOLD, monospace_family(), 3)
         let icons_up = false
         let favicons = favicon_dir(home)
-        let waiting = favicon_sites(state.inbox)
-        fetch_favicons(favicons, waiting.clone())
-        // Stop looking for favicons that never arrive after about a minute of idle wakeups.
-        let favicon_turns: u64 = 0
+        let waiting = want_favicons(favicons, state.inbox, state.favicons)
+        // Stop looking for favicons that never arrive after a minute.
+        let favicons_until = std.sys.Clock.now() + 60_000_000_000
+        let gmail = drain.gmail.Client.new(home)
         while r.next(
             mut state,
             { _, mut sh => sh.window(ui.app.MAIN, "drain", 960.0, 720.0) },
@@ -121,8 +165,20 @@ pub fn main() -> u8 {
                 icons_up = true
                 r.invalidate_all()
             }
-            if icons_up && !waiting.is_empty() && favicon_turns < 90 {
-                favicon_turns += 1
+            if !offline {
+                let before = state.screen
+                if exchange(mut state, mut gmail) {
+                    r.invalidate_all()
+                    if state.screen == .Inbox && before != .Inbox {
+                        waiting = want_favicons(favicons, state.inbox, state.favicons)
+                        favicons_until = std.sys.Clock.now() + 60_000_000_000
+                    }
+                }
+                // Wake often while Gmail work is under way; a request or a change to send counts.
+                let working = gmail.busy() || !state.requests.is_empty() || state.inbox.unsaved_count() > 0
+                r.set_idle_wait_ms(if working { 30 } else { 1000 })
+            }
+            if icons_up && !waiting.is_empty() && std.sys.Clock.now() < favicons_until {
                 let still: Vec<str> = []
                 let added = false
                 for site in waiting {
@@ -152,6 +208,9 @@ pub fn main() -> u8 {
                 r.invalidate_all()
             }
         }
+        let lost = if offline { 0 } else { flush(mut state, mut gmail) }
+        if lost > 0 { std.sys.Stdio.eprintln("drain: $lost changes were not saved to Gmail") }
+        gmail.close()
         if r.open_error_count() > 0 { 2 } else { 0 }
     }
 }

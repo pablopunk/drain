@@ -1,0 +1,656 @@
+namespace drain.gmail
+
+/// Gmail as a mail provider (see `drain.mail`): it signs in, keeps the tokens, and runs one `curl` or
+/// keyring call at a time in the background. Nothing here waits, so the window stays live.
+const SIGN_IN_WAIT_NS: u64 = 300_000_000_000
+const MAX_CONNECTIONS: u64 = 8
+const MAX_REQUEST: u64 = 16384
+/// A new access token is fetched this long before the old one runs out.
+const EXPIRY_MARGIN_S: u64 = 60
+
+/// What the running job is for.
+@derive(Copy, Eq)
+priv enum Stage {
+    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, Modify
+}
+
+/// A connection on the loopback port and what it has sent so far. Browsers open spare ones that
+/// never send anything, so several are kept at once.
+priv linear struct Conn {
+    fd: std.os.Fd
+    got: std.bytes.Bytes
+}
+
+pub linear struct Client {
+    priv home: str
+    priv app: Option<drain.oauth.App>
+    priv refresh: str = ""
+    priv access: str = ""
+    /// The `std.sys.Clock.now()` after which `access` is stale.
+    priv expires: u64 = 0
+    /// Requests not finished yet; the first is the one being worked on.
+    priv queue: Vec<drain.mail.Request> = []
+    priv events: Vec<drain.mail.Event> = []
+    priv job: Option<drain.job.Job>
+    priv stage: Stage = Stage.Idle
+    /// The current request already got a new access token once.
+    priv retried: bool = false
+    // The sign-in under way.
+    priv listener: Option<std.os.Fd>
+    priv conns: Vec<Conn>
+    priv port: u16 = 0
+    priv state: str = ""
+    priv verifier: str = ""
+    priv deadline: u64 = 0
+    // The inbox being loaded.
+    priv dir: str = ""
+    priv ids: Vec<str> = []
+    priv more: bool = false
+    priv loaded: u64 = 0
+}
+
+pub fn Client.new(home: str) -> Client needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(drain.oauth.client_path(home)) ?? ""
+    let parsed = try drain.oauth.parse_client(text)
+    let app: Option<drain.oauth.App> = match move parsed {
+        .Ok(a) => .Some(a)
+        .Err(_) => .None
+    }
+    Client { home: home.clone(), app, job: .None, listener: .None, conns: Vec.new_linear<Conn>() }
+}
+
+/// Queues a request; see `drain.mail`.
+pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    match move request {
+        .CancelSignIn => cancel_sign_in(mut c)
+        .SignOut => sign_out(mut c)
+        .Start => c.queue.push(.Start)
+        .SignIn => c.queue.push(.SignIn)
+        .Load => c.queue.push(.Load)
+        .Apply(change) => c.queue.push(.Apply(move change))
+    }
+}
+
+/// Moves the work along and returns what finished since the last call.
+pub fn Client.poll(mut c: Client) -> Vec<drain.mail.Event> needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    if c.listener.is_some() { serve(mut c) }
+    collect(mut c)
+    if c.job.is_none() && c.listener.is_none() && !c.queue.is_empty() { begin(mut c) }
+    std.mem.take(mut c.events)
+}
+
+/// Whether there is work under way, so the window should keep polling.
+pub fn Client.busy(c: Client) -> bool {
+    c.job.is_some() || c.listener.is_some() || !c.queue.is_empty() || !c.events.is_empty()
+}
+
+/// Whether the saved sign-in is being written or deleted, which closing must not cut short.
+pub fn Client.storing(c: Client) -> bool {
+    c.job.is_some() && (c.stage == .Store || c.stage == .Clear)
+}
+
+/// Stops whatever is running and closes the sign-in port.
+pub fn Client.close(move c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    stop_listening(mut c)
+    remove_dir(mut c)
+    let Client { job, listener, conns, .. } = move c
+    match move job {
+        .Some(j) => j.kill()
+        .None => {}
+    }
+    match move listener {
+        .Some(fd) => std.sys.Net.close_quiet(move fd)
+        .None => {}
+    }
+    conns.drain_with { move conn => drop_conn(move conn) }
+}
+
+// Requests
+
+priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(front) = c.queue.get_view(0) else { return }
+    match front {
+        .Start => begin_lookup(mut c)
+        .SignIn => {
+            pop(mut c)
+            begin_sign_in(mut c)
+        }
+        .Load | .Apply(_) => begin_call(mut c)
+        .CancelSignIn | .SignOut => pop(mut c)
+    }
+}
+
+priv fn pop(mut c: Client) {
+    c.retried = false
+    let _ = (try c.queue.remove(0)).is_ok()
+}
+
+/// Reports that the current request did not work, and drops it.
+priv fn fail_front(mut c: Client, why: str) {
+    let loading = if c.queue.get_view(0) is .Some(.Apply(_)) { false } else { true }
+    c.events.push(if loading { .LoadFailed(why.clone()) } else { .ApplyFailed(why.clone()) })
+    pop(mut c)
+}
+
+priv fn need_sign_in(mut c: Client, why: str) {
+    c.queue.clear()
+    c.retried = false
+    c.access = ""
+    c.events.push(.SignInNeeded(why.clone()))
+}
+
+priv fn cancel_sign_in(mut c: Client) needs { std.sys.Process, std.sys.Net } {
+    stop_listening(mut c)
+    // Not the job that deletes an old token, which may still be running.
+    if c.stage == .Exchange || c.stage == .Store { stop_job(mut c) }
+    need_sign_in(mut c, "")
+}
+
+priv fn sign_out(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    stop_listening(mut c)
+    stop_job(mut c)
+    remove_dir(mut c)
+    need_sign_in(mut c, "Signed out")
+    forget(mut c)
+}
+
+/// Deletes the saved token, from the keyring and from the fallback file.
+priv fn forget(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
+    c.refresh = ""
+    c.access = ""
+    drain.keyring.remove_fallback(c.home)
+    let call = drain.keyring.clear(std.os.target())
+    let _ = run(mut c, .Clear, call.program, call.args, call.input)
+}
+
+// Jobs
+
+/// Starts a background program, or returns false when it could not be started.
+priv fn run(mut c: Client, stage: Stage, program: str, args: [str], input: str) -> bool needs { std.sys.Process } {
+    match try drain.job.start(program, args, input) {
+        .Ok(job) => {
+            stop_job(mut c)
+            c.stage = stage
+            put_job(mut c, move job)
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+priv fn put_job(mut c: Client, move job: drain.job.Job) needs { std.sys.Process } {
+    let old = std.mem.replace(mut c.job, .Some(move job))
+    match move old {
+        .Some(j) => j.kill()
+        .None => {}
+    }
+}
+
+priv fn stop_job(mut c: Client) needs { std.sys.Process } {
+    let old = std.mem.replace(mut c.job, .None)
+    match move old {
+        .Some(j) => j.kill()
+        .None => {}
+    }
+    c.stage = .Idle
+}
+
+priv fn curl(mut c: Client, stage: Stage, config: str) needs { std.sys.Process } {
+    if !run(mut c, stage, "curl", drain.curl.ARGS, config) { fail_front(mut c, "curl isn't installed") }
+}
+
+priv fn collect(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let taken = std.mem.replace(mut c.job, .None)
+    match move taken {
+        .None => {}
+        .Some(job) => {
+            let running = job
+            match running.poll() {
+                .None => {
+                    put_job(mut c, move running)
+                    if c.stage == .Fetch { progress(mut c) }
+                }
+                .Some(done) => {
+                    running.kill()
+                    let stage = c.stage
+                    c.stage = .Idle
+                    finish(mut c, stage, done.clone())
+                }
+            }
+        }
+    }
+}
+
+priv fn finish(mut c: Client, stage: Stage, move done: drain.job.Done) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    match stage {
+        .Idle => {}
+        .Clear => {}
+        .Lookup => found_token(mut c, if done.code == 0 { done.out.trim() } else { "" })
+        .Exchange => exchanged(mut c, done)
+        .Store => {
+            if done.code != 0 { c.events.push(.Warning("Couldn't save the sign-in to the keyring; sign in again next time")) }
+            signed_in(mut c)
+        }
+        .Refresh => refreshed(mut c, done)
+        .List => listed(mut c, done)
+        .Fetch => fetched(mut c, done)
+        .Modify => modified(mut c, done)
+    }
+}
+
+// The saved sign-in
+
+priv fn begin_lookup(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
+    if c.app.is_none() {
+        need_sign_in(mut c, no_client(c.home))
+        return
+    }
+    let call = drain.keyring.lookup(std.os.target())
+    if !run(mut c, .Lookup, call.program, call.args, call.input) {
+        found_token(mut c, drain.keyring.read_fallback(c.home))
+    }
+}
+
+priv fn no_client(home: str) -> str {
+    "No Google client file at ${drain.oauth.client_path(home)}"
+}
+
+priv fn found_token(mut c: Client, token: str) {
+    if token.is_empty() {
+        need_sign_in(mut c, "")
+        return
+    }
+    c.refresh = token.clone()
+    pop(mut c)
+    signed_in(mut c)
+}
+
+priv fn signed_in(mut c: Client) {
+    c.events.push(.SignedIn)
+    c.queue.push(.Load)
+}
+
+priv fn save_token(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
+    let call = drain.keyring.store(std.os.target(), c.refresh)
+    if run(mut c, .Store, call.program, call.args, call.input) { return }
+    match try drain.keyring.write_fallback(c.home, c.refresh) {
+        .Ok(_) => c.events.push(.Warning("No ${call.program}: the sign-in is saved in ~/.config/drain (mode 600), not the keyring"))
+        .Err(_) => c.events.push(.Warning("Couldn't save the sign-in; sign in again next time"))
+    }
+    signed_in(mut c)
+}
+
+// Signing in
+
+priv fn begin_sign_in(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let .Some(app) = c.app else {
+        need_sign_in(mut c, no_client(c.home))
+        return
+    }
+    let random = try std.sys.Random.bytes(48)
+    let bytes: Vec<u8> = []
+    match move random {
+        .Ok(b) => bytes = b
+        .Err(_) => {
+            need_sign_in(mut c, "No random bytes from the system")
+            return
+        }
+    }
+    c.verifier = drain.oauth.encode_secret(bytes[0..32])
+    c.state = drain.oauth.encode_secret(bytes[32..48])
+    if !listen(mut c) {
+        stop_listening(mut c)
+        need_sign_in(mut c, "Couldn't listen on 127.0.0.1")
+        return
+    }
+    let url = drain.oauth.auth_url(app.id, c.port, c.state, drain.oauth.challenge(c.verifier))
+    c.deadline = std.sys.Clock.now() + SIGN_IN_WAIT_NS
+    if !open_browser(url) {
+        stop_listening(mut c)
+        need_sign_in(mut c, "Couldn't open a browser")
+    }
+}
+
+priv fn listen(mut c: Client) -> bool needs { std.sys.Net } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }
+    let made = try std.sys.Net.listen(addr, std.sys.ListenOptions {})
+    match move made {
+        .Err(_) => false
+        .Ok(fd) => {
+            let port = std.sys.Net.local_port(fd) ?? 0
+            let ready = (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+            c.port = port
+            let old = std.mem.replace(mut c.listener, .Some(move fd))
+            match move old {
+                .Some(f) => std.sys.Net.close_quiet(move f)
+                .None => {}
+            }
+            ready && port != 0
+        }
+    }
+}
+
+/// Opens `url` in the default browser without waiting for it. The shell backgrounds the opener,
+/// which can otherwise stay attached to a browser it started.
+priv fn open_browser(url: str) -> bool needs { std.sys.Process } {
+    // The macOS branch is untested.
+    let opener = if std.os.target() is .MacOs { "open" } else { "xdg-open" }
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "command -v \"$$0\" >/dev/null || exit 1; \"$$0\" \"$$1\" >/dev/null 2>&1 &")
+    std.sys.arg(mut cmd, opener)
+    std.sys.arg(mut cmd, url)
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    ran.is_some()
+}
+
+priv fn drop_conn(move conn: Conn) needs { std.sys.Net } {
+    let Conn { fd, got } = move conn
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn stop_listening(mut c: Client) needs { std.sys.Net } {
+    let old = std.mem.replace(mut c.listener, .None)
+    match move old {
+        .Some(f) => std.sys.Net.close_quiet(move f)
+        .None => {}
+    }
+    loop {
+        match try c.conns.pop_linear() {
+            .Ok(conn) => drop_conn(move conn)
+            .Err(_) => break
+        }
+    }
+}
+
+/// Takes new connections and reads from the open ones until the browser's redirect arrives.
+priv fn serve(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Clock } {
+    if std.sys.Clock.now() > c.deadline {
+        stop_listening(mut c)
+        need_sign_in(mut c, "Sign-in timed out")
+        return
+    }
+    accept(mut c)
+    let kept: Vec<Conn> = Vec.new_linear<Conn>()
+    let answer: drain.oauth.Callback = .Other
+    loop {
+        match try c.conns.pop_linear() {
+            .Err(_) => break
+            .Ok(conn) => {
+                let Conn { fd, got } = move conn
+                let open = true
+                match try std.sys.Net.recv_upto(fd, mut got, 4096) {
+                    .Ok(n) => open = n > 0 && got.len() < MAX_REQUEST
+                    .Err(e) => open = e.kind is std.sys.IoKind.WouldBlock
+                }
+                let text = std.text.from_utf8_slice(got.view_of()) ?? ""
+                if text.contains("\r\n\r\n") {
+                    let found = drain.oauth.parse_callback(text, c.state)
+                    reply(fd, found is .Code(_))
+                    std.sys.Net.close_quiet(move fd)
+                    if !(found is .Other) { answer = found }
+                } else if open {
+                    kept.push_linear(Conn { fd, got })
+                } else {
+                    std.sys.Net.close_quiet(move fd)
+                }
+            }
+        }
+    }
+    loop {
+        match try kept.pop_linear() {
+            .Ok(conn) => c.conns.push_linear(move conn)
+            .Err(_) => break
+        }
+    }
+    kept.drain_with { move conn => drop_conn(move conn) }
+    match answer {
+        .Other => {}
+        .Denied(why) => {
+            stop_listening(mut c)
+            need_sign_in(mut c, "Google sign-in was not completed ($why)")
+        }
+        .Code(code) => {
+            stop_listening(mut c)
+            exchange(mut c, code)
+        }
+    }
+}
+
+priv fn accept(mut c: Client) needs { std.sys.Net } {
+    let .Some(listener) = c.listener else { return }
+    match try std.sys.Net.accept_nonblocking(listener) {
+        .Err(_) => {}
+        .Ok(fd) => {
+            if c.conns.len() < MAX_CONNECTIONS {
+                c.conns.push_linear(Conn { fd, got: std.bytes.Bytes.new() })
+            } else {
+                std.sys.Net.close_quiet(move fd)
+            }
+        }
+    }
+}
+
+priv fn reply(fd: std.os.Fd, ok: bool) needs { std.sys.Net } {
+    // A browser that went away has no use for the page.
+    let _ = (try std.sys.Net.send(fd, std.bytes.of_str(drain.oauth.page(ok)))).is_ok()
+    let _ = (try std.sys.Net.shutdown_write(fd)).is_ok()
+}
+
+priv fn exchange(mut c: Client, code: str) needs { std.sys.Process } {
+    let .Some(app) = c.app else { return }
+    let form = drain.oauth.exchange_form(app, code, c.verifier, c.port)
+    c.verifier = ""
+    c.events.push(.Progress("Finishing sign-in…"))
+    if !run(mut c, .Exchange, "curl", drain.curl.ARGS, drain.curl.post_form(drain.oauth.TOKEN_URL, form)) {
+        need_sign_in(mut c, "curl isn't installed")
+    }
+}
+
+priv fn exchanged(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if done.code != 0 {
+        need_sign_in(mut c, "Couldn't reach Google: ${drain.curl.failure(done.code)}")
+        return
+    }
+    match drain.oauth.parse_tokens(drain.curl.response(done.out).body) {
+        .Refused(why) => need_sign_in(mut c, "Google refused the sign-in: $why")
+        .Granted(t) => {
+            // Google lets people untick the permission on the consent page.
+            if !granted(t.scope) {
+                need_sign_in(mut c, "drain needs Gmail access: sign in again and allow it")
+            } else if t.refresh.is_empty() {
+                need_sign_in(mut c, "Google sent no refresh token")
+            } else {
+                c.refresh = t.refresh.clone()
+                keep_access(mut c, t)
+                save_token(mut c)
+            }
+        }
+    }
+}
+
+/// Whether the space-separated scopes Google granted include the one drain asked for.
+pub fn granted(scopes: str) -> bool {
+    for s in scopes.split(" ") { if s == drain.oauth.SCOPE { return true } }
+    false
+}
+
+priv fn keep_access(mut c: Client, t: drain.oauth.Tokens) needs { std.sys.Clock } {
+    c.access = t.access.clone()
+    let life = if t.expires_in > EXPIRY_MARGIN_S { t.expires_in - EXPIRY_MARGIN_S } else { 0 }
+    c.expires = std.sys.Clock.now() + std.num.min(life, 86400) * 1_000_000_000
+}
+
+// API calls
+
+priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock } {
+    let .Some(app) = c.app else {
+        need_sign_in(mut c, no_client(c.home))
+        return
+    }
+    if c.refresh.is_empty() {
+        need_sign_in(mut c, "")
+        return
+    }
+    if c.access.is_empty() || std.sys.Clock.now() >= c.expires {
+        let form = drain.oauth.refresh_form(app, c.refresh)
+        curl(mut c, .Refresh, drain.curl.post_form(drain.oauth.TOKEN_URL, form))
+        return
+    }
+    let body = ""
+    if c.queue.get_view(0) is .Some(.Apply(change)) { body = modify_body(change) }
+    if body.is_empty() {
+        c.events.push(.Progress("Loading inbox…"))
+        curl(mut c, .List, drain.curl.get(list_url(), c.access))
+    } else {
+        curl(mut c, .Modify, drain.curl.post_json(modify_url(), body, c.access))
+    }
+}
+
+priv fn refreshed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if done.code != 0 {
+        fail_front(mut c, "couldn't reach Google (${drain.curl.failure(done.code)})")
+        return
+    }
+    match drain.oauth.parse_tokens(drain.curl.response(done.out).body) {
+        .Granted(t) => keep_access(mut c, t)
+        .Refused(why) => {
+            if why != "invalid_grant" {
+                fail_front(mut c, "Google refused the sign-in: $why")
+                return
+            }
+            // Refresh tokens of an app in testing last 7 days.
+            if c.queue.get_view(0) is .Some(.Apply(_)) { c.events.push(.ApplyFailed("the sign-in expired")) }
+            need_sign_in(mut c, "Your Google sign-in expired: sign in again")
+            forget(mut c)
+        }
+    }
+}
+
+/// Gets a new access token and tries once more when Google says the old one is no good.
+priv fn retry(mut c: Client, status: u64) -> bool {
+    if status != 401 || c.retried { return false }
+    c.retried = true
+    c.access = ""
+    true
+}
+
+priv fn refusal(done: drain.job.Done, r: drain.curl.Response) -> str {
+    if r.status == 0 { return drain.curl.failure(done.code) }
+    let why = error_message(r.body)
+    if why.is_empty() { "Gmail said ${r.status}" } else { "Gmail said ${r.status}: $why" }
+}
+
+priv fn listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) { return }
+    if r.status != 200 {
+        fail_front(mut c, refusal(done, r))
+        return
+    }
+    let parsed = try parse_list(r.body)
+    match move parsed {
+        .Err(_) => fail_front(mut c, "unreadable reply from Gmail")
+        .Ok(page) => {
+            c.more = page.more
+            c.ids = page.ids.clone()
+            c.loaded = 0
+            if c.ids.is_empty() {
+                c.events.push(.Loaded { mails: [], more: false })
+                pop(mut c)
+                return
+            }
+            fetch(mut c)
+        }
+    }
+}
+
+/// Makes a directory only this user can read, in memory where the system has one.
+priv fn make_dir(mut c: Client) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let base = std.sys.Env.var("XDG_RUNTIME_DIR") ?? std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let random = try std.sys.Random.bytes(12)
+    match move random {
+        .Err(_) => false
+        .Ok(bytes) => {
+            let dir = std.path.join(base, "drain-${drain.oauth.encode_secret(bytes)}")
+            let made = (try std.sys.Fs.create_dir_mode(dir, 448)).is_ok()
+            if made { c.dir = dir }
+            made
+        }
+    }
+}
+
+priv fn remove_dir(mut c: Client) needs { std.sys.Fs } {
+    if c.dir.is_empty() { return }
+    let _ = (try std.sys.Fs.remove_tree(c.dir)).is_ok()
+    c.dir = ""
+}
+
+priv fn fetch(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    remove_dir(mut c)
+    if !make_dir(mut c) {
+        fail_front(mut c, "couldn't make a temporary directory")
+        return
+    }
+    let urls: Vec<str> = []
+    for id in c.ids { urls.push(message_url(id)) }
+    curl(mut c, .Fetch, drain.curl.get_many(urls, c.dir, c.access))
+}
+
+priv fn progress(mut c: Client) needs { std.sys.Fs } {
+    let n: u64 = 0
+    for i in 0..c.ids.len() {
+        if std.sys.Fs.exists(std.path.join(c.dir, "$i.json")) ?? false { n += 1 }
+    }
+    if n != c.loaded {
+        c.loaded = n
+        c.events.push(.Progress("Loading $n of ${c.ids.len()}…"))
+    }
+}
+
+priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let now_offset = std.sys.Clock.zone_offset(now) ?? 0
+    let mails: Vec<drain.inbox.Mail> = []
+    let failed: u64 = 0
+    let why = ""
+    let expired = false
+    for i in 0..c.ids.len() {
+        let text = std.sys.Fs.read_text(std.path.join(c.dir, "$i.json")) ?? ""
+        let parsed = try parse_message(text)
+        match move parsed {
+            .Ok(m) => {
+                // It can leave the inbox between the list and this call.
+                if !m.in_inbox { continue }
+                let sent = std.time.Timestamp { ns: sent_ns(m) }
+                let offset = std.sys.Clock.zone_offset(sent) ?? now_offset
+                mails.push(to_mail(m, i + 1, now, now_offset, offset))
+            }
+            .Err(_) => {
+                failed += 1
+                why = error_message(text)
+                if why.contains("authentication") { expired = true }
+            }
+        }
+    }
+    remove_dir(mut c)
+    if mails.is_empty() && failed > 0 {
+        if expired && retry(mut c, 401) { return }
+        fail_front(mut c, if !why.is_empty() { why } else { drain.curl.failure(done.code) })
+        return
+    }
+    if failed > 0 { c.events.push(.Warning("$failed messages couldn't be loaded")) }
+    c.events.push(.Loaded { mails, more: c.more })
+    pop(mut c)
+}
+
+priv fn modified(mut c: Client, done: drain.job.Done) {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) { return }
+    if done.code == 0 && (r.status == 200 || r.status == 204) {
+        c.events.push(.Applied)
+        pop(mut c)
+    } else {
+        fail_front(mut c, refusal(done, r))
+    }
+}

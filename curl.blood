@@ -1,0 +1,72 @@
+namespace drain.curl
+
+/// drain talks to Google through `curl`, for the system's TLS. Everything, the access token
+/// included, goes into a config file read from stdin (`-K -`), so nothing shows in `ps`.
+/// `-q` comes first so no `~/.curlrc` (which could log requests) applies.
+pub const ARGS: [str; 3] = ["-q", "-K", "-"]
+
+/// A config value in quotes, with the escapes curl's config files understand.
+pub fn quoted(v: str) -> str {
+    let out = v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
+    "\"$out\""
+}
+
+priv fn common() -> str {
+    "silent\ngloboff\nproto = \"=https\"\nconnect-timeout = 15\nmax-time = 60\n"
+}
+
+priv fn bearer(token: str) -> str {
+    "header = ${quoted("Authorization: Bearer $token")}\n"
+}
+
+/// The line that prints the HTTP status after the body.
+priv fn status_line() -> str {
+    "write-out = \"\\n%{http_code}\"\n"
+}
+
+/// A GET with the status appended to the body.
+pub fn get(url: str, token: str) -> str {
+    "${common()}${bearer(token)}${status_line()}url = ${quoted(url)}\n"
+}
+
+/// A POST of a form, which needs no token.
+pub fn post_form(url: str, body: str) -> str {
+    "${common()}${status_line()}url = ${quoted(url)}\ndata = ${quoted(body)}\n"
+}
+
+/// A POST of JSON.
+pub fn post_json(url: str, body: str, token: str) -> str {
+    "${common()}${bearer(token)}header = \"Content-Type: application/json\"\n${status_line()}url = ${quoted(url)}\ndata = ${quoted(body)}\n"
+}
+
+/// Many GETs at once, the `i`th body written to `dir/i.json`. Rate limits are retried.
+pub fn get_many(urls: [str], dir: str, token: str) -> str {
+    let out = "${common()}parallel\nparallel-max = 8\nretry = 3\n${bearer(token)}"
+    for i in 0..urls.len() {
+        out.push("url = ${quoted(urls[i])}\noutput = ${quoted(std.path.join(dir, "$i.json"))}\n")
+    }
+    out
+}
+
+pub struct Response {
+    /// 0 when no response arrived.
+    pub status: u64
+    pub body: str = ""
+}
+
+/// Splits what a `get` or `post` printed into the body and the status.
+pub fn response(out: str) -> Response {
+    let at = out.rfind("\n") catch { NotFound => return Response { status: 0 } }
+    let status = std.num.parse_u64(out[at + 1..].trim()) ?? 0
+    Response { status, body: out[0..at].clone() }
+}
+
+/// Why `curl` exited with `code`, in words.
+pub fn failure(code: u8) -> str {
+    match code {
+        6 => "couldn't resolve the host"
+        7 => "couldn't connect"
+        28 => "timed out"
+        _ => "curl exit $code"
+    }
+}
