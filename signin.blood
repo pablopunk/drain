@@ -1,0 +1,175 @@
+/// What both browser sign-ins share, Google's and OpenRouter's: PKCE, opening the browser, and
+/// the loopback port that waits for the redirect. Nothing here waits, so the window stays live.
+namespace drain.signin
+
+/// Connections read at once. Browsers open spare ones that never send anything, so several are
+/// kept; later ones wait in the backlog.
+const MAX_CONNECTIONS: u64 = 16
+/// A longer request is not a redirect.
+const MAX_REQUEST: u64 = 16384
+/// A connection that hasn't sent its request by then is dropped.
+const CONN_NS: u64 = 5_000_000_000
+
+// PKCE
+
+/// Random bytes as base64url: a code verifier from 32 of them, a `state` from 16.
+pub fn base64url(bytes: [u8]) -> str {
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+/// The S256 `code_challenge` for a verifier.
+pub fn challenge(verifier: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(verifier))
+    std.enc.base64_str(digest, .UrlNoPad)
+}
+
+/// The two secrets of one sign-in.
+pub struct Secrets {
+    pub verifier: str
+    pub state: str
+}
+
+/// Fresh secrets, or `.None` when the system has no random bytes.
+pub fn secrets() -> Option<Secrets> needs { std.sys.Random } {
+    let .Ok(random) = (try std.sys.Random.bytes(48)) else { return .None }
+    .Some(Secrets { verifier: base64url(random.view_of()[0..32]), state: base64url(random.view_of()[32..48]) })
+}
+
+// The browser
+
+/// The desktop's program for opening a URL. The macOS branch is untested.
+pub fn default_opener() -> str {
+    if std.os.target() is .MacOs { "open" } else { "xdg-open" }
+}
+
+/// Opens `url` without waiting: the shell backgrounds the opener, which can otherwise stay
+/// attached to a browser it started. False when there is no such program.
+pub fn open_browser(opener: str, url: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "command -v \"$$0\" >/dev/null || exit 1; \"$$0\" \"$$1\" >/dev/null 2>&1 &")
+    std.sys.arg(mut cmd, opener)
+    std.sys.arg(mut cmd, url)
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    ran.is_some()
+}
+
+// The loopback listener
+
+/// A connection and what it has sent so far.
+priv linear struct Conn {
+    fd: std.os.Fd
+    got: std.bytes.Bytes
+    deadline: u64
+}
+
+/// A whole request head from the browser, waiting for its answer.
+pub linear struct Request {
+    priv fd: std.os.Fd
+    pub head: str
+}
+
+/// The port on 127.0.0.1 a sign-in's redirect comes back to. Closed until `open`, and closed
+/// again by `stop`.
+pub struct Listener {
+    /// The port being listened on, once open.
+    pub port: u16 = 0
+    /// The listening socket: none or one.
+    priv socket: Vec<std.os.Fd>
+    priv conns: Vec<Conn>
+}
+
+pub fn Listener.new() -> Listener {
+    Listener { socket: Vec.new_linear<std.os.Fd>(), conns: Vec.new_linear<Conn>() }
+}
+
+pub fn Listener.active(l: Listener) -> bool { std.Vec.len_linear(l.socket) > 0 }
+
+/// Listens on a free port, closing the one before. `.None` when it can't.
+pub fn Listener.open(mut l: Listener) -> Option<u16> needs { std.sys.Net } {
+    l.stop()
+    let .Ok(fd) = (try std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})) else { return .None }
+    let ready = (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+    let port = std.sys.Net.local_port(fd) ?? 0
+    if !ready || port == 0 {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    l.socket.push_linear(move fd)
+    l.port = port
+    .Some(port)
+}
+
+/// Closes the port and every connection.
+pub fn Listener.stop(mut l: Listener) needs { std.sys.Net } {
+    while std.Vec.len_linear(l.conns) > 0 {
+        let c = std.Vec.pop_linear(mut l.conns) catch { NotFound => break }
+        let Conn { fd, .. } = move c
+        std.sys.Net.close_quiet(move fd)
+    }
+    while std.Vec.len_linear(l.socket) > 0 {
+        let fd = std.Vec.pop_linear(mut l.socket) catch { NotFound => break }
+        std.sys.Net.close_quiet(move fd)
+    }
+    l.port = 0
+}
+
+pub fn Listener.close(move l: Listener) needs { std.sys.Net } {
+    let Listener { socket, conns, .. } = move l
+    std.Vec.drain_with(move conns) { move c =>
+        let Conn { fd, .. } = move c
+        std.sys.Net.close_quiet(move fd)
+    }
+    std.Vec.drain_with(move socket) { move fd => std.sys.Net.close_quiet(move fd) }
+}
+
+/// Takes new connections, reads the ones waiting, and hands over the first whole request.
+/// `.None` when none has fully arrived.
+pub fn Listener.request(mut l: Listener) -> Option<Request> needs { std.sys.Net, std.sys.Clock } {
+    if !l.active() { return .None }
+    let now = std.sys.Clock.now()
+    while std.Vec.len_linear(l.conns) < MAX_CONNECTIONS {
+        let fd = std.sys.Net.accept_nonblocking(l.socket[0]) catch { std.sys.IoError { .. } => break }
+        let _ = (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+        l.conns.push_linear(Conn { fd, got: std.bytes.Bytes.new(), deadline: now + CONN_NS })
+    }
+    // Each connection is taken out once; the ones with more to read go back afterwards.
+    let waiting = Vec.new_linear<Conn>()
+    while std.Vec.len_linear(l.conns) > 0 {
+        let c = std.Vec.pop_linear(mut l.conns) catch { NotFound => break }
+        let Conn { fd, got, deadline } = move c
+        let closed = false
+        let read = try std.sys.Net.recv_upto(fd, mut got, 4096)
+        match read {
+            .Ok(n) => closed = n == 0
+            .Err(e) => closed = !(e.kind is .WouldBlock)
+        }
+        let text = std.text.from_utf8_slice(got.view_of()) ?? ""
+        if text.contains("\r\n\r\n") && got.len() <= MAX_REQUEST {
+            std.Vec.drain_with(move waiting) { move w => l.conns.push_linear(move w) }
+            return .Some(Request { fd, head: text.clone() })
+        }
+        if closed || got.len() > MAX_REQUEST || now > deadline {
+            std.sys.Net.close_quiet(move fd)
+        } else {
+            waiting.push_linear(Conn { fd, got, deadline })
+        }
+    }
+    std.Vec.drain_with(move waiting) { move w => l.conns.push_linear(move w) }
+    .None
+}
+
+/// Sends the response and closes the connection.
+pub fn Request.answer(move r: Request, response: str) needs { std.sys.Net } {
+    let Request { fd, .. } = move r
+    // A browser that went away has no use for the page.
+    let _ = (try std.sys.Net.send(fd, std.bytes.of_str(response))).is_ok()
+    let _ = (try std.sys.Net.shutdown_write(fd)).is_ok()
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// The small page the browser shows after a redirect. It repeats nothing from the request.
+pub fn page(status: str, message: str) -> str {
+    let html = "<!doctype html><meta charset=\"utf-8\"><title>drain</title><body style=\"font-family:monospace;margin:4em\"><h1>drain</h1><p>$message</p>"
+    "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${html.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$html"
+}

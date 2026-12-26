@@ -6,18 +6,20 @@ priv fn in_args(c: Call, text: str) -> bool {
 }
 
 test "storing the token keeps it off the command line on Linux and macOS" {
-    let linux = store(.Linux, "1//secret-token")
+    let linux = store(.Linux, GMAIL, "1//secret-token")
     assert linux.program == "secret-tool"
     assert !in_args(linux, "secret-token")
     assert linux.input == "1//secret-token"
-    let mac = store(.MacOs, "1//secret\"token")
+    let mac = store(.MacOs, GMAIL, "1//secret\"token")
     assert mac.program == "security"
     assert mac.args == ["-i"]
     assert mac.input == "add-generic-password -U -s drain -a gmail -w \"1//secret\\\"token\"\n"
 }
 
-test "lookup and clear name the same entry" {
-    assert lookup(.Linux).args == ["lookup", "service", "drain", "account", "gmail"]
-    assert clear(.Linux).args == ["clear", "service", "drain", "account", "gmail"]
-    assert clear(.MacOs).args[0] == "delete-generic-password"
+test "lookup and clear name the entries already saved" {
+    assert lookup(.Linux, GMAIL).args == ["lookup", "service", "drain", "account", "gmail"]
+    assert clear(.Linux, GMAIL).args == ["clear", "service", "drain", "account", "gmail"]
+    assert lookup(.Linux, OPENROUTER).args == ["lookup", "service", "drain", "account", "openrouter"]
+    assert clear(.Linux, OPENROUTER).args == ["clear", "service", "drain", "account", "openrouter"]
+    assert clear(.MacOs, GMAIL).args[0] == "delete-generic-password"
 }

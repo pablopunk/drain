@@ -1,0 +1,125 @@
+namespace drain.openrouter
+
+// The example in RFC 7636, appendix B.
+test "the S256 challenge matches the RFC's vector" {
+    assert drain.signin.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}
+
+test "a verifier from 32 bytes is 43 base64url characters" {
+    let bytes: Vec<u8> = []
+    for i in 0..32u64 { bytes.push((i * 8).to_u8()) }
+    let v = drain.signin.base64url(bytes.view_of())
+    assert v.len() == 43
+    assert valid_key(v)
+}
+
+test "the auth URL carries the localhost callback, the challenge and the state" {
+    let url = auth_url(51423, "CHALLENGE", "STATE")
+    assert url == "https://openrouter.ai/auth?callback_url=http%3A%2F%2Flocalhost%3A51423%2Fcallback&code_challenge=CHALLENGE&code_challenge_method=S256&state=STATE&key_label=drain"
+}
+
+priv fn read(line: str) -> str {
+    match read_callback("$line\r\nHost: localhost\r\n\r\n", "s3cret") {
+        .Code(code) => "code $code"
+        .Denied => "denied"
+        .Ignore => "ignore"
+    }
+}
+
+test "only our callback with our state gives a code" {
+    assert read("GET /callback?code=ab%2Dcd&state=s3cret HTTP/1.1") == "code ab-cd"
+    assert read("GET /callback?state=s3cret&code=xyz HTTP/1.1") == "code xyz"
+    assert read("GET /callback?code=xyz&state=wrong HTTP/1.1") == "ignore"
+    assert read("GET /callback?code=xyz HTTP/1.1") == "ignore"
+    assert read("GET /callback?state=s3cret HTTP/1.1") == "ignore"
+    assert read("GET /favicon.ico HTTP/1.1") == "ignore"
+    assert read("POST /callback?code=xyz&state=s3cret HTTP/1.1") == "ignore"
+    assert read("GET /callback?error=access_denied HTTP/1.1") == "denied"
+}
+
+test "an empty state never matches" {
+    assert read_callback("GET /callback?code=x&state= HTTP/1.1\r\n\r\n", "") is .Ignore
+}
+
+test "the exchange sends the code, verifier and method, and reads the key" {
+    assert exchange_body("abc", "ver") == "{\"code\":\"abc\",\"code_verifier\":\"ver\",\"code_challenge_method\":\"S256\"}"
+    assert key_from_reply("{\"key\":\"sk-or-v1-0123456789\"}") == .Some("sk-or-v1-0123456789")
+    assert key_from_reply("{\"error\":{\"code\":403,\"message\":\"Invalid code\"}}").is_none()
+    assert key_from_reply("{\"key\":\"bad key\\nwith lines\"}").is_none()
+}
+
+test "the curl config escapes quotes and backslashes and stays on one line per option" {
+    let config = drain.curl.post_json("https://example.test/x", "{\"a\":\"b\\n\"}", "sk-or-v1-abcdef")
+    assert config.contains("header = \"Authorization: Bearer sk-or-v1-abcdef\"\n")
+    assert config.contains("data-raw = \"{\\\"a\\\":\\\"b\\\\n\\\"}\"\n")
+    assert config.contains("proto = \"=https\"\n")
+    assert !drain.curl.post_json("https://example.test/x", "{}", "").contains("Authorization")
+}
+
+test "a reply is split from its status code" {
+    let r = drain.curl.response("{\"a\":1}\n200")
+    assert r.status == 200
+    assert r.body == "{\"a\":1}"
+    assert drain.curl.response("\n000").status == 0
+    assert drain.curl.response("").status == 0
+}
+
+/// A stand-in for `secret-tool`: keeps the secret in a file and logs its arguments.
+priv fn fake_tool(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, "secret-tool")
+    let script = "#!/bin/sh\necho \"$$@\" >> '$dir/args'\ncase $$1 in\n  store) cat > '$dir/secret' ;;\n  lookup) cat '$dir/secret' 2>/dev/null ;;\n  clear) rm -f '$dir/secret' ;;\nesac\n"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o700)?
+    let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str(script))
+    std.sys.Fs.close(move fd)?
+    assert wrote.is_ok()
+    path
+}
+
+test "the key goes to the keyring over stdin, never as an argument" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-vault")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let v = Vault { tool: fake_tool(dir.path())?, file: std.path.join(dir.path(), "openrouter.key") }
+        assert v.load().is_none()
+        assert v.store("sk-or-v1-feedface") is .Keyring
+        assert v.load() == .Some("sk-or-v1-feedface")
+        assert !v.in_file()
+        v.forget()
+        assert v.load().is_none()
+        let args = std.sys.Fs.read_text(std.path.join(dir.path(), "args"))?
+        assert args.contains("store")
+        assert !args.contains("feedface")
+    }
+}
+
+test "a key left in the file is newer than the keyring's" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-vault")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let file = std.path.join(dir.path(), "openrouter.key")
+        let v = Vault { tool: fake_tool(dir.path())?, file: file.clone() }
+        std.sys.Fs.write(std.path.join(dir.path(), "secret"), std.bytes.of_str("sk-or-v1-older000"))?
+        assert v.load() == .Some("sk-or-v1-older000")
+        std.sys.Fs.write(file, std.bytes.of_str("sk-or-v1-newer000"))?
+        assert v.load() == .Some("sk-or-v1-newer000")
+    }
+}
+
+test "with no keyring the key goes to a file only its owner can read" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-vault")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let file = std.path.join(dir.path(), "sub/openrouter.key")
+        let v = Vault { tool: "drain-no-such-keyring-tool", file: file.clone() }
+        assert v.store("sk-or-v1-feedface") is .File
+        assert v.in_file()
+        assert v.load() == .Some("sk-or-v1-feedface")
+        let mode = std.sys.command("stat")
+        std.sys.arg(mut mode, "-c")
+        std.sys.arg(mut mode, "%a")
+        std.sys.arg(mut mode, file)
+        assert std.sys.Process.run(mode)?.stdout.trim() == "600"
+        v.forget()
+        assert !v.in_file()
+    }
+}

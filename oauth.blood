@@ -23,17 +23,6 @@ pub fn parse_client(json: str) -> App fails { std.json.Bad } {
     App { id: installed.field("client_id")?.as_str()?, secret: installed.field("client_secret")?.as_str()? }
 }
 
-/// Random bytes as base64url, for the PKCE verifier (32 bytes) and the `state` (16 bytes).
-pub fn encode_secret(bytes: [u8]) -> str {
-    std.enc.base64_str(bytes, .UrlNoPad)
-}
-
-/// The S256 code challenge for a verifier.
-pub fn challenge(verifier: str) -> str {
-    let digest = std.crypto.sha256(std.bytes.of_str(verifier))
-    std.enc.base64_str(digest, .UrlNoPad)
-}
-
 pub fn redirect_uri(port: u16) -> str {
     "http://127.0.0.1:$port"
 }
@@ -167,7 +156,5 @@ priv fn read_reply(root: std.json.Cursor) -> Reply fails { std.json.Bad } {
 /// The page the browser shows after the redirect. It repeats nothing from the request.
 pub fn page(ok: bool) -> str {
     let message = if ok { "You can close this tab." } else { "Sign-in did not finish. Go back to drain and try again. You can close this tab." }
-    let html = "<!doctype html><meta charset=\"utf-8\"><title>drain</title><body style=\"font-family:monospace;margin:4em\"><h1>drain</h1><p>$message</p>"
-    let status = if ok { "200 OK" } else { "400 Bad Request" }
-    "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${html.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$html"
+    drain.signin.page(if ok { "200 OK" } else { "400 Bad Request" }, message)
 }

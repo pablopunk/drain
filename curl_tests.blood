@@ -11,7 +11,7 @@ test "secrets go to curl on stdin, never in its arguments" {
 test "config values are quoted and escaped" {
     assert quoted("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\""
     let post = post_json("https://example.test/b", "{\"ids\":[\"1\"]}", "tok")
-    assert post.contains("data = \"{\\\"ids\\\":[\\\"1\\\"]}\"\n")
+    assert post.contains("data-raw = \"{\\\"ids\\\":[\\\"1\\\"]}\"\n")
     assert post.contains("header = \"Content-Type: application/json\"\n")
 }
 

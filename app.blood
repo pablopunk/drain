@@ -13,12 +13,13 @@ pub const AVATAR: f32 = 24.0
 /// How far PageUp and PageDown move.
 pub const PAGE: i64 = 10
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Msg {
     Down, Up, Top, Bottom, PageDown, PageUp
     Toggle, ExtendDown, ExtendUp, SelectAll, SelectSender
     Archive, Read, Undo
     Open, Help, Close, Quit
+    Ai(drain.ai.Msg)
     SignIn, CancelSignIn, SignOut, Reload
 }
 
@@ -49,6 +50,8 @@ pub struct State {
     pub icon_large: ui.ImageId = ui.ImageId.none()
     /// Favicons already on the GPU, by site (`github.com`). A site missing here gets a monogram.
     pub favicons: Map<str, ui.ImageId> = Map.new()
+    /// The optional AI categories: off, and empty, until the user sets them up.
+    pub ai: drain.ai.Ai = drain.ai.Ai {}
     pub screen: Screen = Screen.Inbox
     /// A real account, so there is a sign-in to forget.
     pub live: bool = false
@@ -126,6 +129,7 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.more = false
     s.saving = false
     s.load_failed = false
+    s.ai.dismiss()
 }
 
 priv fn count(n: u64, one: str) -> str {
@@ -162,6 +166,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Reload => {
             if s.screen == .Loading && s.load_failed { reload(mut s) }
+        }
+        .Ai(m) => {
+            if s.screen == .Inbox {
+                s.help = false
+                s.reading = false
+                drain.ai.update(mut s.ai, mut s.inbox, m.clone(), mut cmds)
+            }
         }
         _ => if s.screen == .Inbox { act(mut s, msg) }
     }
@@ -285,6 +296,9 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: '?' }, shift, .Help)
     v.key(ui.KeyIn.Char { ch: '?' }, none, .Help)
     v.key(ui.KeyIn.Escape, none, .Close)
+    v.key(ui.KeyIn.Char { ch: 'c' }, none, .Ai(.Pick))
+    v.key(ui.KeyIn.Char { ch: 'C' }, shift, .Ai(.Manage))
+    v.key(ui.KeyIn.Char { ch: 'C' }, none, .Ai(.Manage))
 }
 
 /// The first rows that keep the cursor on screen: the list scrolls one row at a time once the
@@ -318,6 +332,10 @@ priv fn cells(w: f32, pt: f32) -> u64 {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
+    if s.ai.open() {
+        drain.aiview.draw(s, mut v)
+        return
+    }
     let p = s.pal
     // width() and height(), unlike vp(), rebuild the frame when the window is resized or tiled.
     let vp = ui.Size { w: v.width(), h: v.height() }
@@ -371,11 +389,18 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             // What is left of the line beside the hints.
             let room = cells(vp.w - 54.0, TEXT_PT)
             let room = if room > hints.len() { room - hints.len() } else { 0 }
+            let used: u64 = 0
             if !s.alert.is_empty() {
-                v.text("note", fit(s.alert, room), accent)
+                let alert = fit(s.alert, room)
+                used = alert.len() + 3
+                v.text("note", alert, accent)
             } else if s.screen == .Inbox && s.inbox.can_undo() && !s.note.is_empty() {
-                v.text("note", "${s.note} · u undo", text)
+                let note = "${s.note} · u undo"
+                used = note.len() + 3
+                v.text("note", note, text)
             }
+            let ai_note = if s.screen == .Inbox { drain.ai.footer(s.ai) } else { "" }
+            if !ai_note.is_empty() { v.text("ai", fit(ai_note, if room > used { room - used } else { 0 }), muted) }
             v.space()
             v.text("hints", hints, muted)
         }
@@ -403,6 +428,7 @@ priv fn list(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     let letter = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.aligned(12.0, FACE_MONO_BOLD, .Center) })
     let tile = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.16)), radius: std.num.min(5.0, s.radius) })
     let cols = cells(w - 80.0 - AVATAR - 14.0, TEXT_PT)
+    let tag_text = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(11.0, FACE_MONO_BOLD) })
     v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         for i in first..end {
             let m = s.inbox.mails[i]
@@ -421,6 +447,11 @@ priv fn list(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
                         v.text("from", fit(m.from, cols / 2), if m.unread { strong } else { text })
                         v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: if m.unread { dot } else { ui.StyleId.none() } })
                         v.space()
+                        if drain.ai.tag(s.ai, m) is .Some(name) {
+                            v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: tile }) { mut v =>
+                                v.text("category", fit(name, 18), tag_text)
+                            }
+                        }
                         v.text("when", m.when, muted)
                     }
                     v.text("subject", fit(m.subject, cols), if m.unread { strong } else { text })
@@ -553,6 +584,12 @@ priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
                 v.row_ix(i, ui.Box { gap: 16.0 }) { mut v =>
                     v.text_box("key", HELP_KEYS[i], .Fixed(110.0), .Hug, keycap)
                     v.text("what", HELP_WHAT[i], text)
+                }
+            }
+            for i in 0..2u64 {
+                v.row_ix(100 + i, ui.Box { gap: 16.0 }) { mut v =>
+                    v.text_box("key", drain.aiview.HELP_KEYS[i], .Fixed(110.0), .Hug, keycap)
+                    v.text("what", drain.aiview.HELP_WHAT[i], text)
                 }
             }
             if s.live {

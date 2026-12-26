@@ -8,9 +8,9 @@ priv fn app() -> App {
 }
 
 test "the PKCE verifier and challenge match RFC 7636" {
-    let verifier = encode_secret(RFC_OCTETS)
+    let verifier = drain.signin.base64url(RFC_OCTETS)
     assert verifier == "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
-    assert challenge(verifier) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    assert drain.signin.challenge(verifier) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 }
 
 test "the consent URL asks for gmail.modify over loopback with S256" {

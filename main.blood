@@ -128,6 +128,9 @@ pub fn main() -> u8 {
         let offline = fake()
         let none: Vec<drain.inbox.Mail> = []
         let state = State { inbox: if offline { drain.fake.inbox() } else { drain.inbox.Inbox.new(move none) }, pal: read_palette(home), radius: rounding() }
+        let net = drain.ai.Net.system(home)
+        defer drain.ai.Net.close(move net)
+        drain.ai.load(mut net, mut state.ai)
         if !offline {
             state.live = true
             state.screen = .Checking
@@ -174,9 +177,6 @@ pub fn main() -> u8 {
                         favicons_until = std.sys.Clock.now() + 60_000_000_000
                     }
                 }
-                // Wake often while Gmail work is under way; a request or a change to send counts.
-                let working = gmail.busy() || !state.requests.is_empty() || state.inbox.unsaved_count() > 0
-                r.set_idle_wait_ms(if working { 30 } else { 1000 })
             }
             if icons_up && !waiting.is_empty() && std.sys.Clock.now() < favicons_until {
                 let still: Vec<str> = []
@@ -201,6 +201,11 @@ pub fn main() -> u8 {
                 waiting = still
                 if added { r.invalidate_all() }
             }
+            if drain.ai.pump(mut net, mut state.ai, state.inbox) { r.invalidate_all() }
+            // Wake often while Gmail work is under way (a request or a change to send counts),
+            // and a little less often while AI requests or its sign-in are.
+            let working = !offline && (gmail.busy() || !state.requests.is_empty() || state.inbox.unsaved_count() > 0)
+            r.set_idle_wait_ms(if working { 30 } else if net.busy() { 100 } else { 1000 })
             let now = generation(home)
             if now != seen {
                 seen = now
