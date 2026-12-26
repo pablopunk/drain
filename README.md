@@ -2,7 +2,7 @@
 
 # drain
 
-> Keyboard-first email. Select a bunch, archive, done.
+> Keyboard-first email
 
 ![drain](docs/favicons.png)
 
