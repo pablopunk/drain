@@ -1,0 +1,91 @@
+namespace drain.categories
+
+const SAMPLE: str = r#"
+    # A comment.
+    [ai]
+    enabled = true
+    model = "typesafe/jev-1.16"   # the other one
+    threshold = 0.75
+
+    [[category]]
+    name = "Receipts"
+    description = "order confirmations, invoices, \"payment\" notices"
+
+    [[category]]
+    name = 'Work'
+
+    [[category]]
+    name = "  "
+
+    [[category]]
+    name = "receipts"
+    description = "a second one with the same name"
+
+    [something-else]
+    name = "ignored"
+    "#
+
+test "the config file is read, and blank or repeated names are dropped" {
+    let c = parse(SAMPLE)
+    assert c.enabled
+    assert c.model == "typesafe/jev-1.16"
+    assert c.threshold == 0.75
+    assert c.categories.len() == 2
+    assert c.categories[0].name == "Receipts"
+    assert c.categories[0].description == "order confirmations, invoices, \"payment\" notices"
+    assert c.categories[1].name == "Work"
+    assert c.categories[1].description == ""
+}
+
+test "no file means AI off with no categories" {
+    let c = parse("")
+    assert !c.enabled
+    assert c.categories.is_empty()
+    assert c.model == DEFAULT_MODEL
+    assert c.threshold == DEFAULT_THRESHOLD
+}
+
+test "a threshold outside 0 to 1 keeps the default" {
+    assert parse("[ai]\nthreshold = 7\n").threshold == DEFAULT_THRESHOLD
+    assert parse("[ai]\nthreshold = high\n").threshold == DEFAULT_THRESHOLD
+    assert parse("[ai]\nthreshold = 0.9 # strict\n").threshold == 0.9
+}
+
+test "what drain writes, it reads back" {
+    let c = parse(SAMPLE)
+    c.categories.push(Category { name: "Odd \\ \"name\"", description: "tab\there" })
+    let again = parse(render(c))
+    assert again.enabled
+    assert again.model == c.model
+    assert again.threshold == c.threshold
+    assert again.categories.len() == 3
+    assert again.categories[0].description == c.categories[0].description
+    assert again.categories[2].name == "Odd \\ \"name\""
+    // Control characters are written as spaces.
+    assert again.categories[2].description == "tab here"
+}
+
+test "the fingerprint changes with the category definitions and nothing else" {
+    let c = parse(SAMPLE)
+    let first = fingerprint(c)
+    assert first.len() == 16
+    c.enabled = false
+    c.model = "other/model"
+    c.threshold = 0.1
+    assert fingerprint(c) == first
+    c.categories[1].description = "job things"
+    let described = fingerprint(c)
+    assert described != first
+    c.categories[1].name = "Job"
+    assert fingerprint(c) != described
+    let ab = Config { categories: [Category { name: "ab", description: "c" }] }
+    let a = Config { categories: [Category { name: "a", description: "bc" }] }
+    assert fingerprint(ab) != fingerprint(a)
+}
+
+test "names are matched without regard to ASCII case" {
+    let c = parse(SAMPLE)
+    assert index_of(c, "WORK") == .Some(1)
+    assert index_of(c, " work ") == .Some(1)
+    assert index_of(c, "Play").is_none()
+}

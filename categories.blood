@@ -1,0 +1,150 @@
+namespace drain.categories
+
+/// The decisions model drain asks by default. `typesafe/jev-1.16` is the other one worth trying.
+pub const DEFAULT_MODEL: str = "openai/gpt-6-luna-decisions"
+/// Answers less sure than this count as "none".
+pub const DEFAULT_THRESHOLD: f64 = 0.6
+
+/// One category the user defined. There are no built-in ones.
+pub struct Category {
+    pub name: str
+    /// What belongs in it, in the user's own words. May be empty.
+    pub description: str = ""
+}
+
+/// `categories.toml`: the AI switch and the user's categories.
+pub struct Config {
+    /// Off until the user has read what is sent and connected their own OpenRouter account.
+    pub enabled: bool = false
+    pub model: str = "openai/gpt-6-luna-decisions"
+    pub threshold: f64 = 0.6
+    pub categories: Vec<Category> = []
+}
+
+pub fn path(config_home: str) -> str { std.path.join(config_home, "drain/categories.toml") }
+
+/// Reads the part of TOML drain writes: `[ai]`, `[[category]]`, and `key = value` lines with
+/// quoted strings, `true`/`false` and numbers. Anything else is ignored, and a category without
+/// a name, or with a name already taken, is dropped.
+pub fn parse(text: str) -> Config {
+    let c = Config {}
+    let section: u8 = 0
+    let name = ""
+    let description = ""
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("[") {
+            if section == 2 { keep(mut c, name, description) }
+            name = ""
+            description = ""
+            section = if line.starts_with("[[category]]") { 2 } else if line.starts_with("[ai]") { 1 } else { 0 }
+            continue
+        }
+        let eq = line.find("=") catch { NotFound => continue }
+        let key = line[0..eq].trim()
+        let value = line[eq + 1..].trim()
+        if section == 1 {
+            match key {
+                "enabled" => c.enabled = value.starts_with("true")
+                "model" => {
+                    let model = string_value(value)
+                    if !model.is_empty() { c.model = model }
+                }
+                "threshold" => {
+                    let number: view str = value.split("#")[0].trim()
+                    let t = std.num.parse_f64(number) ?? c.threshold
+                    if t >= 0.0 && t <= 1.0 { c.threshold = t }
+                }
+                _ => {}
+            }
+        } else if section == 2 {
+            match key {
+                "name" => name = string_value(value)
+                "description" => description = string_value(value)
+                _ => {}
+            }
+        }
+    }
+    if section == 2 { keep(mut c, name, description) }
+    c
+}
+
+priv fn keep(mut c: Config, name: str, description: str) {
+    let n = name.trim()
+    if n.is_empty() || index_of(c, n).is_some() { return }
+    c.categories.push(Category { name: n.clone(), description: description.trim() })
+}
+
+/// The category called `name`, ignoring ASCII case.
+pub fn index_of(c: Config, name: str) -> Option<u64> {
+    let want = std.text.ascii_lower_str(name.trim())
+    for i in 0..c.categories.len() {
+        if std.text.ascii_lower_str(c.categories[i].name) == want { return .Some(i) }
+    }
+    .None
+}
+
+/// A TOML basic (`"..."`) or literal (`'...'`) string; a bare value is taken as it is.
+priv fn string_value(v: str) -> str {
+    if v.starts_with("'") {
+        let end = v.find_from("'", 1) catch { NotFound => return v[1..].clone() }
+        return v[1..end].clone()
+    }
+    if !v.starts_with("\"") { return v.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 1
+    while i < v.len() {
+        let b = v.byte(i)
+        if b == '"' { break }
+        if b == '\\' && i + 1 < v.len() {
+            i += 1
+            let e = v.byte(i)
+            out.push_byte(if e == 'n' { '\n' } else if e == 't' { '\t' } else if e == 'r' { '\r' } else { e })
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+/// `s` as a TOML basic string. Control characters become spaces.
+priv fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' || b == '\\' { out.push_byte('\\') }
+        out.push_byte(if b < 0x20 || b == 0x7f { ' ' } else { b })
+    }
+    out.push_byte('"')
+    out.to_str() ?? "\"\""
+}
+
+/// The file drain writes after a change made in the app.
+pub fn render(c: Config) -> str {
+    let out = "# drain AI categories. drain rewrites this file when you change them in the app (C).\n\n[ai]\n"
+    out.push("enabled = ${if c.enabled { "true" } else { "false" }}\n")
+    out.push("model = ${quoted(c.model)}\n")
+    out.push("# Answers less sure than this (0 to 1) count as none.\n")
+    out.push("threshold = ${c.threshold}\n")
+    for cat in c.categories {
+        out.push("\n[[category]]\nname = ${quoted(cat.name)}\n")
+        if !cat.description.is_empty() { out.push("description = ${quoted(cat.description)}\n") }
+    }
+    out
+}
+
+/// A short hash of what the model is asked about. It changes when a category is added, renamed,
+/// described differently, reordered or removed, which is when cached answers stop counting.
+pub fn fingerprint(c: Config) -> str {
+    let all = ""
+    for cat in c.categories {
+        // Length prefixes keep ("ab", "c") apart from ("a", "bc").
+        all.push("${cat.name.len()}:${cat.name}${cat.description.len()}:${cat.description}")
+    }
+    let digest = std.crypto.sha256(std.bytes.of_str(all))
+    let hex = std.enc.hex_str(digest)
+    hex[0..16].clone()
+}

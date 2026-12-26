@@ -1,0 +1,314 @@
+/// Signing in to the user's own OpenRouter account (OAuth PKCE, no server of ours), keeping the
+/// key in the OS keyring, and talking to the API through `curl`. Nothing here puts the key on a
+/// command line, where other processes could read it: it goes in over stdin.
+/// https://openrouter.ai/docs/guides/overview/auth/oauth
+namespace drain.openrouter
+
+pub const AUTH_URL: str = "https://openrouter.ai/auth"
+pub const KEYS_URL: str = "https://openrouter.ai/api/v1/auth/keys"
+
+// PKCE
+
+/// 32 random bytes as base64url: a code verifier, or with fewer bytes, a `state`.
+pub fn token(random: [u8]) -> str {
+    std.enc.base64_str(random, .UrlNoPad)
+}
+
+/// `code_challenge` for `code_verifier`, method S256.
+pub fn challenge(verifier: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(verifier))
+    std.enc.base64_str(digest, .UrlNoPad)
+}
+
+pub fn callback_url(port: u16) -> str { "http://localhost:$port/callback" }
+
+/// The page where the user authorizes drain and OpenRouter creates a key for them.
+pub fn auth_url(port: u16, code_challenge: str, state: str) -> str {
+    "$AUTH_URL?callback_url=${encode(callback_url(port))}&code_challenge=$code_challenge&code_challenge_method=S256&state=${encode(state)}&key_label=drain"
+}
+
+/// Percent-encodes everything but the unreserved characters.
+pub fn encode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~'
+        if plain {
+            out.push_byte(c)
+        } else {
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_upper((c >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((c & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn decode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '%' && i + 2 < s.len() {
+            if std.enc.hex_nibble(s.byte(i + 1)) is .Some(hi) && std.enc.hex_nibble(s.byte(i + 2)) is .Some(lo) {
+                out.push_byte(hi * 16 + lo)
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+/// What one request to the loopback listener was.
+pub enum Callback {
+    /// The user authorized: the code to exchange for a key.
+    Code(str)
+    /// The callback came back without a code.
+    Denied
+    /// Anything else, such as a favicon request or a `state` that isn't ours.
+    Ignore
+}
+
+/// Reads an HTTP request head.
+pub fn read_callback(request: str, state: str) -> Callback {
+    let end = request.find("\r\n") catch { NotFound => return .Ignore }
+    let words = request[0..end].clone().split(" ")
+    if words.len() < 2 || words[0] != "GET" { return .Ignore }
+    let target = words[1].clone()
+    if !target.starts_with("/callback") { return .Ignore }
+    let q = target.find("?") catch { NotFound => return .Ignore }
+    let code = ""
+    let got_state = ""
+    let error = false
+    let query = target[q + 1..].clone()
+    for pair in query.split("&") {
+        if pair.starts_with("code=") { code = decode(pair[5..]) }
+        if pair.starts_with("state=") { got_state = decode(pair[6..]) }
+        if pair.starts_with("error=") { error = true }
+    }
+    // OpenRouter leaves `state` out when the user refuses, so a refusal can't be matched.
+    if error { return .Denied }
+    if state.is_empty() || got_state != state || code.is_empty() { return .Ignore }
+    .Code(code)
+}
+
+/// The body of the code-for-key exchange.
+pub fn exchange_body(code: str, verifier: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"code\":")
+    std.json.push_str_with(mut b, code, std.json.PutStrOptions {})
+    b.push_str(",\"code_verifier\":")
+    std.json.push_str_with(mut b, verifier, std.json.PutStrOptions {})
+    b.push_str(",\"code_challenge_method\":\"S256\"}")
+    b.to_str() ?? ""
+}
+
+/// The key in the exchange's response, if it looks like one.
+pub fn key_from_reply(body: str) -> Option<str> {
+    let key = read_key(body) ?? ""
+    if !valid_key(key) { return .None }
+    .Some(key)
+}
+
+priv fn read_key(body: str) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(body)
+    std.json.Cursor.new(bytes).field("key")?.as_str()?
+}
+
+/// Keys are letters, digits, `-` and `_`. Anything else is refused, so a key can be written into
+/// a curl config line or a `security` command without quoting surprises.
+pub fn valid_key(key: str) -> bool {
+    if key.len() < 8 || key.len() > 512 { return false }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+// curl
+
+/// `s` inside a double-quoted value in a curl config file.
+priv fn config_value(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' || c == '\\' {
+            out.push_byte('\\')
+            out.push_byte(c)
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte('"')
+    out.to_str() ?? "\"\""
+}
+
+/// The config `curl -K -` reads from stdin for a JSON POST. An empty `key` sends no
+/// `Authorization` header. The reply's status code is appended on a line of its own.
+pub fn curl_config(url: str, key: str, body: str) -> str {
+    let out = "url = ${config_value(url)}\n"
+    out.push("header = \"Content-Type: application/json\"\n")
+    if !key.is_empty() { out.push("header = ${config_value("Authorization: Bearer $key")}\n") }
+    out.push("data-raw = ${config_value(body)}\n")
+    let proto = if url.starts_with("http://127.0.0.1:") { "=http" } else { "=https" }
+    out.push("proto = \"$proto\"\n")
+    out.push("noproxy = \"127.0.0.1\"\n")
+    out.push("max-time = 30\n")
+    out.push("write-out = \"\\n%{http_code}\"\n")
+    out
+}
+
+/// Starts `curl` and returns at once; its stdout is the reply, read as it arrives.
+/// `-q` comes first so that a `~/.curlrc` with tracing on can't log the key.
+pub fn post(config: str) -> std.sys.PipeChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-q")
+    std.sys.arg(mut cmd, "-s")
+    std.sys.arg(mut cmd, "-K")
+    std.sys.arg(mut cmd, "-")
+    cmd.stderr = .Null
+    let child = std.sys.spawn_stdin(cmd)?
+    // A curl that died early breaks the pipe; its empty reply says so later.
+    let _ = (try child.write_all(std.bytes.of_str(config))).is_ok()
+    child.close_stdin()
+    child
+}
+
+/// A reply split into the body and the status code curl appended. Status 0 means no answer.
+pub struct Reply {
+    pub status: u64 = 0
+    pub body: str = ""
+}
+
+pub fn split_reply(out: str) -> Reply {
+    let at = out.rfind("\n") catch { NotFound => return Reply {} }
+    let status = std.num.parse_u64(out[at + 1..].trim()) ?? 0
+    Reply { status, body: out[0..at].clone() }
+}
+
+// The browser
+
+/// Opens `url` without waiting: some openers stay running as long as the browser does.
+pub fn open_browser(opener: str, url: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, r#""$1" "$2" >/dev/null 2>&1 &"#)
+    std.sys.arg(mut cmd, "drain-open")
+    std.sys.arg(mut cmd, opener)
+    std.sys.arg(mut cmd, url)
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    ran.is_some()
+}
+
+// The key
+
+/// Where the key is kept: the OS keyring, or a mode-600 file when there is none.
+pub struct Vault {
+    /// `secret-tool` (libsecret) on Linux, `security` on macOS.
+    pub tool: str
+    /// macOS's `security` takes different commands. Untested on a real Mac.
+    pub mac: bool = false
+    pub file: str
+}
+
+@derive(Copy)
+pub enum Stored {
+    Keyring
+    File
+    Failed
+}
+
+pub fn Vault.system(config_home: str) -> Vault {
+    let mac = std.os.target() is .MacOs
+    Vault {
+        tool: if mac { "security" } else { "secret-tool" }
+        mac
+        file: std.path.join(config_home, "drain/openrouter.key")
+    }
+}
+
+/// Runs the keyring tool, feeding `input` to its stdin. `.None` when it failed. The timeout
+/// leaves time to type a password into an unlock prompt.
+priv fn keyring(tool: str, args: [str], input: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(tool)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let spawned = try std.sys.spawn_stdin(cmd)
+    let .Ok(child) = move spawned else { return .None }
+    let _ = (try child.write_all(std.bytes.of_str(input))).is_ok()
+    let .Ok(out) = (try child.close()) else { return .None }
+    if out.status is .Code(code) && code == 0 && !out.timed_out { return .Some(out.stdout.trim()) }
+    .None
+}
+
+priv fn keyring_read(v: Vault) -> Option<str> needs { std.sys.Process } {
+    let found = if v.mac {
+        keyring(v.tool, ["find-generic-password", "-s", "drain", "-a", "openrouter", "-w"], "")
+    } else {
+        keyring(v.tool, ["lookup", "service", "drain", "account", "openrouter"], "")
+    }
+    let .Some(key) = found else { return .None }
+    if !valid_key(key) { return .None }
+    .Some(key)
+}
+
+/// Saves the key, in the keyring if it takes it (read back to be sure), else in the file.
+pub fn Vault.store(v: Vault, key: str) -> Stored needs { std.sys.Process, std.sys.Fs } {
+    if !valid_key(key) { return .Failed }
+    let _ = if v.mac {
+        // `security -i` reads commands from stdin, which keeps the key out of the arguments.
+        keyring(v.tool, ["-i"], "add-generic-password -U -s drain -a openrouter -w $key\n")
+    } else {
+        keyring(v.tool, ["store", "--label=drain OpenRouter key", "service", "drain", "account", "openrouter"], key)
+    }
+    if keyring_read(v) is .Some(back) && back == key {
+        let _ = (try std.sys.Fs.remove(v.file)).is_ok()
+        return .Keyring
+    }
+    if (try write_private(v.file, key)).is_ok() { .File } else { .Failed }
+}
+
+/// Writes a file only its owner can read. The mode applies when a file is created, so the old
+/// one is removed first.
+priv fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) catch { NotFound => "." }
+    std.sys.Fs.make_dir_all(dir)?
+    let _ = (try std.sys.Fs.remove(path)).is_ok()
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    let written = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+    std.sys.Fs.close(move fd)?
+    if written is .Err(e) { fail e.clone() }
+}
+
+/// The file wins when both exist: it is only there if the keyring refused the latest key, and
+/// whatever the keyring still holds is older.
+pub fn Vault.load(v: Vault) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let key = std.sys.Fs.read_text(v.file) ?? ""
+    if valid_key(key.trim()) { return .Some(key.trim()) }
+    keyring_read(v)
+}
+
+/// Whether the key is in the plain file rather than the keyring.
+pub fn Vault.in_file(v: Vault) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(v.file) ?? false
+}
+
+/// Deletes the key from both places.
+pub fn Vault.forget(v: Vault) needs { std.sys.Process, std.sys.Fs } {
+    let _ = if v.mac {
+        keyring(v.tool, ["delete-generic-password", "-s", "drain", "-a", "openrouter"], "")
+    } else {
+        keyring(v.tool, ["clear", "service", "drain", "account", "openrouter"], "")
+    }
+    let _ = (try std.sys.Fs.remove(v.file)).is_ok()
+}
