@@ -1,35 +1,27 @@
 #!/bin/bash
 # Builds drain and installs it for this user: the binary in ~/.local/bin, the Crimson Mail icon
-# in every hicolor size, and a launcher entry, so drain shows up in the app launcher with its icon.
+# as a scalable SVG, and a launcher entry, so drain shows up in the app launcher with its icon.
 # Remove with: bin/install --uninstall
 set -euo pipefail
 cd "$(dirname "$0")/.."
 prefix="${PREFIX:-$HOME/.local}"
 icons="assets/crimson-mail"
-declare -A sizes=(
-  [16]="$icons/macos/AppIcon.iconset/icon_16x16.png"
-  [24]="$icons/windows/png/app-24.png"
-  [32]="$icons/macos/AppIcon.iconset/icon_32x32.png"
-  [48]="$icons/windows/png/app-48.png"
-  [64]="$icons/windows/png/app-64.png"
-  [128]="$icons/macos/AppIcon.iconset/icon_128x128.png"
-  [256]="$icons/macos/AppIcon.iconset/icon_256x256.png"
-  [512]="$icons/macos/AppIcon.iconset/icon_512x512.png"
-)
+legacy_sizes=(16 24 32 48 64 128 256 512)
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   rm -f "$prefix/bin/drain" "$prefix/share/applications/drain.desktop" "$prefix/share/icons/hicolor/scalable/apps/drain.svg"
-  for s in "${!sizes[@]}"; do rm -f "$prefix/share/icons/hicolor/${s}x${s}/apps/drain.png"; done
+  for s in "${legacy_sizes[@]}"; do rm -f "$prefix/share/icons/hicolor/${s}x${s}/apps/drain.png"; done
   echo "drain removed from $prefix"
   exit 0
 fi
 
 blood build -o drain
 install -Dm755 drain "$prefix/bin/drain"
-for s in "${!sizes[@]}"; do install -Dm644 "${sizes[$s]}" "$prefix/share/icons/hicolor/${s}x${s}/apps/drain.png"; done
+for s in "${legacy_sizes[@]}"; do rm -f "$prefix/share/icons/hicolor/${s}x${s}/apps/drain.png"; done
 install -Dm644 "$icons/source/tile.svg" "$prefix/share/icons/hicolor/scalable/apps/drain.svg"
 tmp=$(mktemp)
-sed "s#^Exec=drain#Exec=$prefix/bin/drain#" share/drain.desktop > "$tmp"
+sed -e "s#^Exec=drain#Exec=$prefix/bin/drain#" \
+    -e "s#^Icon=drain#Icon=$prefix/share/icons/hicolor/scalable/apps/drain.svg#" share/drain.desktop > "$tmp"
 install -Dm644 "$tmp" "$prefix/share/applications/drain.desktop"
 rm -f "$tmp"
 gtk-update-icon-cache -q -t "$prefix/share/icons/hicolor" 2>/dev/null || true
