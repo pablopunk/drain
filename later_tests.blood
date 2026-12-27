@@ -116,3 +116,20 @@ test "a category's color follows its id, not its name or place" {
     assert drain.theme.hue_index("custom") == drain.theme.hue_index("custom")
     assert drain.theme.hue_index("custom") < 8
 }
+
+
+test "scheduled Later is persisted only after confirmation and due mail is restored" {
+    let s = State { inbox: gmail_box(), account: "one@example.org", now_ms: 1000 }
+    let _ = s.inbox.toggle_later()
+    assert s.followups.is_empty()
+    apply_event(mut s, .Applied)
+    assert drain.followup.due(s.followups, s.account, 86_400_999).is_empty()
+    assert drain.followup.due(s.followups, s.account, 86_401_000) == ["a1"]
+    s.inbox.resurface(["a1", "not-loaded"])
+    assert s.inbox.next_change() is .Some(c) && c.action == .Unlater && c.ids == ["a1", "not-loaded"]
+    apply_event(mut s, .ApplyFailed("offline"))
+    assert s.followups.len() == 1 && s.inbox.mails[0].later
+    s.inbox.resurface(["a1"])
+    apply_event(mut s, .Applied)
+    assert s.followups.is_empty() && !s.inbox.mails[0].later
+}

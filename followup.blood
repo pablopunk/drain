@@ -1,0 +1,57 @@
+/// Persistent follow-up deadlines, keyed by Gmail account and message id.
+namespace drain.followup
+
+@derive(std.Json)
+pub struct Entry {
+    pub account: str
+    pub message: str
+    /// Unix time in milliseconds.
+    pub due_ms: u64
+}
+
+@derive(std.Json)
+priv struct File {
+    entries: Vec<Entry>
+}
+
+pub fn encode(entries: Vec<Entry>) -> str {
+    std.json.encode(File { entries: entries.clone() })
+}
+
+/// Ignore malformed data instead of treating it as an empty schedule to overwrite.
+pub fn decode(text: str) -> Option<Vec<Entry>> {
+    let file = std.json.decode<File>(text) catch { std.json.Bad { .. } => return .None }
+    .Some(file.entries)
+}
+
+pub fn path(home: str, xdg_config: str) -> str {
+    let base = if xdg_config.is_empty() { std.path.join(home, ".config") } else { xdg_config.clone() }
+    std.path.join(base, "drain/followups.json")
+}
+
+/// Replace only this account's matching message. Other accounts may reuse message ids.
+pub fn set(entries: Vec<Entry>, account: str, message: str, due_ms: u64) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for entry in entries {
+        if entry.account != account || entry.message != message { out.push(entry.clone()) }
+    }
+    out.push(Entry { account: account.clone(), message: message.clone(), due_ms })
+    out
+}
+
+/// Remove only after the provider confirms the corresponding change.
+pub fn remove(entries: Vec<Entry>, account: str, message: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for entry in entries {
+        if entry.account != account || entry.message != message { out.push(entry.clone()) }
+    }
+    out
+}
+
+pub fn due(entries: Vec<Entry>, account: str, now_ms: u64) -> Vec<str> {
+    let ids: Vec<str> = []
+    for entry in entries {
+        if entry.account == account && entry.due_ms <= now_ms { ids.push(entry.message.clone()) }
+    }
+    ids
+}

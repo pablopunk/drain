@@ -348,6 +348,16 @@ priv fn flip_later(mut b: Inbox, rows: Vec<u64>) -> (u64, bool) {
     (n, later)
 }
 
+/// Queue a due reminder even when its message is outside the loaded page.
+pub fn Inbox.resurface(mut b: Inbox, ids: Vec<str>) {
+    if ids.is_empty() { return }
+    let before = b.snapshot()
+    for i in 0..b.mails.len() {
+        if ids.contains(b.mails[i].gmail_id) { b.mails[i].later = false }
+    }
+    b.record(.Unlater, ids.clone(), move before)
+}
+
 /// Reverses the last action, a whole bulk action at once. Archived mails return to their rows,
 /// still selected if they were, and the cursor moves onto the first of them.
 pub fn Inbox.undo(mut b: Inbox) -> bool {

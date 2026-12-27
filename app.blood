@@ -126,6 +126,11 @@ pub struct State {
     pub more: bool = false
     /// A change is on its way to the provider; the next one waits for the answer.
     pub saving: bool = false
+    pub account: str = ""
+    pub followups: Vec<drain.followup.Entry> = []
+    pub followups_dirty: bool = false
+    pub followups_available: bool = true
+    pub now_ms: u64 = 0
     /// What the provider has been asked and not yet told.
     pub requests: Vec<drain.mail.Request> = []
     /// How far the list is scrolled, in points.
@@ -361,6 +366,19 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             s.alert = "Couldn't load the inbox: $why"
         }
         .Applied => {
+            if s.inbox.next_change() is .Some(change) {
+                if !s.account.is_empty() {
+                    for id in change.ids {
+                        if change.action == .Later {
+                            s.followups = drain.followup.set(s.followups, s.account, id, s.now_ms + 86_400_000)
+                            s.followups_dirty = true
+                        } else if change.action == .Unlater || change.action == .Archive {
+                            s.followups = drain.followup.remove(s.followups, s.account, id)
+                            s.followups_dirty = true
+                        }
+                    }
+                }
+            }
             s.inbox.saved()
             s.saving = false
         }
@@ -768,12 +786,16 @@ priv fn act(mut s: State, msg: Msg) {
             if s.inbox.is_empty() { s.reading = false }
         }
         .Later => {
+            if s.live && !s.demo && (!s.followups_available || s.account.is_empty()) {
+                s.alert = "Later schedule unavailable; wait for the account or check its schedule file"
+                return
+            }
             s.alert = ""
             let (n, aside) = if s.reading { s.inbox.toggle_later_current() } else { s.inbox.toggle_later() }
             if n > 0 {
                 s.reading = false
                 s.cache_stale = true
-                s.note = if aside { "Moved ${count(n, "mail")} to Later" } else { "Back from Later: ${count(n, "mail")}" }
+                s.note = if aside { "Moved ${count(n, "mail")} to Later for 24 hours" } else { "Back from Later: ${count(n, "mail")}" }
             }
         }
         .Read => {
@@ -1161,7 +1183,13 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                             if tags.len() > ROW_TAGS { v.text("tags-more", "+${tags.len() - ROW_TAGS}", tag_text) }
                             if m.later {
                                 v.row("later", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: quiet_tile }) { mut v =>
-                                    v.text("text", "later", quiet_tag)
+                                    let due = "later"
+                                    for entry in s.followups {
+                                        if entry.account == s.account && entry.message == m.gmail_id {
+                                            due = if entry.due_ms <= s.now_ms { "due now" } else { "due in ${(entry.due_ms - s.now_ms + 3_599_999) / 3_600_000}h" }
+                                        }
+                                    }
+                                    v.text("text", due, quiet_tag)
                                 }
                             }
                             v.text("when", m.when, muted)

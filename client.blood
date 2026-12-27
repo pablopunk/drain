@@ -88,6 +88,8 @@ pub fn Client.poll(mut c: Client) -> Vec<drain.mail.Event> needs { std.sys.Proce
 }
 
 /// Whether there is work under way, so the window should keep polling.
+pub fn Client.account(c: Client) -> str { c.account.clone() }
+
 pub fn Client.busy(c: Client) -> bool {
     c.job.is_some() || c.loopback.active() || !c.queue.is_empty() || !c.events.is_empty()
 }

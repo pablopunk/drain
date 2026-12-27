@@ -1,0 +1,20 @@
+namespace drain.followup
+
+test "follow-ups round trip and isolate accounts with the same message id" {
+    let entries: Vec<Entry> = []
+    let entries = set(entries, "one@example.org", "a1", 100)
+    let entries = set(entries, "two@example.org", "a1", 200)
+    let entries = set(entries, "one@example.org", "a1", 150)
+    let decoded = decode(encode(entries))
+    assert decoded is .Some(saved) && saved.len() == 2
+    assert decoded is .Some(saved) && due(saved, "one@example.org", 149).is_empty()
+    assert decoded is .Some(saved) && due(saved, "one@example.org", 150) == ["a1"]
+    assert decoded is .Some(saved) && due(saved, "two@example.org", 150).is_empty()
+    assert decoded is .Some(saved) && due(remove(saved, "one@example.org", "a1"), "two@example.org", 200) == ["a1"]
+}
+
+test "invalid schedule data is distinguishable from an empty schedule" {
+    assert decode("not json").is_none()
+    let entries: Vec<Entry> = []
+    assert decode(encode(entries)) is .Some(saved) && saved.is_empty()
+}

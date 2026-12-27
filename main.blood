@@ -192,6 +192,13 @@ pub fn main() -> u8 {
         let state = State { inbox: if offline { drain.fake.inbox() } else { drain.inbox.Inbox.new(move none) }, pal: read_palette(home), radius: rounding() }
         if offline { state.demo = true; state.labels = drain.fake.labels() }
         let cache = drain.cache.path(home, std.sys.Env.var("XDG_CACHE_HOME") ?? "")
+        let followup_path = drain.followup.path(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
+        let schedule_text = std.sys.Fs.read_text(followup_path) ?? ""
+        let schedule_valid = true
+        if !schedule_text.is_empty() {
+            if drain.followup.decode(schedule_text) is .Some(entries) { state.followups = entries }
+            else { schedule_valid = false; state.followups_available = false; state.alert = "Could not read Later schedule; scheduling is disabled" }
+        }
         let net = drain.ai.Net.system(home)
         defer drain.ai.Net.close(move net)
         if !offline {
@@ -226,6 +233,7 @@ pub fn main() -> u8 {
         let html_key = ""
         let refresh_interval: u64 = 120_000_000_000
         let refresh_at = std.sys.Clock.now() + refresh_interval
+        let due_retry_at: u64 = 0
         while r.next(
             mut state,
             { _, mut sh => sh.window(ui.app.MAIN, "drain", 960.0, 720.0) },
@@ -301,7 +309,24 @@ pub fn main() -> u8 {
                     r.invalidate_all()
                 }
                 for request in state.requests { if request is .Load { refresh_at = now + refresh_interval; break } }
+                let wall = std.sys.Clock.wall()
+                state.now_ms = if wall.ns > 0 { (wall.ns / 1_000_000).to_u64() } else { 0 }
+                state.account = gmail.account()
+                if schedule_valid && !state.account.is_empty() && state.inbox.unsaved_count() == 0 && now >= due_retry_at {
+                    let due = drain.followup.due(state.followups, state.account, state.now_ms)
+                    if !due.is_empty() {
+                        due_retry_at = now + 60_000_000_000
+                        state.inbox.resurface(due)
+                        let _ = refilter(mut state)
+                        state.cache_stale = true
+                        r.invalidate_all()
+                    }
+                }
                 if exchange(mut state, mut gmail) { r.invalidate_all() }
+                if schedule_valid && state.followups_dirty {
+                    if (try drain.cache.save(followup_path, drain.followup.encode(state.followups))).is_ok() { state.followups_dirty = false }
+                    else { state.alert = "Could not save Later schedule" }
+                }
                 // The list changed: senders not seen until now need their icons.
                 if state.cache_stale && !state.demo {
                     let sites = favicon_sites(state.inbox)
@@ -379,7 +404,14 @@ pub fn main() -> u8 {
             }
         }
         let lost = if offline || state.demo { 0 } else { flush(mut state, mut gmail) }
-        if !offline { keep_cache(mut state, cache) }
+        if !offline {
+            keep_cache(mut state, cache)
+            if schedule_valid && state.followups_dirty {
+                if !(try drain.cache.save(followup_path, drain.followup.encode(state.followups))).is_ok() {
+                    std.sys.Stdio.eprintln("drain: could not save Later schedule")
+                }
+            }
+        }
         if lost > 0 { std.sys.Stdio.eprintln("drain: $lost changes were not saved to Gmail") }
         stop_html(move html_job)
         gmail.close()
