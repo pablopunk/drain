@@ -1,0 +1,273 @@
+namespace drain
+
+const T: u64 = 5_000_000_000
+const MS: u64 = 1_000_000
+
+priv fn moving_state() -> State {
+    let s = State { inbox: drain.fake.inbox() }
+    s.anim.on = true
+    s
+}
+
+/// A message handled `ms` after `T`.
+priv fn at(mut s: State, ms: u64, move msg: Msg) {
+    s.anim.now = T + ms * MS
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, move msg, mut cmds)
+}
+
+priv fn list_rows(s: State, ms: u64) -> Vec<drain.anim.Row> {
+    drain.anim.rows(s, s.inbox.visible(), T + ms * MS)
+}
+
+priv fn gone_rows(s: State, ms: u64) -> u64 {
+    let n: u64 = 0
+    for r in list_rows(s, ms) { if r.gone { n += 1 } }
+    n
+}
+
+test "the highlight glides to the next row and lands" {
+    let s = moving_state()
+    at(mut s, 0, .Down)
+    // The key takes effect at once; only the drawing catches up.
+    assert s.inbox.cursor == 1
+    assert drain.anim.glide(s, T) is .Some(y) && y == 0.0
+    assert drain.anim.glide(s, T + 50 * MS) is .Some(mid) && mid > 0.0 && mid < ROW_H
+    assert drain.anim.glide(s, T + 110 * MS) is .None
+}
+
+test "a second press retargets from where the highlight is, without queuing" {
+    let s = moving_state()
+    at(mut s, 0, .Down)
+    let drawn = drain.anim.glide(s, T + 40 * MS) ?? -1.0
+    at(mut s, 40, .Down)
+    assert s.inbox.cursor == 2
+    assert drain.anim.glide(s, T + 40 * MS) is .Some(y) && (y - drawn).abs() < 0.01
+    assert s.anim.cursor.to == 2.0 * ROW_H
+    // It lands one move after the last press, not two.
+    assert drain.anim.glide(s, T + 150 * MS) is .None
+    for i in 0..4u64 { at(mut s, 150 + i, .Down) }
+    assert s.inbox.cursor == 6
+}
+
+test "the list follows the cursor smoothly, but not the wheel" {
+    let s = moving_state()
+    for i in 0..12u64 { at(mut s, i * 200, .Down) }
+    let target = s.scroll
+    assert target > 0.0
+    let early = drain.anim.scroll(s, T + 2210 * MS)
+    assert early < target
+    assert drain.anim.scroll(s, T + 2400 * MS) == target
+    at(mut s, 3000, .ScrollBy(50.0))
+    assert drain.anim.scroll(s, T + 3000 * MS) == s.scroll
+    assert drain.anim.glide(s, T + 3000 * MS) is .None
+}
+
+test "an archived row slides out and closes while the list is already shorter" {
+    let s = moving_state()
+    at(mut s, 0, .Archive)
+    assert s.inbox.len() == 29
+    let first = list_rows(s, 0)
+    assert first[0].gone && first[0].k == 1.0 && first[0].dx == 0.0
+    let mid = list_rows(s, 100)
+    assert mid[0].gone && mid[0].dx > 0.0 && mid[0].alpha < 1.0 && mid[0].k < 1.0
+    assert gone_rows(s, 180) == 0
+    assert list_rows(s, 180).len() == 29
+}
+
+test "holding e keeps every leaving row in its place" {
+    let s = moving_state()
+    for i in 0..3u64 { at(mut s, i * 20, .Archive) }
+    assert s.inbox.len() == 27
+    let rows = list_rows(s, 45)
+    assert rows[0].gone && rows[1].gone && rows[2].gone && !rows[3].gone
+    assert s.anim.gone[rows[0].at].mail.id == 1
+    assert s.anim.gone[rows[2].at].mail.id == 3
+}
+
+test "a bulk archive staggers, and no row waits long" {
+    let s = moving_state()
+    at(mut s, 0, .SelectAll)
+    at(mut s, 500, .Archive)
+    assert s.inbox.is_empty()
+    assert s.anim.gone[0].start == T + 500 * MS
+    assert s.anim.gone[1].start == T + 512 * MS
+    assert s.anim.gone[29].start == T + 560 * MS
+    // The empty screen waits for them.
+    assert drain.anim.leaving(s, T + 600 * MS)
+    assert !drain.anim.leaving(s, T + 741 * MS)
+    assert s.anim.arrival == .Empty && s.anim.arrival_at == T + 740 * MS
+}
+
+test "the highlight does not glide across rows that are still closing" {
+    let s = moving_state()
+    at(mut s, 0, .Archive)
+    at(mut s, 40, .Down)
+    assert drain.anim.glide(s, T + 40 * MS) is .None
+    at(mut s, 500, .Down)
+    assert drain.anim.glide(s, T + 500 * MS) is .Some(_)
+}
+
+test "a click opens the reader from the row that was clicked" {
+    let s = moving_state()
+    at(mut s, 0, .OpenAt(5))
+    assert s.reading && s.anim.from_y == 140.0
+    at(mut s, 500, .Close)
+    at(mut s, 1000, .OpenAt(1))
+    assert s.anim.from_y == ROW_H
+    assert drain.anim.appear(s, T + 1000 * MS).dy == ROW_H
+    assert drain.anim.appear(s, T + 1160 * MS).dy == 0.0
+}
+
+test "moving between tabs brings the list in from that side" {
+    let s = moving_state()
+    drain.ai.Ai.set_config(mut s.ai, drain.categories.Config { enabled: true, categories: [drain.categories.Category { name: "A" }] })
+    s.ai.connected = true
+    at(mut s, 0, .NextTab)
+    assert drain.anim.appear(s, T).dx > 0.0
+    at(mut s, 500, .PrevTab)
+    assert drain.anim.appear(s, T + 500 * MS).dx < 0.0
+    assert drain.anim.appear(s, T + 650 * MS).dx == 0.0
+}
+
+test "a tag that arrives fades in, one that was there does not" {
+    let s = moving_state()
+    drain.ai.Ai.set_config(mut s.ai, drain.categories.Config { enabled: true, categories: [drain.categories.Category { name: "A" }] })
+    s.ai.connected = true
+    s.ai.cache.insert(s.ai.key_for(s.inbox.mails[0], 0), 1.0)
+    drain.anim.note_tags(mut s)
+    s.ai.cache.insert(s.ai.key_for(s.inbox.mails[1], 0), 1.0)
+    s.anim.now = T
+    drain.anim.note_tags(mut s)
+    assert drain.anim.tag_alpha(s, s.inbox.mails[0].id, T) == 1.0
+    assert drain.anim.tag_alpha(s, s.inbox.mails[1].id, T) == 0.0
+    assert drain.anim.tag_alpha(s, s.inbox.mails[1].id, T + 180 * MS) == 1.0
+}
+
+test "undo turns a leaving row around from the height it has" {
+    let s = moving_state()
+    at(mut s, 0, .Archive)
+    let height = list_rows(s, 120)[0].k
+    assert height < 1.0
+    at(mut s, 120, .Undo)
+    assert s.inbox.len() == 30
+    let rows = list_rows(s, 120)
+    assert !rows[0].gone && (rows[0].k - height).abs() < 0.001
+    assert gone_rows(s, 120) == 0
+    assert list_rows(s, 320)[0].k == 1.0
+}
+
+test "ticking pops the box and sweeps the fill in" {
+    let s = moving_state()
+    at(mut s, 0, .Toggle)
+    let early = list_rows(s, 20)[0]
+    assert early.pop < 1.0 && early.sweep < 1.0
+    let late = list_rows(s, 140)[0]
+    assert late.pop == 1.0 && late.sweep == 1.0
+}
+
+test "new mail opens a gap and pulses its dot" {
+    let s = moving_state()
+    s.inbox.incoming = [drain.inbox.Mail { id: 0, gmail_id: "new", from: "Q", subject: "S", preview: "B", when: "09:00" }]
+    at(mut s, 0, .News)
+    assert s.inbox.len() == 31
+    assert list_rows(s, 0).len() == 30
+    let mid = list_rows(s, 90)
+    assert mid.len() == 31 && mid[0].k > 0.0 && mid[0].k < 1.0 && mid[0].dot > 1.0
+}
+
+test "with motion off everything is already where it ends" {
+    let s = State { inbox: drain.fake.inbox() }
+    at(mut s, 0, .Down)
+    at(mut s, 1, .Toggle)
+    at(mut s, 2, .Archive)
+    assert drain.anim.glide(s, T) is .None
+    assert gone_rows(s, 2) == 0
+    for r in list_rows(s, 2) { assert r.k == 1.0 && r.alpha == 1.0 && r.sweep == 1.0 && r.dx == 0.0 }
+    assert drain.anim.appear(s, T).alpha == 1.0
+    assert drain.anim.spinner(s, T).is_empty()
+    drain.anim.retheme(mut s, drain.theme.parse("background = \"#ffffff\""))
+    assert s.anim.theme_at == 0
+    assert s.anim.beat == 0
+}
+
+test "reduce motion comes from the variable first, then the system" {
+    assert drain.anim.wanted("", false)
+    assert !drain.anim.wanted("", true)
+    assert !drain.anim.wanted("1", false)
+    assert drain.anim.wanted("0", true)
+}
+
+test "a new theme crossfades and then stops" {
+    let s = moving_state()
+    s.anim.now = T
+    let next = drain.theme.parse("background = \"#ffffff\"")
+    drain.anim.retheme(mut s, next)
+    assert drain.anim.fade_theme(mut s, T + 100 * MS)
+    assert s.pal.bg.r > drain.theme.Palette.fallback().bg.r && s.pal.bg.r < next.bg.r
+    assert drain.anim.fade_theme(mut s, T + 220 * MS)
+    assert s.pal.bg.r == next.bg.r
+    assert !drain.anim.fade_theme(mut s, T + 300 * MS)
+}
+
+// Through the window: frames are asked for while something moves, and not after.
+
+priv fn frame(mut w: ui.Scene<Msg>, mut s: State, ms: u64) {
+    let sh = ui.FakeShell {}
+    w.input_with(mut s, .Tick { now_ns: T + ms * MS }, draw) { mut _st, move _m, move c => c }
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+/// Handles `msg` at `ms` and draws until frames stop being asked for; returns how long that took.
+priv fn settle_time(mut w: ui.Scene<Msg>, mut s: State, ms: u64, move msg: Msg) -> u64 {
+    at(mut s, ms, move msg)
+    w.invalidate()
+    frame(mut w, mut s, ms)
+    let t = ms
+    while w.wants_frame() && t < ms + 2000 {
+        t += 8
+        frame(mut w, mut s, t)
+    }
+    t - ms
+}
+
+test "frames run until a move lands and then stop" {
+    let w = ui.Scene.open<Msg>(512, 960.0, 720.0)
+    let s = moving_state()
+    frame(mut w, mut s, 0)
+    frame(mut w, mut s, 8)
+    assert !w.wants_frame()
+    // Long enough to land, short enough to leave the window idle.
+    let glide = settle_time(mut w, mut s, 100, .Down)
+    assert glide >= 110 && glide < 250
+    let leave = settle_time(mut w, mut s, 1000, .Archive)
+    assert leave >= 180 && leave < 400
+    let back = settle_time(mut w, mut s, 2000, .Undo)
+    assert back >= 180 && back < 500
+    assert !w.wants_frame()
+}
+
+test "with motion off a key draws once" {
+    let w = ui.Scene.open<Msg>(512, 960.0, 720.0)
+    let s = State { inbox: drain.fake.inbox() }
+    frame(mut w, mut s, 0)
+    assert settle_time(mut w, mut s, 100, .Archive) == 0
+}
+
+test "rows stay clickable while others leave" {
+    let w = ui.Scene.open<Msg>(512, 960.0, 720.0)
+    let s = moving_state()
+    frame(mut w, mut s, 0)
+    let _ = settle_time(mut w, mut s, 100, .Archive)
+    let sh = ui.FakeShell {}
+    let y = HEADER_H + 1.0 + 2.0 * ROW_H + ROW_H / 2.0
+    for ev in [ui.Input.Down { x: 400.0, y }, ui.Input.Up { x: 400.0, y }] {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, ev, draw) { mut st, move m, move c =>
+            let cmds = move c
+            on(mut st, move m, mut cmds)
+            move cmds
+        }
+    }
+    assert s.reading && s.inbox.cursor == 2
+}

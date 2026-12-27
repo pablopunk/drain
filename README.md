@@ -26,6 +26,12 @@ Name your own categories (`C`, a list you edit in place: `a` adds, `i` edits, `d
 
 Put a Google desktop OAuth client at `~/.config/drain/google-client.json`, then press `Enter` to sign in; `Ctrl+Shift+O` signs out. While the Google app is in Testing, you sign in again every 7 days. `drain --fake` shows 30 made-up emails instead.
 
+## Motion
+
+Short, and never in the way of the keyboard: see [docs/animation.md](docs/animation.md). drain follows the system's reduce-motion setting; `DRAIN_REDUCE_MOTION=1` or `=0` overrides it.
+
+![archive and undo](docs/anim-triage.gif)
+
 ## Install
 
 Needs Blood 0.0.24, `wgpu-native` (AUR), `curl` and `secret-tool` (libsecret).

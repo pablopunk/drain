@@ -1,0 +1,742 @@
+/// drain's motion; docs/animation.md says what moves and why.
+///
+/// State changes at once and only the drawing catches up. `on` and `apply_event` take a `capture`
+/// before a message and `observe` the difference, stamping moves with the frame clock. `draw`
+/// reads the poses and never writes. While something is moving, `beat` keeps the frames coming.
+namespace drain.anim
+
+pub const MS: u64 = 1_000_000
+
+/// The cursor highlight and the list following it.
+pub const CURSOR_NS: u64 = 110 * MS
+/// A row leaving: it slides out for the first part and closes up for the last.
+pub const LEAVE_NS: u64 = 180 * MS
+pub const SLIDE_NS: u64 = 110 * MS
+pub const CLOSE_AT_NS: u64 = 60 * MS
+/// A row arriving.
+pub const ENTER_NS: u64 = 180 * MS
+/// How much later each row of a bulk action starts, and the most any waits.
+pub const STAGGER_NS: u64 = 12 * MS
+pub const STAGGER_MAX_NS: u64 = 60 * MS
+pub const PICK_NS: u64 = 140 * MS
+pub const PULSE_NS: u64 = 240 * MS
+pub const NEWS_NS: u64 = 150 * MS
+pub const TAB_NS: u64 = 150 * MS
+pub const OPEN_NS: u64 = 160 * MS
+pub const BACK_NS: u64 = 130 * MS
+pub const FADE_NS: u64 = 120 * MS
+pub const TOAST_NS: u64 = 130 * MS
+pub const COUNT_NS: u64 = 120 * MS
+pub const TAG_NS: u64 = 180 * MS
+pub const THEME_NS: u64 = 220 * MS
+pub const SETTLE_NS: u64 = 250 * MS
+pub const SPIN_NS: u64 = 80 * MS
+
+const SPINNER: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+/// How far a row slides as it leaves, and from how far it arrives.
+pub const LEAVE_DX: f32 = 72.0
+pub const ENTER_DX: f32 = 40.0
+
+/// One number on its way somewhere.
+@derive(Copy)
+pub struct Tween {
+    pub from: f32 = 0.0
+    pub to: f32 = 0.0
+    pub start: u64 = 0
+    pub dur: u64 = 0
+    pub ease: motion.Ease = motion.Ease.CubicOut
+}
+
+pub fn Tween.done(t: Tween, now: u64) -> bool { now >= t.start + t.dur }
+
+pub fn Tween.at(t: Tween, now: u64) -> f32 {
+    if t.done(now) { return t.to }
+    t.from + (t.to - t.from) * motion.curve_window(now, t.start, t.dur, t.ease)
+}
+
+/// A mail that left the list and is still being drawn on its way out.
+pub struct Gone {
+    pub mail: drain.inbox.Mail
+    /// The row drawn above it, or none at the top.
+    pub prev: Option<u64>
+    pub start: u64
+    /// How tall it was, as a fraction of a row, when it started to leave.
+    pub from_k: f32
+}
+
+/// A row on its way in.
+@derive(Copy)
+pub struct Enter {
+    pub start: u64
+    pub from_k: f32
+    /// It is new mail: its unread dot pulses.
+    pub flash: bool
+}
+
+/// Which part of the window `appear` moves.
+@derive(Copy, Eq)
+pub enum Arrival {
+    Still
+    /// The reader, growing up from its row.
+    Reader
+    /// The list, back from the reader.
+    Back
+    Fade
+    /// The list of another tab, in from the side that tab is on.
+    Tab
+    Empty
+}
+
+/// What fills the window under the header.
+@derive(Copy, Eq)
+pub enum Place { Welcome, Ai, Help, Empty, Reader, List }
+
+pub struct Anim {
+    /// Off means reduce motion, and also the state tests get unless they ask: nothing moves.
+    pub on: bool = false
+    /// The frame clock at the message being handled; moves start here.
+    pub now: u64 = 0
+    /// Goes up with every new move, so `beat` knows to keep drawing.
+    pub beat: u32 = 0
+    /// When the last move lands.
+    pub until: u64 = 0
+    /// The highlight, as a height in the list's content.
+    pub cursor: Tween = Tween {}
+    pub scroll: Tween = Tween {}
+    pub gone: Vec<Gone> = []
+    pub entering: Map<u64, Enter> = Map.new()
+    /// When each selected mail was ticked.
+    pub picked: Map<u64, u64> = Map.new()
+    pub arrival: Arrival = Arrival.Still
+    pub arrival_at: u64 = 0
+    /// How far below its place the reader starts.
+    pub from_y: f32 = 0.0
+    /// Which way the last tab change went: 1 right, -1 left.
+    pub side: f32 = 0.0
+    pub news_at: u64 = 0
+    pub note_at: u64 = 0
+    pub count_at: u64 = 0
+    /// When each mail's AI tag arrived; 0 for tags that were there from the start.
+    pub tags: Map<u64, u64> = Map.new()
+    pub tags_seen: bool = false
+    pub theme_from: drain.theme.Palette = drain.theme.Palette.fallback()
+    pub theme_to: drain.theme.Palette = drain.theme.Palette.fallback()
+    /// 0 when the theme is not fading.
+    pub theme_at: u64 = 0
+}
+
+/// What the window showed before a message.
+pub struct Frame {
+    pub place: Place = Place.Welcome
+    pub tab: str = ""
+    pub tab_at: u64 = 0
+    pub rows: Vec<drain.inbox.Mail> = []
+    pub len: u64 = 0
+    pub cursor: u64 = 0
+    pub open: u64 = 0
+    pub scroll: f32 = 0.0
+    pub news: bool = false
+    pub incoming: u64 = 0
+    pub note: str = ""
+}
+
+pub fn place(s: drain.State) -> Place {
+    if s.ai.open() { return .Ai }
+    if s.screen != .Inbox { return .Welcome }
+    if s.help { return .Help }
+    if s.inbox.is_empty() { return .Empty }
+    if s.reading { return .Reader }
+    .List
+}
+
+/// Where the list is, for `observe` to compare with.
+pub fn capture(s: drain.State) -> Frame {
+    if !s.anim.on { return Frame {} }
+    let rows: Vec<drain.inbox.Mail> = []
+    for i in s.inbox.visible() { rows.push(s.inbox.mails[i].clone()) }
+    Frame {
+        place: place(s)
+        tab: s.tab.clone()
+        tab_at: drain.tab_index(s)
+        rows
+        len: s.inbox.len()
+        cursor: s.inbox.position(s.inbox.cursor)
+        open: if s.inbox.current() is .Some(m) { m.id } else { 0 }
+        scroll: s.scroll
+        news: drain.has_news(s)
+        incoming: s.inbox.incoming.len()
+        note: s.note.clone()
+    }
+}
+
+priv fn has_id(rows: Vec<drain.inbox.Mail>, id: u64) -> bool {
+    for m in rows { if m.id == id { return true } }
+    false
+}
+
+priv fn index_of(ids: Vec<u64>, id: u64) -> Option<u64> {
+    for i in 0..ids.len() { if ids[i] == id { return .Some(i) } }
+    .None
+}
+
+priv fn start_of(mut a: Anim, end: u64, mut started: bool) {
+    a.until = std.num.max(a.until, end)
+    started = true
+}
+
+/// Starts the moves that take `before` to what `s` holds now. `direct` is the pointer moving
+/// the list itself, which is never eased.
+pub fn observe(mut s: drain.State, move before: Frame, direct: bool) {
+    if !s.anim.on { return }
+    let now = s.anim.now
+    let after = capture(s)
+    let started = false
+    sweep_done(mut s.anim, now)
+
+    let same_tab = before.tab == after.tab
+    let tracking = same_tab && lists(before.place) && lists(after.place)
+
+    let removed: u64 = 0
+    let added: u64 = 0
+    if tracking {
+        for m in before.rows { if !has_id(after.rows, m.id) { removed += 1 } }
+        for m in after.rows { if !has_id(before.rows, m.id) { added += 1 } }
+    }
+    if tracking && (removed > 0 || added > 0) {
+        // The news row's mails landing is the one arrival worth a pulse.
+        let flash = before.incoming > 0 && after.incoming == 0
+        reshape(mut s.anim, before.rows, after.rows, flash)
+        let wait = std.num.min(std.num.max(removed, added) * STAGGER_NS, STAGGER_MAX_NS)
+        start_of(mut s.anim, now + wait + if added > 0 { PULSE_NS } else { LEAVE_NS }, mut started)
+    }
+    if !tracking {
+        s.anim.gone = []
+        s.anim.entering = Map.new()
+    }
+
+    // Ticks.
+    for m in after.rows {
+        if !m.selected {
+            let _ = s.anim.picked.remove(m.id)
+            continue
+        }
+        let was = false
+        for old in before.rows { if old.id == m.id && old.selected { was = true } }
+        if !was && tracking {
+            s.anim.picked.insert(m.id, now)
+            start_of(mut s.anim, now + PICK_NS, mut started)
+        }
+    }
+
+    // The highlight and the scroll.
+    let target = after.cursor.to_f32() * drain.ROW_H
+    let was = before.cursor.to_f32() * drain.ROW_H
+    let drawn_cursor = if s.anim.cursor.done(now) { was } else { s.anim.cursor.at(now) }
+    let drawn_scroll = if s.anim.scroll.done(now) { before.scroll } else { s.anim.scroll.at(now) }
+    // While rows are still opening or closing, a line's height on screen isn't its place times a row.
+    let structural = removed > 0 || added > 0 || leaving(s, now) || !s.anim.entering.is_empty() || !same_tab || before.place != .List || after.place != .List
+    if direct || !same_tab || !tracking {
+        s.anim.cursor = rest(target)
+        s.anim.scroll = rest(after.scroll)
+    } else {
+        if structural {
+            s.anim.cursor = rest(target)
+        } else if target != was {
+            s.anim.cursor = Tween { from: drawn_cursor, to: target, start: now, dur: CURSOR_NS }
+            start_of(mut s.anim, now + CURSOR_NS, mut started)
+        }
+        if after.scroll != before.scroll {
+            let dur = if removed > 0 || added > 0 { LEAVE_NS } else { CURSOR_NS }
+            s.anim.scroll = Tween { from: drawn_scroll, to: after.scroll, start: now, dur }
+            start_of(mut s.anim, now + dur, mut started)
+        }
+    }
+
+    // The window as a whole.
+    let arrival: Arrival = .Still
+    let dur: u64 = 0
+    let at = now
+    if !same_tab && after.place == .List {
+        arrival = .Tab
+        dur = TAB_NS
+        s.anim.side = if after.tab_at > before.tab_at { 1.0 } else { -1.0 }
+    } else if before.place != after.place {
+        match after.place {
+            .Reader => {
+                arrival = .Reader
+                dur = OPEN_NS
+                // After, not before: a click moves the cursor as it opens.
+                let y = after.cursor.to_f32() * drain.ROW_H - after.scroll
+                s.anim.from_y = std.num.clamp(y, 0.0, 140.0)
+            }
+            .Empty => {
+                arrival = .Empty
+                dur = SETTLE_NS
+                // Let the last rows leave first.
+                if removed > 0 { at = now + LEAVE_NS + std.num.min(removed * STAGGER_NS, STAGGER_MAX_NS) }
+            }
+            .List => {
+                arrival = if before.place == .Reader { .Back } else { .Fade }
+                dur = if before.place == .Reader { BACK_NS } else { FADE_NS }
+            }
+            .Help => {
+                arrival = .Fade
+                dur = FADE_NS
+            }
+            _ => {}
+        }
+    } else if after.place == .Reader && after.open != before.open {
+        // Archived while reading: the next mail comes up.
+        arrival = .Reader
+        dur = OPEN_NS
+        s.anim.from_y = 40.0
+    }
+    if arrival != .Still {
+        s.anim.arrival = arrival
+        s.anim.arrival_at = at
+        start_of(mut s.anim, at + dur, mut started)
+    }
+
+    if !after.note.is_empty() && (after.note != before.note || after.len != before.len) {
+        s.anim.note_at = now
+        start_of(mut s.anim, now + TOAST_NS, mut started)
+    }
+    if after.len != before.len && before.place == after.place {
+        s.anim.count_at = now
+        start_of(mut s.anim, now + COUNT_NS, mut started)
+    }
+    if after.news && !before.news {
+        s.anim.news_at = now
+        start_of(mut s.anim, now + NEWS_NS, mut started)
+    }
+    if started { s.anim.beat = (s.anim.beat + 1) % 1024 }
+    // Now, so a tag is never drawn once before it starts to fade in.
+    note_tags(mut s)
+}
+
+/// Whether the mails are what the window is showing, or are just behind it.
+priv fn lists(p: Place) -> bool { p is .List | .Reader | .Empty }
+
+priv fn rest(x: f32) -> Tween { Tween { from: x, to: x } }
+
+/// Forgets the arrivals that have landed. Departed rows stay until the next change of shape,
+/// since the rows below them find their place by them.
+priv fn sweep_done(mut a: Anim, now: u64) {
+    let entering: Map<u64, Enter> = Map.new()
+    for id in a.entering.keys_view() {
+        let .Some(e) = a.entering.lookup(id) else { continue }
+        if now < e.start + PULSE_NS { entering.insert(id, e) }
+    }
+    a.entering = entering
+}
+
+/// The ids in the order they are drawn: the live rows, with each leaving one after the row that
+/// was above it.
+priv fn drawn_order(live: Vec<drain.inbox.Mail>, gone: Vec<Gone>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for m in live { out.push(m.id) }
+    for g in gone {
+        let at: u64 = 0
+        if g.prev is .Some(p) {
+            if index_of(out, p) is .Some(i) { at = i + 1 }
+        }
+        out.insert(at, g.mail.id) catch { NotFound => out.push(g.mail.id) }
+    }
+    out
+}
+
+/// Takes the list from `before` to `after`: rows that left become `gone`, rows that came in
+/// start `entering`, and either carries on from the height it has now.
+priv fn reshape(mut a: Anim, before: Vec<drain.inbox.Mail>, after: Vec<drain.inbox.Mail>, flash: bool) {
+    let now = a.now
+    let old = drawn_order(before, a.gone)
+    let kept: Vec<Gone> = []
+    let above: Option<u64> = .None
+    let leaving: u64 = 0
+    for id in old {
+        if has_id(after, id) {
+            above = .Some(id)
+            continue
+        }
+        if has_id(before, id) {
+            for m in before {
+                if m.id != id { continue }
+                let from_k = if a.entering.lookup(id) is .Some(e) { enter_k(e, now) } else { 1.0 }
+                let start = now + std.num.min(leaving * STAGGER_NS, STAGGER_MAX_NS)
+                kept.push(Gone { mail: m.clone(), prev: above, start, from_k })
+                leaving += 1
+                break
+            }
+            let _ = a.entering.remove(id)
+            above = .Some(id)
+            continue
+        }
+        for g in a.gone {
+            if g.mail.id != id || now >= g.start + LEAVE_NS { continue }
+            kept.push(Gone { mail: g.mail.clone(), prev: above, start: g.start, from_k: g.from_k })
+            above = .Some(id)
+            break
+        }
+    }
+    let arriving: u64 = 0
+    for m in after {
+        if has_id(before, m.id) { continue }
+        let from_k: f32 = 0.0
+        for g in a.gone { if g.mail.id == m.id { from_k = gone_pose(g, now).k } }
+        let start = now + std.num.min(arriving * STAGGER_NS, STAGGER_MAX_NS)
+        a.entering.insert(m.id, Enter { start, from_k, flash })
+        arriving += 1
+    }
+    a.gone = kept
+}
+
+// Poses
+
+@derive(Copy)
+pub struct GonePose {
+    pub k: f32
+    pub dx: f32
+    pub alpha: f32
+}
+
+pub fn gone_pose(g: Gone, now: u64) -> GonePose {
+    if now >= g.start + LEAVE_NS { return GonePose { k: 0.0, dx: LEAVE_DX, alpha: 0.0 } }
+    let slide = motion.curve_window(now, g.start, SLIDE_NS, motion.Ease.CubicIn)
+    let close = motion.curve_window(now, g.start + CLOSE_AT_NS, LEAVE_NS - CLOSE_AT_NS, motion.Ease.CubicOut)
+    GonePose { k: g.from_k * (1.0 - close), dx: slide * LEAVE_DX, alpha: 1.0 - slide }
+}
+
+priv fn enter_k(e: Enter, now: u64) -> f32 {
+    e.from_k + (1.0 - e.from_k) * motion.curve_window(now, e.start, ENTER_NS, motion.Ease.CubicOut)
+}
+
+/// One row of the list as it is drawn this frame.
+@derive(Copy)
+pub struct Row {
+    /// Its place in `inbox.mails`, or in `anim.gone` when it is leaving.
+    pub at: u64
+    pub gone: bool
+    /// Its line among the live rows, which is what a checkbox drag counts from.
+    pub line: u64
+    /// Height, as a fraction of a row.
+    pub k: f32 = 1.0
+    pub dx: f32 = 0.0
+    pub alpha: f32 = 1.0
+    /// Scale of the checkbox and of the unread dot.
+    pub pop: f32 = 1.0
+    pub dot: f32 = 1.0
+    /// How far the selection fill has swept across.
+    pub sweep: f32 = 1.0
+}
+
+priv fn live_row(s: drain.State, at: u64, line: u64, now: u64) -> Row {
+    let m = s.inbox.mails[at]
+    let r = Row { at, gone: false, line }
+    if !s.anim.on { return r }
+    if s.anim.entering.lookup(m.id) is .Some(e) {
+        let w = motion.curve_window(now, e.start, ENTER_NS, motion.Ease.CubicOut)
+        r.k = enter_k(e, now)
+        r.alpha = w
+        r.dx = (1.0 - w) * ENTER_DX
+        if e.flash && m.unread && now < e.start + PULSE_NS {
+            let u = motion.curve_window(now, e.start, PULSE_NS, motion.Ease.Linear)
+            r.dot = 1.0 + 0.9 * std.f32.sin(u * 3.1415927)
+        }
+    }
+    if s.anim.picked.lookup(m.id) is .Some(t) && now < t + PICK_NS {
+        r.pop = 0.35 + 0.65 * motion.curve_window(now, t, PICK_NS, motion.Ease.BackOut)
+        r.sweep = motion.curve_window(now, t, PICK_NS, motion.Ease.CubicOut)
+    }
+    r
+}
+
+/// The rows to draw: the mails `shown`, with those on their way out still in their places.
+pub fn rows(s: drain.State, shown: Vec<u64>, now: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for line in 0..shown.len() { out.push(live_row(s, shown[line], line, now)) }
+    if !s.anim.on { return out }
+    let ids: Vec<u64> = []
+    for i in shown { ids.push(s.inbox.mails[i].id) }
+    for g in 0..s.anim.gone.len() {
+        let leaving = s.anim.gone[g]
+        let at: u64 = 0
+        if leaving.prev is .Some(p) {
+            if index_of(ids, p) is .Some(i) { at = i + 1 }
+        }
+        let pose = gone_pose(leaving, now)
+        let r = Row { at: g, gone: true, line: 0, k: pose.k, dx: pose.dx, alpha: pose.alpha }
+        ids.insert(at, leaving.mail.id) catch { NotFound => continue }
+        out.insert(at, r) catch { NotFound => continue }
+    }
+    // Closed rows only held their place for the ones below.
+    out.retain { r => r.k * drain.ROW_H >= 0.5 }
+    out
+}
+
+/// Whether rows are still on their way out.
+pub fn leaving(s: drain.State, now: u64) -> bool {
+    if !s.anim.on { return false }
+    for g in s.anim.gone { if now < g.start + LEAVE_NS { return true } }
+    false
+}
+
+/// How far the list is scrolled on screen.
+pub fn scroll(s: drain.State, now: u64) -> f32 {
+    if !s.anim.on || s.anim.scroll.done(now) { s.scroll } else { s.anim.scroll.at(now) }
+}
+
+/// The height of the highlight in the list's content while it is between rows.
+pub fn glide(s: drain.State, now: u64) -> Option<f32> {
+    if !s.anim.on || s.anim.cursor.done(now) { return .None }
+    .Some(s.anim.cursor.at(now))
+}
+
+/// How far a `dur`-long move that began at `start` has come, 0 to 1.
+priv fn progress(s: drain.State, start: u64, dur: u64, now: u64) -> f32 {
+    if !s.anim.on || start == 0 { return 1.0 }
+    motion.curve_window(now, start, dur, motion.Ease.CubicOut)
+}
+
+/// How the part of the window `enter` wraps is drawn: opacity and offset.
+@derive(Copy)
+pub struct Appear {
+    pub alpha: f32 = 1.0
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+}
+
+pub fn appear(s: drain.State, now: u64) -> Appear {
+    if !s.anim.on { return Appear {} }
+    let at = s.anim.arrival_at
+    match s.anim.arrival {
+        .Reader => {
+            let w = progress(s, at, OPEN_NS, now)
+            Appear { alpha: 0.2 + 0.8 * w, dy: (1.0 - w) * s.anim.from_y }
+        }
+        .Back => {
+            let w = progress(s, at, BACK_NS, now)
+            Appear { alpha: 0.2 + 0.8 * w, dx: (w - 1.0) * 24.0 }
+        }
+        .Fade => {
+            let w = progress(s, at, FADE_NS, now)
+            Appear { alpha: w, dy: (1.0 - w) * 8.0 }
+        }
+        .Tab => {
+            let w = progress(s, at, TAB_NS, now)
+            Appear { alpha: 0.2 + 0.8 * w, dx: (1.0 - w) * s.anim.side * 24.0 }
+        }
+        .Still | .Empty => Appear {}
+    }
+}
+
+/// Wraps a part of the window `w` by `h` so it can arrive: it is always there, so what is inside
+/// keeps its identity when the move ends.
+pub fn enter(mut v: ui.View<drain.Msg>, s: drain.State, key: str, w: f32, h: f32, body: |mut ui.View<drain.Msg>| -> ()) {
+    let a = appear(s, v.now_ns)
+    let style = v.style(ui.Style { opacity: a.alpha, clip_children: true })
+    // Anchored right, so a narrower box starts further right and a wider one further left.
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .End, style }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(w - a.dx), h: .Fixed(h) }) { mut v =>
+            v.spacer("drop", .Fixed(1.0), .Fixed(a.dy))
+            body(mut v)
+        }
+    }
+}
+
+/// `style` at `alpha` opacity.
+pub fn faded(mut v: ui.View<drain.Msg>, style: ui.StyleId, alpha: f32) -> ui.StyleId {
+    if alpha >= 1.0 { return style }
+    let base = v.lookup_style(style)
+    v.style(ui.Style { opacity: alpha, ..base })
+}
+
+/// `style` scaled by `k` about its middle.
+pub fn scaled(mut v: ui.View<drain.Msg>, style: ui.StyleId, k: f32) -> ui.StyleId {
+    if k == 1.0 { return style }
+    let base = v.lookup_style(style)
+    v.style(ui.Style { scale: k, ..base })
+}
+
+/// A row's style while it moves: faded on the way in or out, clipped while it is short, and with
+/// the selection fill part way across.
+pub fn dress(mut v: ui.View<drain.Msg>, s: drain.State, style: ui.StyleId, r: Row) -> ui.StyleId {
+    if r.alpha >= 1.0 && r.k >= 1.0 && r.sweep >= 1.0 { return style }
+    let base = v.lookup_style(style)
+    let gradient: Option<ui.Gradient> = .None
+    let bg = base.bg
+    if r.sweep < 1.0 && bg is .Some(fill) {
+        let from = ui.Color.over_srgb(s.pal.bg, fill, std.num.min(r.sweep * 2.0, 1.0))
+        let to = ui.Color.over_srgb(s.pal.bg, fill, std.num.max(r.sweep * 2.0 - 1.0, 0.0))
+        gradient = .Some(ui.Gradient { from, to })
+        bg = .None
+    }
+    v.style(ui.Style { opacity: r.alpha, clip_children: true, bg, gradient, ..base })
+}
+
+/// The cursor's highlight while it is between rows, drawn behind them in a list `w` by `h`.
+pub fn highlight(mut v: ui.View<drain.Msg>, s: drain.State, w: f32, h: f32) {
+    let now = v.now_ns
+    let style = v.style(ui.Style { clip_children: true })
+    v.col("glide", ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
+        let .Some(y) = glide(s, now) else { return }
+        let top = y - scroll(s, now)
+        let fill = v.style(ui.Style { bg: .Some(s.pal.selected()) })
+        let bar = v.style(ui.Style { bg: .Some(s.pal.accent) })
+        v.spacer("above", .Fixed(1.0), .Fixed(std.num.max(top, 0.0)))
+        v.row("row", ui.Box { h: .Fixed(std.num.max(drain.ROW_H + std.num.min(top, 0.0), 0.0)), style: fill }) { mut v =>
+            v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: bar })
+        }
+    }
+}
+
+/// The underline of the open tab, which slides over from the last one. Call it inside each tab.
+pub fn underline(mut v: ui.View<drain.Msg>, s: drain.State, open: bool) {
+    // Only the open tab has a line, so that it is new there and takes over where the last one was.
+    if !open {
+        v.spacer("gap", .Fill, .Fixed(2.0))
+        return
+    }
+    let style = v.style(ui.Style {
+        bg: .Some(s.pal.accent)
+        transition: if s.anim.on { .Curve(motion.Spring { duration: 0.18, bounce: 0.0 }) } else { .Snap }
+    })
+    v.rect("line", ui.Box { h: .Fixed(2.0), style })
+    if s.anim.on { v.shared("tab-line") }
+}
+
+/// Asks for frames until the last move lands, and no longer: a spring that takes that long to
+/// settle is aimed somewhere new with every move.
+pub fn beat(mut v: ui.View<drain.Msg>, s: drain.State) {
+    let now = v.now_ns
+    let left = if s.anim.until > now { (s.anim.until - now).to_f64() / 1.0e9 } else { 0.0 }
+    // A critically damped spring lands after about 1.5 times its duration.
+    let spring = motion.Spring { duration: std.num.max(left.to_f32() / 1.4, 0.02), bounce: 0.0 }
+    let _ = v.spring("anim-beat", s.anim.beat.to_f32(), motion.Token { enter: spring, exit: spring })
+}
+
+/// The news row's height.
+pub fn news_h(s: drain.State, now: u64) -> f32 {
+    drain.NEW_H * progress(s, s.anim.news_at, NEWS_NS, now)
+}
+
+/// How far below its place the footer note is, and its opacity.
+pub fn toast(s: drain.State, now: u64) -> (f32, f32) {
+    let w = progress(s, s.anim.note_at, TOAST_NS, now)
+    ((1.0 - w) * 8.0, w)
+}
+
+/// How far above its place the count is after it changed.
+pub fn tick(s: drain.State, now: u64) -> f32 {
+    (progress(s, s.anim.count_at, COUNT_NS, now) - 1.0) * 8.0
+}
+
+/// The inbox-zero screen settling: the icon's scale and opacity, and the words' opacity.
+pub fn settle(s: drain.State, now: u64) -> (f32, f32, f32) {
+    let at = s.anim.arrival_at
+    if !s.anim.on || s.anim.arrival != .Empty { return (1.0, 1.0, 1.0) }
+    let pop = motion.curve_window(now, at, SETTLE_NS, motion.Ease.BackOut)
+    let words = motion.curve_window(now, at + 50 * MS, SETTLE_NS - 50 * MS, motion.Ease.CubicOut)
+    (1.18 - 0.18 * pop, progress(s, at, FADE_NS, now), words)
+}
+
+// AI tags
+
+/// Notes which mails have a tag now, so the ones that just got theirs fade in. The first call
+/// takes what is there as already seen.
+pub fn note_tags(mut s: drain.State) {
+    if !s.anim.on { return }
+    let fresh: Vec<u64> = []
+    for m in s.inbox.mails {
+        if s.anim.tags.contains(m.id) { continue }
+        if !drain.ai.tags(s.ai, m).is_empty() { fresh.push(m.id) }
+    }
+    let now = if s.anim.tags_seen { s.anim.now } else { 0 }
+    s.anim.tags_seen = true
+    if fresh.is_empty() { return }
+    for id in fresh { s.anim.tags.insert(id, now) }
+    if now > 0 {
+        s.anim.until = std.num.max(s.anim.until, now + TAG_NS)
+        s.anim.beat = (s.anim.beat + 1) % 1024
+    }
+}
+
+pub fn tag_alpha(s: drain.State, id: u64, now: u64) -> f32 {
+    progress(s, s.anim.tags.lookup(id) ?? 0, TAG_NS, now)
+}
+
+// The window loop's share: the theme and the spinner.
+
+/// Takes a new theme, fading to it.
+pub fn retheme(mut s: drain.State, pal: drain.theme.Palette) {
+    if !s.anim.on {
+        s.pal = pal
+        return
+    }
+    s.anim.theme_from = s.pal
+    s.anim.theme_to = pal
+    s.anim.theme_at = s.anim.now
+}
+
+/// Moves a fading theme on to `now`. Returns whether the colors changed.
+pub fn fade_theme(mut s: drain.State, now: u64) -> bool {
+    let at = s.anim.theme_at
+    if at == 0 { return false }
+    if now >= at + THEME_NS {
+        s.pal = s.anim.theme_to
+        s.anim.theme_at = 0
+        return true
+    }
+    let w = motion.curve_window(now, at, THEME_NS, motion.Ease.Smoothstep)
+    s.pal = blend(s.anim.theme_from, s.anim.theme_to, w)
+    true
+}
+
+pub fn blend(a: drain.theme.Palette, b: drain.theme.Palette, w: f32) -> drain.theme.Palette {
+    drain.theme.Palette {
+        light: b.light
+        bg: ui.Color.over_srgb(a.bg, b.bg, w)
+        surface: ui.Color.over_srgb(a.surface, b.surface, w)
+        text: ui.Color.over_srgb(a.text, b.text, w)
+        muted: ui.Color.over_srgb(a.muted, b.muted, w)
+        accent: ui.Color.over_srgb(a.accent, b.accent, w)
+    }
+}
+
+/// Whether there is work to show a spinner for.
+pub fn spinning(s: drain.State) -> bool {
+    s.anim.on && (s.syncing || s.ai.sorting || (s.screen != .Inbox && s.screen != .SignIn && !s.load_failed))
+}
+
+/// The spinner and a space, or nothing with motion off.
+pub fn spinner(s: drain.State, now: u64) -> str {
+    if !s.anim.on { return "" }
+    "${SPINNER[(now / SPIN_NS) % 10]} "
+}
+
+// Reduce motion
+
+/// Whether to move, given `DRAIN_REDUCE_MOTION` and whether the system asks for less motion.
+pub fn wanted(env: str, system_reduces: bool) -> bool {
+    if env == "0" || env == "false" { return true }
+    if !env.is_empty() { return false }
+    !system_reduces
+}
+
+priv fn says(line: str) -> str needs { std.sys.Process } {
+    let words = line.split(" ")
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    let .Some(out) = (try std.sys.Process.run(cmd)).ok() else { return "" }
+    out.stdout.trim()
+}
+
+/// Asks GNOME's settings, Hyprland and macOS; one that isn't there asks for nothing.
+pub fn system_reduces() -> bool needs { std.sys.Process } {
+    if says("gsettings get org.gnome.desktop.interface enable-animations") == "false" { return true }
+    for line in says("hyprctl getoption animations:enabled").lines() {
+        let l = line.trim()
+        if l == "int: 0" || l == "bool: false" { return true }
+    }
+    says("defaults read com.apple.universalaccess reduceMotion") == "1"
+}

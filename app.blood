@@ -127,6 +127,8 @@ pub struct State {
     pub cache_stale: bool = false
     /// Signed out: the loop deletes the cache.
     pub cache_forget: bool = false
+    /// What is moving on screen.
+    pub anim: drain.anim.Anim = drain.anim.Anim {}
 }
 
 /// Whether the row above the list has something to say.
@@ -253,9 +255,11 @@ pub fn outgoing(mut s: State) -> Vec<drain.mail.Request> {
 
 /// Puts what the provider reports on screen.
 pub fn apply_event(mut s: State, move ev: drain.mail.Event) {
+    let before = drain.anim.capture(s)
     take_event(mut s, move ev)
     if refilter(mut s) { reveal(mut s) }
     request_reader(mut s)
+    drain.anim.observe(mut s, move before, false)
 }
 
 priv fn take_event(mut s: State, move ev: drain.mail.Event) {
@@ -365,8 +369,12 @@ priv fn count(n: u64, one: str) -> str {
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let _ = refilter(mut s)
+    let before = drain.anim.capture(s)
+    // The pointer moves the list itself, so these are never eased.
+    let direct = msg is .ScrollBy(_) | .ScrollTo(_) | .PaintStart(_) | .PaintTo(_) | .RangeTo(_) | .ToggleAt(_) | .OpenAt(_)
     handle(mut s, move msg, mut cmds)
     if refilter(mut s) { reveal(mut s) }
+    drain.anim.observe(mut s, move before, direct)
 }
 
 priv fn open_palette(mut s: State, mut cmds: ui.Cmds<Msg>) {
@@ -702,6 +710,7 @@ priv fn cells(w: f32, pt: f32) -> u64 {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
+    drain.anim.beat(mut v, s)
     let width = v.width()
     v.stack("window", ui.Box { h: .Fill }) { mut v =>
         draw_screen(s, mut v)
@@ -710,6 +719,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
+    let now = v.now_ns
     if s.ai.open() && !s.help {
         drain.aiview.draw(s, mut v)
         return
@@ -743,29 +753,33 @@ priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
                     action_button(s, acts, mut v, "clear", .Close, chip, muted)
                 }
                 v.text("count", if s.more { "${s.inbox.len()}+ left" } else { "${s.inbox.len()} left" }, muted)
+                let _ = v.slide_text(0.0, drain.anim.tick(s, now), 0.0)
                 if s.inbox.archived > 0 { v.text("done", "${s.inbox.archived} archived", muted) }
             }
         }
         v.rect("rule-top", ui.Box { h: .Fixed(1.0), style: rule })
         let body_h = vp.h - HEADER_H - FOOTER_H - 2.0
+        let leaving = drain.anim.leaving(s, now)
         if s.help {
-            help(s, mut v, body_h)
+            drain.anim.enter(mut v, s, "view", vp.w, body_h, { mut v => help(s, mut v, body_h) })
         } else if s.screen != .Inbox {
             welcome(s, acts, mut v, body_h)
-        } else if s.inbox.is_empty() {
+        } else if s.inbox.is_empty() && !leaving {
             if has_news(s) { news(s, acts, mut v) }
-            empty(s, acts, mut v, body_h - if has_news(s) { NEW_H } else { 0.0 })
+            empty(s, acts, mut v, body_h - if has_news(s) { drain.anim.news_h(s, now) } else { 0.0 })
         } else if s.reading {
-            reader(s, mut v, body_h)
+            drain.anim.enter(mut v, s, "view", vp.w, body_h, { mut v => reader(s, mut v, body_h) })
         } else {
-            let tabs_h = if tabbed(s) { TAB_H } else { 0.0 } + if has_news(s) { NEW_H } else { 0.0 }
+            let tabs_h = if tabbed(s) { TAB_H } else { 0.0 } + if has_news(s) { drain.anim.news_h(s, now) } else { 0.0 }
             if tabbed(s) { tabs(s, acts, mut v) }
             if has_news(s) { news(s, acts, mut v) }
-            if s.inbox.visible().is_empty() {
-                nothing(s, mut v, body_h - tabs_h)
-            } else {
-                list(s, acts, mut v, vp.w, body_h - tabs_h)
-            }
+            drain.anim.enter(mut v, s, "view", vp.w, body_h - tabs_h, { mut v =>
+                if s.inbox.visible().is_empty() && !leaving {
+                    nothing(s, mut v, body_h - tabs_h)
+                } else {
+                    list(s, acts, mut v, vp.w, body_h - tabs_h)
+                }
+            })
         }
         v.rect("rule-bottom", ui.Box { h: .Fixed(1.0), style: rule })
         footer_area(s, acts, mut v, vp.w)
@@ -824,7 +838,9 @@ priv fn news(s: State, acts: Vec<Action>, mut v: ui.View<Msg>) {
     let text = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
     let row = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.12)), hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.24)) })
     let n = s.inbox.incoming.len()
-    v.row("news", ui.Box { h: .Fixed(NEW_H), align: .Center, justify: .Center, style: row }) { mut v =>
+    let h = drain.anim.news_h(s, v.now_ns)
+    let row = drain.anim.faded(mut v, row, h / NEW_H)
+    v.row("news", ui.Box { h: .Fixed(h), align: .Center, justify: .Center, style: row }) { mut v =>
         if find(acts, .News) is .Some(i) {
             v.text("text", if n > 0 { "↑ ${acts[i].text()}" } else { "sync failed · ${acts[i].text()}" }, text)
         }
@@ -847,8 +863,9 @@ priv fn tabs(s: State, acts: Vec<Action>, mut v: ui.View<Msg>) {
             let count = if i == 0 { s.inbox.len() } else { counts[i - 1] }
             let name = if i == 0 { "All" } else { fit(s.ai.config.categories[i - 1].name, 18) }
             let label = if i > 0 && count > 0 { "$name $count" } else { name }
-            v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 4.0), style: if i == open { current } else { hover } }) { mut v =>
+            v.col_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 3.0), style: if i == open { current } else { hover } }) { mut v =>
                 v.text("label", label, if i == open { on } else if count == 0 { quiet } else { off })
+                drain.anim.underline(mut v, s, i == open)
             }
             clickable(s, acts, mut v, .TabAt(i))
         }
@@ -865,16 +882,22 @@ priv fn nothing(s: State, mut v: ui.View<Msg>, h: f32) {
 
 priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
     let p = s.pal
-    let shown = s.inbox.visible()
-    let n = shown.len()
-    let max = scroll_max(n, h)
-    let scroll = std.num.min(std.num.max(s.scroll, 0.0), max)
+    let now = v.now_ns
+    // The mails on screen, and the ones still on their way out.
+    let entries = drain.anim.rows(s, s.inbox.visible(), now)
+    let n = entries.len()
     let heights: Vec<i64> = []
     let heads: Vec<bool> = []
-    for _ in 0..n {
-        heights.push(ui.engine.units(ROW_H))
+    let tall: f32 = 0.0
+    for e in entries {
+        heights.push(ui.engine.units(ROW_H * e.k))
         heads.push(false)
+        tall += ROW_H * e.k
     }
+    let max = std.num.max(tall - h, 0.0)
+    let scroll = std.num.min(std.num.max(drain.anim.scroll(s, now), 0.0), max)
+    // While the highlight is between rows it is drawn behind them, not by them.
+    let gliding = drain.anim.glide(s, now).is_some()
     let rows = ui.VList.from(n + 1, 0, heights, heads, h, ROW_H)
     let _ = rows.scroll_to(ui.engine.units(scroll))
     let at = rows.shown()
@@ -899,27 +922,38 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
     let chip = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.3)), radius: std.num.min(5.0, s.radius) })
     let tag_text = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(11.0, FACE_MONO_BOLD) })
     v.row("body", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+      v.stack("layers", ui.Box { w: .Fixed(list_w), h: .Fixed(h) }) { mut v =>
+        drain.anim.highlight(mut v, s, list_w, h)
         v.list("list", ui.Box { w: .Fixed(list_w), h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             for row_at in at.first..at.end {
-                let i = shown[row_at]
-                let m = s.inbox.mails[i]
-                let here = i == s.inbox.cursor
+                let e = entries[row_at]
+                let i = e.at
+                let m = if e.gone { s.anim.gone[i].mail.clone() } else { s.inbox.mails[i].clone() }
+                // A ticked row is opaque, so it has to draw its own highlight at once.
+                let here = !e.gone && i == s.inbox.cursor && (!gliding || m.selected)
                 let row = if here && m.selected { chosen_cursor } else if here { at_cursor } else if m.selected { chosen } else { hover }
-                v.row_ix(m.id, ui.Box { h: .Fixed(ROW_H), style: row }) { mut v =>
+                let row = drain.anim.dress(mut v, s, row, e)
+                v.row_ix(m.id, ui.Box { h: .Fixed(ROW_H * e.k), style: row }) { mut v =>
+                    if e.dx > 0.0 { v.spacer("slide", .Fixed(e.dx), .Fixed(1.0)) }
                     v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: if here { bar } else { ui.StyleId.none() } })
-                    v.col("check", ui.Box { w: .Fixed(40.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.rect("box", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: if m.selected { box_on } else { box_off } })
+                    v.col("check", ui.Box { w: .Fixed(40.0), h: .Fixed(ROW_H), align: .Center, justify: .Center }) { mut v =>
+                        let tick = if m.selected { drain.anim.scaled(mut v, box_on, e.pop) } else { box_off }
+                        v.rect("box", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: tick })
                     }
                     // Press to tick, drag to tick a run of rows.
-                    clickable(s, acts, mut v, .ToggleAt(i))
-                    draggable(s, acts, mut v, .PaintStart(i), { e => painted(i, row_at, e) })
-                    v.col("avatar", ui.Box { w: .Fixed(AVATAR + 14.0), h: .Fill, justify: .Center }) { mut v =>
+                    if !e.gone {
+                        clickable(s, acts, mut v, .ToggleAt(i))
+                        let line = e.line
+                        draggable(s, acts, mut v, .PaintStart(i), { e => painted(i, line, e) })
+                    }
+                    v.col("avatar", ui.Box { w: .Fixed(AVATAR + 14.0), h: .Fixed(ROW_H), justify: .Center }) { mut v =>
                         avatar(s, mut v, m, letter, tile)
                     }
-                    v.col("mail", ui.Box { h: .Fill, gap: 3.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0, specified: true } }) { mut v =>
+                    v.col("mail", ui.Box { h: .Fixed(ROW_H), gap: 3.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0, specified: true } }) { mut v =>
                         v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                             v.text("from", fit(m.from, cols / 2), if m.unread { strong } else { text })
-                            v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: if m.unread { dot } else { ui.StyleId.none() } })
+                            let pulse = if m.unread { drain.anim.scaled(mut v, dot, e.dot) } else { ui.StyleId.none() }
+                            v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: pulse })
                             v.space()
                             let tags = drain.ai.tags(s.ai, m)
                             let taken = std.num.min(m.from.len(), cols / 2) + m.when.len() + 8
@@ -937,7 +971,8 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                             if fits < mine.len() { v.text("more", "+${mine.len() - fits}", muted) }
                             if m.starred { v.text("star", "*", tag_text) }
                             for k in 0..std.num.min(tags.len(), ROW_TAGS) {
-                                v.row_ix(k, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: tile }) { mut v =>
+                                let tag_tile = drain.anim.faded(mut v, tile, drain.anim.tag_alpha(s, m.id, now))
+                                v.row_ix(k, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: tag_tile }) { mut v =>
                                     v.text("category", fit(tags[k], 18), tag_text)
                                 }
                             }
@@ -948,10 +983,13 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                         v.text("preview", fit(m.preview, cols), muted)
                     }
                 }
-                clickable(s, acts, mut v, .OpenAt(i))
-                on_pointer(s, acts, mut v, .ToggleAt(i), { move e => row_input(i, e) })
+                if !e.gone {
+                    clickable(s, acts, mut v, .OpenAt(i))
+                    on_pointer(s, acts, mut v, .ToggleAt(i), { move e => row_input(i, e) })
+                }
             }
         }
+      }
         scrollbar(s, acts, mut v, h, max, scroll)
     }
     on_pointer(s, acts, mut v, .ScrollBy(0.0), { move e => wheel(e) })
@@ -1115,18 +1153,20 @@ priv fn welcome(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
         match s.screen {
             .SignIn => action_button(s, acts, mut v, "button", .SignIn, button_style, label)
             .SigningIn => {
-                v.text("state", if s.status.is_empty() { "Waiting for Google in your browser…" } else { s.status.clone() }, text)
+                let state = if s.status.is_empty() { "Waiting for Google in your browser…" } else { s.status.clone() }
+                v.text("state", "${drain.anim.spinner(s, v.now_ns)}$state", text)
                 action_button(s, acts, mut v, "cancel", .CancelSignIn, chip, muted)
             }
             .Loading => {
                 if !s.load_failed {
-                    v.text("state", if s.status.is_empty() { "Loading inbox…" } else { s.status.clone() }, text)
+                    let state = if s.status.is_empty() { "Loading inbox…" } else { s.status.clone() }
+                    v.text("state", "${drain.anim.spinner(s, v.now_ns)}$state", text)
                 } else {
                     v.text("state", "Couldn't load the inbox", text)
                     action_button(s, acts, mut v, "retry", .Reload, button_style, label)
                 }
             }
-            _ => v.text("state", "Checking your sign-in…", text)
+            _ => v.text("state", "${drain.anim.spinner(s, v.now_ns)}Checking your sign-in…", text)
         }
     }
 }
@@ -1136,9 +1176,15 @@ priv fn empty(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
     let title = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(22.0, FACE_MONO_BOLD) })
     let muted = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
     let chip = v.style(ui.Style { hover_bg: .Some(p.selected()), radius: std.num.min(5.0, s.radius) })
+    let (size, glow, words) = drain.anim.settle(s, v.now_ns)
+    let title = drain.anim.faded(mut v, title, words)
+    let muted = drain.anim.faded(mut v, muted, words)
+    let icon = v.style(ui.Style { scale: size, opacity: glow })
     v.col("empty", ui.Box { h: .Fixed(h), align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
         if !s.icon_large.is_none() {
-            v.image("icon", ui.Size { w: 96.0, h: 96.0 }, s.icon_large)
+            v.col("settle", ui.Box { w: .Fixed(96.0), h: .Fixed(96.0), style: icon }) { mut v =>
+                v.image("icon", ui.Size { w: 96.0, h: 96.0 }, s.icon_large)
+            }
             v.spacer("icon-gap", .Fixed(1.0), .Fixed(8.0))
         }
         v.text("zero", if s.more { "Drained" } else { "Inbox zero" }, title)

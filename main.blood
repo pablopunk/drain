@@ -153,6 +153,12 @@ pub fn main() -> u8 {
             // The last-known inbox goes up with the first frame; the sync follows.
             if drain.cache.load(cache) is .Some(saved) { show_cached(mut state, saved) }
         }
+        let reduce = std.sys.Env.var("DRAIN_REDUCE_MOTION") ?? ""
+        state.anim.on = drain.anim.wanted(reduce, reduce.is_empty() && drain.anim.system_reduces())
+        // Tags already known are not news.
+        drain.anim.note_tags(mut state)
+        // Which spinner frame is on screen.
+        let spun: u64 = 0
         let seen = generation(home)
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
@@ -171,8 +177,12 @@ pub fn main() -> u8 {
             mut state,
             { _, mut sh => sh.window(ui.app.MAIN, "drain", 960.0, 720.0) },
             { _, s, mut v => draw(s, mut v) },
-            { mut s, move m, mut c => on(mut s, move m, mut c) },
+            { mut s, move m, mut c =>
+                s.anim.now = ui.WindowHost.now_ns()
+                on(mut s, move m, mut c)
+            },
         ) {
+            state.anim.now = ui.WindowHost.now_ns()
             // Images go to the GPU, so they can only be uploaded once the window exists.
             if !icons_up && r.is_open(ui.app.MAIN) {
                 let small = ui.ImageId.none()
@@ -227,21 +237,34 @@ pub fn main() -> u8 {
             }
             if drain.ai.pump(mut net, mut state.ai, state.inbox) {
                 let _ = refilter(mut state)
+                drain.anim.note_tags(mut state)
                 r.invalidate_all()
             }
             if state.ai.wants_add {
                 state.ai.wants_add = false
-                let _ = r.send(mut state, ui.app.MAIN, .Ai(.Add), { mut s, move m, mut c => on(mut s, move m, mut c) })
+                let _ = r.send(mut state, ui.app.MAIN, .Ai(.Add), { mut s, move m, mut c =>
+                    s.anim.now = ui.WindowHost.now_ns()
+                    on(mut s, move m, mut c)
+                })
             }
             // Wake often while Gmail work is under way (a request or a change to send counts),
             // and a little less often while AI requests or its sign-in are.
             let working = !offline && (gmail.busy() || !state.requests.is_empty() || state.inbox.unsaved_count() > 0)
-            r.set_idle_wait_ms(if working { 30 } else if net.busy() { 100 } else { 1000 })
+            let spinning = drain.anim.spinning(state)
+            r.set_idle_wait_ms(if state.anim.theme_at != 0 { 16 } else if working { 30 } else if spinning { 80 } else if net.busy() { 100 } else { 1000 })
             let now = generation(home)
             if now != seen {
                 seen = now
-                state.pal = read_palette(home)
+                drain.anim.retheme(mut state, read_palette(home))
                 r.invalidate_all()
+            }
+            if drain.anim.fade_theme(mut state, ui.WindowHost.now_ns()) { r.invalidate_all() }
+            if spinning {
+                let frame = ui.WindowHost.now_ns() / drain.anim.SPIN_NS
+                if frame != spun {
+                    spun = frame
+                    r.invalidate_all()
+                }
             }
         }
         let lost = if offline { 0 } else { flush(mut state, mut gmail) }
