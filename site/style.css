@@ -36,14 +36,52 @@ footer { margin-top: 3.5rem; color: var(--muted); }
 body.landing {
   max-width: none;
   padding: 0 1.5rem;
-  background-color: #120d0f;
-  background-image: radial-gradient(circle, #392027 1px, transparent 1.2px),
-    radial-gradient(circle, #392027 1px, transparent 1.2px);
-  background-size: 16px 16px;
-  background-position: 0 0, 8px 8px;
+  background-color: #100b0e;
+  background-image:
+    radial-gradient(ellipse at 50% 12%, transparent 10%, #100b0e88 62%, #100b0e 100%),
+    radial-gradient(circle, #79404c 0, #5d303b .75px, transparent 1.65px),
+    radial-gradient(circle, #79404c 0, #5d303b .75px, transparent 1.65px),
+    radial-gradient(ellipse at 50% 0%, #401822 0%, #241017 46%, transparent 80%);
+  background-size: auto, 16px 16px, 16px 16px, auto;
+  background-position: 0 0, 0 0, 8px 8px, 0 0;
+  background-repeat: no-repeat, repeat, repeat, no-repeat;
+  background-attachment: fixed;
   color: #d2c9cb;
 }
 .landing { text-align: center; }
+.blood-rain {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.blood-rain span {
+  position: absolute;
+  top: 0;
+  left: var(--column);
+  left: calc(round(down, var(--column), 16px) + 6px);
+  width: 4px;
+  height: var(--length);
+  background: radial-gradient(circle, #e24158 0, #a91c32 1px, transparent 1.9px) 0 0 / 4px 16px;
+  mask-image: linear-gradient(transparent, #0005 40%, #000);
+  animation: blood-drip var(--duration) linear var(--delay) infinite;
+}
+.blood-rain span::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 4px;
+  height: 8px;
+  border-radius: 65% 65% 55% 55%;
+  background: linear-gradient(#761222, #d52d45);
+}
+@keyframes blood-drip {
+  from { transform: translateY(calc(-1 * var(--length))); }
+  to { transform: translateY(100vh); }
+}
+.landing main, .landing footer { position: relative; }
+@media (prefers-reduced-motion: reduce) {
+  .blood-rain { display: none; }
+}
 .landing main { max-width: 60rem; margin: 0 auto; padding-top: clamp(2.5rem, 8vh, 5rem); }
 .landing .icon { margin: 0 auto 1rem; }
 .landing p { margin: .5rem 0; }
