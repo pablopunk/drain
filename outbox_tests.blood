@@ -1,0 +1,22 @@
+namespace drain.outbox
+
+test "outbox round trips every action and preserves account order" {
+    let actions: Vec<drain.mail.Action> = [.Archive, .Unarchive, .MarkRead, .MarkUnread, .Later, .Unlater]
+    let entries: Vec<Entry> = []
+    for action in actions { entries.push(entry("one@example.org", drain.mail.Change { action, ids: ["abc", "123"] })) }
+    entries.push(entry("two@example.org", drain.mail.Change { action: .Archive, ids: ["abc"] }))
+    let decoded = decode(encode(entries))
+    assert decoded is .Some(saved) && saved.len() == 7
+    if decoded is .Some(saved) {
+        for i in 0..6u64 {
+            assert saved[i].account == "one@example.org"
+            assert change(saved[i]) is .Some(c) && c.action == actions[i] && c.ids == ["abc", "123"]
+        }
+        assert saved[6].account == "two@example.org"
+    }
+}
+
+test "invalid outbox is never accepted as an empty queue" {
+    assert decode("broken") is .None
+    assert decode(r#"{"entries":[{"account":"a","action":"unknown","ids":["1"]}]}"#) is .None
+}

@@ -135,12 +135,35 @@ priv fn start_update(script: str) needs { std.sys.Process, std.sys.Fs } {
 
 /// Sends the provider what the window asked for and shows what it answers. Returns whether
 /// anything came back.
-priv fn exchange(mut s: State, mut provider: drain.gmail.Client) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+priv fn exchange(mut s: State, mut provider: drain.gmail.Client, path: str, mut entries: Vec<drain.outbox.Entry>, mut ready: bool) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    // Persist the entire queue before allowing its first request to leave the process.
+    if ready && !s.account.is_empty() {
+        let updated: Vec<drain.outbox.Entry> = []
+        for e in entries { if e.account != s.account { updated.push(e.clone()) } }
+        for c in s.inbox.changes() { updated.push(drain.outbox.entry(s.account, c)) }
+        if drain.outbox.encode(entries) == drain.outbox.encode(updated) || (try drain.cache.save(path, drain.outbox.encode(updated))).is_ok() { entries = updated }
+        else { ready = false; s.alert = "Could not save Gmail outbox" }
+    }
+    let was_saving = s.saving
+    if !ready || s.account.is_empty() { s.saving = true }
     let requests = outgoing(mut s)
+    if !ready || s.account.is_empty() { s.saving = was_saving }
     for r in move requests { provider.send(move r) }
     let events = provider.poll()
     let any = !events.is_empty()
-    for ev in move events { apply_event(mut s, move ev) }
+    for ev in move events {
+        if ev is .Applied && ready {
+            let updated: Vec<drain.outbox.Entry> = []
+            let removed = false
+            for e in entries {
+                if !removed && e.account == s.account { removed = true } else { updated.push(e.clone()) }
+            }
+            if (try drain.cache.save(path, drain.outbox.encode(updated))).is_ok() { entries = updated }
+            else { ready = false; s.alert = "Could not save Gmail outbox" }
+        }
+        if ev is .ApplyFailed(_) { ready = false }
+        apply_event(mut s, move ev)
+    }
     any
 }
 
@@ -160,9 +183,9 @@ priv fn keep_cache(mut s: State, path: str) needs { std.sys.Fs, std.sys.Process 
 
 /// Waits, when the window closes, for the changes still on their way and for a sign-in being saved
 /// or forgotten, for at most ten seconds. Returns how many changes were not saved.
-priv fn flush(mut s: State, mut provider: drain.gmail.Client) -> u64 needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+priv fn flush(mut s: State, mut provider: drain.gmail.Client, path: str, mut entries: Vec<drain.outbox.Entry>, mut ready: bool) -> u64 needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
     for _ in 0..1000u64 {
-        let _ = exchange(mut s, mut provider)
+        let _ = exchange(mut s, mut provider, path, mut entries, mut ready)
         if s.inbox.unsaved_count() == 0 && !provider.storing() { break }
         std.sys.Clock.sleep(std.time.millis(10))
     }
@@ -193,6 +216,15 @@ pub fn main() -> u8 {
         if offline { state.demo = true; state.labels = drain.fake.labels() }
         let cache = drain.cache.path(home, std.sys.Env.var("XDG_CACHE_HOME") ?? "")
         let followup_path = drain.followup.path(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
+        let outbox_path = drain.outbox.path(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
+        let outbox_entries: Vec<drain.outbox.Entry> = []
+        let outbox_ready = true
+        let outbox_accounts: Vec<str> = []
+        if std.sys.Fs.exists(outbox_path) ?? false {
+            let text = std.sys.Fs.read_text(outbox_path) ?? ""
+            if drain.outbox.decode(text) is .Some(entries) { outbox_entries = entries }
+            else { outbox_ready = false; state.alert = "Could not read Gmail outbox" }
+        }
         let schedule_text = std.sys.Fs.read_text(followup_path) ?? ""
         let schedule_valid = true
         if !schedule_text.is_empty() {
@@ -314,6 +346,14 @@ pub fn main() -> u8 {
                 state.now_ms = if wall.ns > 0 { (wall.ns / 1_000_000).to_u64() } else { 0 }
                 if previous_minute != state.now_ms / 60_000 && !state.followups.is_empty() { r.invalidate_all() }
                 state.account = gmail.account()
+                if outbox_ready && !state.account.is_empty() && !outbox_accounts.contains(state.account) {
+                    outbox_accounts.push(state.account.clone())
+                    for entry in outbox_entries {
+                        if entry.account == state.account {
+                            if drain.outbox.change(entry) is .Some(change) { state.inbox.enqueue(move change) }
+                        }
+                    }
+                }
                 if schedule_valid && !state.account.is_empty() && state.inbox.unsaved_count() == 0 && now >= due_retry_at {
                     let due = drain.followup.due(state.followups, state.account, state.now_ms)
                     if !due.is_empty() {
@@ -324,7 +364,7 @@ pub fn main() -> u8 {
                         r.invalidate_all()
                     }
                 }
-                if exchange(mut state, mut gmail) { r.invalidate_all() }
+                if exchange(mut state, mut gmail, outbox_path, mut outbox_entries, mut outbox_ready) { r.invalidate_all() }
                 if schedule_valid && state.followups_dirty {
                     if (try drain.cache.save(followup_path, drain.followup.encode(state.followups))).is_ok() { state.followups_dirty = false }
                     else { state.alert = "Could not save Later schedule" }
@@ -405,7 +445,7 @@ pub fn main() -> u8 {
                 }
             }
         }
-        let lost = if offline || state.demo { 0 } else { flush(mut state, mut gmail) }
+        let lost = if offline || state.demo { 0 } else { flush(mut state, mut gmail, outbox_path, mut outbox_entries, mut outbox_ready) }
         if !offline {
             keep_cache(mut state, cache)
             if schedule_valid && state.followups_dirty {

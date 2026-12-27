@@ -1,0 +1,40 @@
+/// Durable Gmail changes, kept in order and scoped to the verified account.
+namespace drain.outbox
+
+@derive(std.Json)
+pub struct Entry {
+    pub account: str
+    pub action: str
+    pub ids: Vec<str>
+}
+
+@derive(std.Json)
+priv struct File { entries: Vec<Entry> }
+
+pub fn path(home: str, config: str) -> str {
+    let base = if config.is_empty() { std.path.join(home, ".config") } else { config.clone() }
+    std.path.join(base, "drain/outbox.json")
+}
+
+pub fn encode(entries: Vec<Entry>) -> str { std.json.encode(File { entries: entries.clone() }) }
+pub fn decode(text: str) -> Option<Vec<Entry>> {
+    let file = std.json.decode<File>(text) catch { std.json.Bad { .. } => return .None }
+    for entry in file.entries {
+        if change(entry) is .None { return .None }
+    }
+    .Some(file.entries)
+}
+pub fn entry(account: str, c: drain.mail.Change) -> Entry {
+    let action = match c.action {
+        .Archive => "archive", .Unarchive => "unarchive", .MarkRead => "read", .MarkUnread => "unread", .Later => "later", .Unlater => "unlater"
+    }
+    Entry { account: account.clone(), action, ids: c.ids.clone() }
+}
+pub fn change(e: Entry) -> Option<drain.mail.Change> {
+    let action: drain.mail.Action = match e.action {
+        "archive" => .Archive, "unarchive" => .Unarchive, "read" => .MarkRead, "unread" => .MarkUnread, "later" => .Later, "unlater" => .Unlater, _ => return .None
+    }
+    if e.account.is_empty() || e.ids.is_empty() { return .None }
+    for id in e.ids { if !drain.gmail.valid_id(id) { return .None } }
+    .Some(drain.mail.Change { action, ids: e.ids.clone() })
+}

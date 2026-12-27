@@ -340,7 +340,8 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
         .Incomplete => s.partial = true
         .Progress(text) => s.status = text
         .Loaded { mails, more } => {
-            if s.screen == .Inbox {
+            if s.screen == .Inbox || s.inbox.unsaved_count() > 0 {
+                if s.screen != .Inbox { s.screen = .Inbox }
                 take_sync(mut s, move mails)
             } else {
                 leave_inbox(mut s, .Inbox)

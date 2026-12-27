@@ -438,6 +438,12 @@ pub fn Inbox.enqueue(mut b: Inbox, move change: drain.mail.Change) {
 
 pub fn Inbox.unsaved_count(b: Inbox) -> u64 { b.unsaved.len() }
 
+pub fn Inbox.changes(b: Inbox) -> Vec<drain.mail.Change> {
+    let changes: Vec<drain.mail.Change> = []
+    for u in b.unsaved { changes.push(u.change.clone()) }
+    changes
+}
+
 /// The oldest change still to be confirmed.
 pub fn Inbox.next_change(b: Inbox) -> Option<drain.mail.Change> {
     let .Some(u) = b.unsaved.get_view(0) else { return .None }
