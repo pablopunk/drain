@@ -1,0 +1,180 @@
+/// The command palette: every action in drain, searchable, run through the same messages its
+/// key sends. What the screen underneath can't do is listed but can't be run.
+namespace drain
+
+pub const COMMAND_H: f32 = 28.0
+const SEARCH_H: f32 = 44.0
+
+/// One line of the palette.
+pub struct Command {
+    pub msg: Msg
+    pub title: str
+    pub keys: str
+    pub place: str
+    pub can: bool
+}
+
+/// What an action is called in a list of everything, where its footer word is too terse.
+priv fn title(a: Action) -> str {
+    let name = match a.msg {
+        .Down => "Next mail"
+        .Up => "Previous mail"
+        .Top => "First mail"
+        .Bottom => "Last mail"
+        .PageDown => "Ten mails down"
+        .PageUp => "Ten mails up"
+        .Open => "Open or close the mail"
+        .Close => "Back, or clear the selection"
+        .Toggle => "Select or unselect"
+        .ExtendDown => "Extend selection down"
+        .ExtendUp => "Extend selection up"
+        .SelectSender => "Select all from this sender"
+        .SelectAll => "Select all"
+        .Archive => "Archive"
+        .Read => "Mark read or unread"
+        .Undo => "Undo"
+        .News => "Show new mail, or retry the sync"
+        .NextTab => "Next category tab"
+        .PrevTab => "Previous category tab"
+        .TabAt(i) => if i == 0 { "Open the All tab" } else { "Open tab ${a.what}" }
+        .Help => "Keyboard help"
+        .Quit => "Quit drain"
+        .SignIn => "Sign in with Google"
+        .CancelSignIn => "Cancel sign-in"
+        .SignOut => "Sign out"
+        .Reload => "Try loading again"
+        .Ai(m) => match m {
+            .Pick => "Categories, or connect AI"
+            .Manage => "Manage categories"
+            .Back => "Leave this AI screen"
+            .Up => "Previous category"
+            .Down => "Next category"
+            .Choose => "Use the category under the cursor"
+            .Number(i) => "Select category ${i + 2}"
+            .Add => "New category"
+            .Change => "Edit category"
+            .Remove => "Delete category"
+            .Save => "Save category"
+            .NextField => "Next field"
+            .Connect => "Connect OpenRouter"
+            .Disconnect => "Disconnect AI"
+            _ => a.what.clone()
+        }
+        _ => a.what.clone()
+    }
+    name
+}
+
+priv fn chord_text(c: Chord) -> str {
+    let key = match c.key {
+        .Enter => "enter"
+        .Escape => "esc"
+        .Space => "space"
+        .Tab => "tab"
+        .Up => "↑"
+        .Down => "↓"
+        .Home => "home"
+        .End => "end"
+        .PageUp => "pgup"
+        .PageDown => "pgdn"
+        .Char { ch } => std.text.from_utf8_slice([ch.to_u8()]) ?? "?"
+        _ => "?"
+    }
+    if c.mods.cmd { return "ctrl+$key" }
+    if c.mods.shift && key.len() > 1 { return "shift+$key" }
+    key
+}
+
+/// Every key of an action, each once.
+pub fn keys_text(a: Action) -> str {
+    if a.keys.is_empty() { return a.cap.clone() }
+    let seen: Vec<str> = []
+    for c in a.keys {
+        let text = chord_text(c)
+        let text = if a.presses == 2 { "$text$text" } else { text }
+        if !seen.contains(text) { seen.push(text) }
+    }
+    let out = ""
+    for t in seen {
+        if !out.is_empty() { out.push("  ") }
+        out.push(t)
+    }
+    out
+}
+
+priv fn matches(c: Command, query: str) -> bool {
+    let hay = std.text.ascii_lower_str("${c.title} ${c.keys} ${c.place}")
+    let wanted = std.text.ascii_lower_str(query)
+    for word in wanted.split(" ") {
+        if !word.is_empty() && !hay.contains(word) { return false }
+    }
+    true
+}
+
+/// The palette's lines for what has been typed: what can be run now first, then the rest.
+pub fn commands(s: State) -> Vec<Command> {
+    let here = context(s)
+    let now: Vec<Command> = []
+    let here_name = place(s)
+    for a in here {
+        if a.msg == .Palette { continue }
+        let c = Command { msg: a.msg.clone(), title: title(a), keys: keys_text(a), place: here_name.clone(), can: true }
+        if matches(c, s.query) { now.push(c) }
+    }
+    let seen: Vec<Msg> = []
+    for l in catalog(s.live) {
+        if l.action.msg == .Palette || find(here, l.action.msg).is_some() || seen.contains(l.action.msg) { continue }
+        seen.push(l.action.msg.clone())
+        let c = Command { msg: l.action.msg.clone(), title: title(l.action), keys: keys_text(l.action), place: l.place.clone(), can: false }
+        if matches(c, s.query) { now.push(c) }
+    }
+    now
+}
+
+/// How many lines the palette shows at once.
+pub fn command_rows(s: State) -> u64 {
+    std.num.max(((s.list_h - SEARCH_H) / COMMAND_H).to_u64(), 1)
+}
+
+pub fn palette_field() -> ui.Id {
+    ui.key("root").child("palette").child("search").child("query")
+}
+
+pub fn palette(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
+    let p = s.pal
+    let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
+    let text = v.style(ui.Style { color: .Some(p.text), font: mono })
+    let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
+    let faint = v.style(ui.Style { color: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.6)), font: mono })
+    let accent = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
+    let at_cursor = v.style(ui.Style { bg: .Some(p.selected()) })
+    let hover = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.12)) })
+    let input = v.style(ui.Style { color: .Some(p.text), bg: .Some(p.surface), border_w: 0.0, font: mono })
+    let list = commands(s)
+    let rows = command_rows(s)
+    let first = first_row(s.pick, rows)
+    let width = v.width()
+    v.col("palette", ui.Box { h: .Fixed(h) }) { mut v =>
+        v.row("search", ui.Box { h: .Fixed(SEARCH_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            v.text("prompt", ":", accent)
+            v.field("query", "search commands", s.query, ui.FieldSpec { h: .Fixed(28.0), style: input }, { move t: str => Msg.Query(t) })
+        }
+        v.col("commands", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if list.is_empty() {
+                v.row("none", ui.Box { h: .Fixed(COMMAND_H), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v => v.text("text", "no such command", muted) }
+            }
+            for i in first..std.num.min(first + rows, list.len()) {
+                let c = list[i]
+                let here = i == s.pick
+                v.row_ix(i, ui.Box { h: .Fixed(COMMAND_H), align: .Center, gap: 14.0, pad: ui.Insets.xy(18.0, 0.0), style: if here { at_cursor } else { hover } }) { mut v =>
+                    let wide = std.num.max(((width - 420.0) / (TEXT_PT * 0.6)).to_u64(), 12)
+                    v.text_box("title", fit(c.title, wide), .Fill, .Fixed(18.0), if c.can { text } else { faint })
+                    v.text_box("keys", fit(c.keys, 20), .Fixed(170.0), .Fixed(18.0), if c.can { accent } else { faint })
+                    v.text_box("place", if c.can { c.place.clone() } else { "in ${c.place}" }, .Fixed(170.0), .Fixed(18.0), if c.can { muted } else { faint })
+                }
+                clickable(s, acts, mut v, .PaletteAt(i))
+            }
+        }
+        on_pointer(s, acts, mut v, .ScrollBy(0.0), { move e => wheel(e) })
+    }
+}

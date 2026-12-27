@@ -6,8 +6,7 @@ pub const FACE_MONO_BOLD: u8 = ui.FACE_USER
 
 pub const ROW_H: f32 = 66.0
 pub const HEADER_H: f32 = 44.0
-/// Two lines, so that nearly every key that works can be on screen.
-pub const FOOTER_H: f32 = 52.0
+pub const FOOTER_H: f32 = 30.0
 /// The height of one row of the help screen.
 pub const HELP_ROW: f32 = 24.0
 pub const TEXT_PT: f32 = 13.0
@@ -42,6 +41,8 @@ pub enum Msg {
     /// The wheel or trackpad, in points, down positive.
     ScrollBy(f32)
     ScrollTo(f32)
+    /// `:` or Ctrl+K: the command palette, and what is typed and clicked in it.
+    Palette, Query(str), PaletteAt(u64)
     // The category tabs; 0 is All.
     NextTab, PrevTab, TabAt(u64)
     /// `n`: take in the new mails, or try a failed sync again.
@@ -75,6 +76,10 @@ pub struct State {
     /// The mail under the cursor fills the window instead of the list.
     pub reading: bool = false
     pub help: bool = false
+    /// The command palette is up, with what was typed and the line picked.
+    pub palette: bool = false
+    pub query: str = ""
+    pub pick: u64 = 0
     /// The first help row shown, when the list is too tall for the window.
     pub help_top: u64 = 0
     /// What the last action did, shown in the footer with the undo hint.
@@ -329,6 +334,7 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.note = ""
     s.reading = false
     s.help = false
+    s.palette = false
     s.more = false
     s.saving = false
     s.load_failed = false
@@ -352,7 +358,68 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if refilter(mut s) { reveal(mut s) }
 }
 
+priv fn open_palette(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.palette = true
+    s.help = false
+    s.query = ""
+    s.pick = 0
+    cmds.focus(palette_field())
+}
+
+priv fn close_palette(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.palette = false
+    refocus(s, mut cmds)
+}
+
+/// Runs line `i`, if the screen under the palette can do it, as its key would.
+priv fn run_command(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    let list = commands(s)
+    if i >= list.len() || !list[i].can { return }
+    let msg = list[i].msg.clone()
+    close_palette(mut s, mut cmds)
+    handle(mut s, move msg, mut cmds)
+}
+
+priv fn in_palette(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Quit => cmds.quit()
+        .Palette | .Close => close_palette(mut s, mut cmds)
+        .Help => {
+            close_palette(mut s, mut cmds)
+            s.help = true
+            s.help_top = 0
+        }
+        .Query(typed) => {
+            // The `:` that opened the palette can arrive in its field.
+            s.query = if s.query.is_empty() && typed.starts_with(":") { typed[1..].clone() } else { typed.clone() }
+            s.pick = 0
+        }
+        .Down => {
+            if s.pick + 1 < commands(s).len() { s.pick += 1 }
+        }
+        .Up => {
+            if s.pick > 0 { s.pick -= 1 }
+        }
+        .ScrollBy(dy) => {
+            let n = commands(s).len()
+            if dy > 0.0 && s.pick + 1 < n { s.pick += 1 }
+            if dy < 0.0 && s.pick > 0 { s.pick -= 1 }
+        }
+        .Open => run_command(mut s, s.pick, mut cmds)
+        .PaletteAt(i) => run_command(mut s, i, mut cmds)
+        _ => {}
+    }
+}
+
 priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.palette {
+        in_palette(mut s, move msg, mut cmds)
+        return
+    }
+    if msg == .Palette {
+        open_palette(mut s, mut cmds)
+        return
+    }
     match msg {
         .Quit => cmds.quit()
         .Help => {
@@ -611,7 +678,7 @@ priv fn cells(w: f32, pt: f32) -> u64 {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    if s.ai.open() && !s.help {
+    if s.ai.open() && !s.help && !s.palette {
         drain.aiview.draw(s, mut v)
         return
     }
@@ -634,7 +701,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.row("head", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
             if !s.icon_small.is_none() { v.image("logo", ui.Size { w: 22.0, h: 22.0 }, s.icon_small) }
             v.text("name", "drain", accent)
-            if s.help {
+            if s.palette {
+                v.text("box", "commands", strong)
+            } else if s.help {
                 v.text("box", "keys", strong)
             } else if s.screen == .Inbox {
                 v.text("box", "Inbox", strong)
@@ -649,7 +718,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         v.rect("rule-top", ui.Box { h: .Fixed(1.0), style: rule })
         let body_h = vp.h - HEADER_H - FOOTER_H - 2.0
-        if s.help {
+        if s.palette {
+            palette(s, acts, mut v, body_h)
+        } else if s.help {
             help(s, mut v, body_h)
         } else if s.screen != .Inbox {
             welcome(s, acts, mut v, body_h)
@@ -673,7 +744,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// The two footer lines: what just happened on the left, and the keys that work here.
+/// The footer line: what just happened on the left, and the keys that work here.
 priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
     let p = s.pal
     let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
@@ -692,26 +763,20 @@ priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
     }
     let ai_note = if s.screen == .Inbox { drain.ai.footer(s.ai) } else { "" }
     // The keys give way to the messages, but only so far.
-    let entries = footer(acts, key_cells(line, note.len() + ai_note.len()), line)
+    let hint_cells = key_cells(line, note.len() + ai_note.len())
     let wide: u64 = 0
-    for i in entries.top { wide += acts[i].cap.len() + acts[i].what.len() + 3 }
+    for i in footer(acts, hint_cells) { wide += acts[i].cap.len() + acts[i].what.len() + 3 }
     let room = if line > wide { line - wide } else { 0 }
-    v.col("foot", ui.Box { h: .Fixed(FOOTER_H), justify: .Center, gap: 2.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-        v.row("first", ui.Box { align: .Center, gap: 18.0 }) { mut v =>
-            let used: u64 = 0
-            if !note.is_empty() {
-                let note = fit(note, room)
-                used = note.len() + 3
-                v.text("note", note, if !s.alert.is_empty() { accent } else if s.syncing { muted } else { text })
-            }
-            if !ai_note.is_empty() { v.text("ai", fit(ai_note, if room > used { room - used } else { 0 }), muted) }
-            v.space()
-            footer_bar(s, acts, mut v, "hints", entries.top)
+    v.row("foot", ui.Box { h: .Fixed(FOOTER_H), align: .Center, gap: 18.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+        let used: u64 = 0
+        if !note.is_empty() {
+            let note = fit(note, room)
+            used = note.len() + 3
+            v.text("note", note, if !s.alert.is_empty() { accent } else if s.syncing { muted } else { text })
         }
-        v.row("second", ui.Box { align: .Center }) { mut v =>
-            v.space()
-            footer_bar(s, acts, mut v, "hints", entries.bottom)
-        }
+        if !ai_note.is_empty() { v.text("ai", fit(ai_note, if room > used { room - used } else { 0 }), muted) }
+        v.space()
+        footer_bar(s, acts, mut v, hint_cells)
     }
 }
 

@@ -12,7 +12,7 @@ priv fn two_categories(on: bool) -> State {
 }
 
 /// Every screen, and the states of one that offer something else.
-priv fn screen(i: u64) -> State {
+fn screen(i: u64) -> State {
     let w = scene()
     let s = two_categories(i == 4 || i == 5 || i == 6 || i == 13)
     match i {
@@ -108,7 +108,7 @@ test "every clickable thing has a key, and the screen shows it" {
             assert !acts[at].cap.is_empty()
             assert !acts[at].keys.is_empty() || acts[at].msg == .Ai(.NextField)
             // Rows carry no label of their own, so their key has to be in the footer.
-            if unlabelled(msg) { assert listed(acts, 114).contains(at) }
+            if unlabelled(msg) { assert footer(acts, 114).contains(at) }
         }
     }
 }
@@ -128,7 +128,7 @@ test "every key in every footer sends its action" {
     for i in 0..SCREENS {
         let acts = actions(screen(i))
         // Wide enough for all of them, then whatever a narrow window keeps is among these.
-        for at in listed(acts, 1000) {
+        for at in footer(acts, 1000) {
             for c in acts[at].keys {
                 let p = Probe { s: screen(i) }
                 let w = scene()
@@ -141,55 +141,47 @@ test "every key in every footer sends its action" {
     }
 }
 
-/// What the footer of a window `line` cells wide shows.
-priv fn listed(acts: Vec<Action>, line: u64) -> Vec<u64> {
-    let f = footer(acts, line, line)
-    let out = f.top.clone()
-    for i in f.bottom { out.push(i) }
-    out
-}
-
-test "every screen has a footer" {
+test "every screen has one footer line: a few keys, then the palette and ?" {
     for i in 0..SCREENS {
-        // Looking for a saved sign-in is the one screen with nothing to do but quit.
-        assert !listed(actions(screen(i)), 114).is_empty()
-    }
-}
-
-test "no key is hidden: the footer, the tabs or the rows show each one" {
-    for i in 0..SCREENS {
-        for a in actions(screen(i)) {
-            if a.rank > 0 { continue }
-            let elsewhere = match a.msg {
-                // Numbered on the tabs and the category rows.
-                .TabAt(_) => true
-                .Ai(m) => match m {
-                    .Number(_) => true
-                    _ => false
-                }
-                // A second key for what `esc` does there, and `esc` with nothing to clear.
-                .Open | .Help | .Close => true
-                _ => false
-            }
-            assert elsewhere
+        let acts = actions(screen(i))
+        for line in [30u64, 60, 114] {
+            let shown = footer(acts, line)
+            assert !shown.is_empty() && shown.len() <= PRIMARY + 2
+            let wide: u64 = 0
+            for at in shown { wide += acts[at].cap.len() + acts[at].what.len() + 3 }
+            assert wide <= line
+            let last = acts[shown[shown.len() - 1]]
+            // Typing takes `?` itself, so a field asks for Ctrl with it.
+            assert last.msg == .Help && last.cap == if i == 8 { "ctrl+?" } else { "?" }
         }
     }
 }
 
-test "a usual window has room for nearly every key, and a narrow one says there is more" {
+test "a usual window shows the primary keys and hints at the palette" {
     let acts = actions(screen(0))
-    let usual = listed(acts, 114)
-    for msg in [Msg.Open, Msg.Toggle, Msg.SelectSender, Msg.SelectAll, Msg.Archive, Msg.Read, Msg.ExtendDown, Msg.Help, Msg.Quit, Msg.Ai(.Pick)] {
-        assert usual.contains(find(acts, msg) ?? 999)
-    }
-    let narrow = footer(acts, 40, 40)
-    assert listed(acts, 40).len() < usual.len()
-    assert narrow.top.contains(find(acts, .Open) ?? 999)
-    assert listed(acts, 40).contains(find(acts, .Help) ?? 999)
-    // The categories never lose one.
-    for i in [6u64, 7, 8] {
-        let all = actions(screen(i))
-        for k in 0..all.len() { assert all[k].rank == 0 || listed(all, 60).contains(k) }
+    let shown = footer(acts, 114)
+    for msg in [Msg.Open, Msg.Toggle, Msg.Archive, Msg.Palette, Msg.Help] { assert shown.contains(find(acts, msg) ?? 999) }
+    assert !shown.contains(find(acts, .Down) ?? 999)
+}
+
+test "no action is missing from the palette, whatever screen is up" {
+    for i in 0..SCREENS {
+        let s = screen(i)
+        let listed = commands(s)
+        for l in catalog(s.live) {
+            if l.action.msg == .Palette { continue }
+            let found = false
+            for c in listed { if c.msg == l.action.msg { found = true } }
+            assert found
+        }
+        // What can be run is exactly what the screen offers, and comes first.
+        let past = false
+        for c in listed {
+            if !c.can { past = true }
+            assert !(c.can && past)
+            assert c.can == (find(context(s), c.msg).is_some())
+            assert !c.keys.is_empty() && !c.title.is_empty() && !c.place.is_empty()
+        }
     }
 }
 
@@ -207,19 +199,6 @@ test "the focused row writes its own actions" {
             }
         }
         assert p.got.contains(msg)
-    }
-}
-
-test "? help ends the footer of every screen" {
-    for i in 0..SCREENS {
-        let acts = actions(screen(i))
-        for line in [20u64, 60, 114] {
-            let f = footer(acts, line, line)
-            assert !f.bottom.is_empty()
-            let last = acts[f.bottom[f.bottom.len() - 1]]
-            // Typing takes `?` itself, so the edited row asks for Ctrl with it.
-            assert last.msg == .Help && last.cap == if i == 8 { "ctrl+?" } else { "?" }
-        }
     }
 }
 

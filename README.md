@@ -16,6 +16,8 @@ The mouse works too: click a mail to open it, click or drag its checkbox to sele
 
 drain opens on your last inbox right away and syncs behind it: what you did elsewhere applies quietly, and new mail waits in a row at the top until you press `n`. The cache is `~/.cache/drain/inbox.json`, readable only by you and deleted on sign-out. Each row also shows its Gmail labels, in their Gmail colors, and a `*` when starred.
 
+Press `:` (or `Ctrl+K`) on any screen to search every command and its keys, and `?` for the keys that work where you are.
+
 ## AI categories (optional, off by default)
 
 Name your own categories (`C`, a list you edit in place: `a` adds, `i` edits, `dd` deletes), connect your own [OpenRouter](https://openrouter.ai) account (`c`), and drain tags each mail; each category gets a tab above the list (`Tab`, `Shift+Tab` or `1`–`9`; selection and actions stay within it), and `c` selects a whole category so `e` archives it. It never archives by itself. While on, each mail's sender, subject and first 200 characters, plus your category names and descriptions, go from your computer to OpenRouter and the model's provider, with zero data retention requested. There is no drain server. Settings are in `~/.config/drain/categories.toml`.

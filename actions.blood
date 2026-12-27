@@ -182,10 +182,81 @@ priv fn sign_out() -> Action {
 
 priv fn quit(rank: u64) -> Action { entry(.Quit, [ch('q')], "q", "quit", rank, "q", "quit") }
 
+/// `:` anywhere, and Ctrl+K even where `:` is a character.
+priv fn palette_entry(typing: bool) -> Action {
+    let keys: Vec<Chord> = [ctrl('k'), Chord { key: ui.KeyIn.Char { ch: 'k' }, mods: ui.Mods { ctrl: true } }]
+    if !typing {
+        keys.push(ch(':'))
+        keys.push(shifted(ui.KeyIn.Char { ch: ':' }))
+    }
+    entry(.Palette, move keys, if typing { "ctrl+k" } else { ":" }, "commands", 1, if typing { "ctrl+k" } else { ": ctrl+k" }, "command palette")
+}
+
+priv fn typed_help(what: str, doc: str, long: str) -> Action {
+    let keys: Vec<Chord> = [ctrl('/'), ctrl('?'), Chord { key: ui.KeyIn.Char { ch: '?' }, mods: ui.Mods { cmd: true, shift: true } }]
+    entry(.Help, move keys, "ctrl+?", what, 1, doc, long)
+}
+
+/// An action and the screen it belongs to.
+pub struct Listed {
+    pub action: Action
+    pub place: str
+}
+
+priv fn add(mut out: Vec<Listed>, move acts: Vec<Action>, place: str) {
+    for action in move acts { out.push(Listed { action, place: place.clone() }) }
+}
+
+/// Every action there is, on whatever screen, for the palette.
+pub fn catalog(live: bool) -> Vec<Listed> {
+    let out: Vec<Listed> = []
+    let inbox: Vec<Action> = []
+    mail_actions(Inbox { new_mail: 1, tabs: [""], undo: true, picked: 0 }, mut inbox)
+    add(mut out, move inbox, "Inbox")
+    let reader: Vec<Action> = []
+    mail_actions(Inbox { reading: true }, mut reader)
+    add(mut out, move reader, "Reader")
+    let drained: Vec<Action> = []
+    mail_actions(Inbox { empty: true, load_more: true }, mut drained)
+    add(mut out, move drained, "Inbox zero")
+    let categories: Vec<Action> = []
+    category_actions(Categories { screen: .List, on_category: true, on: true, numbered: 1 }, mut categories)
+    category_actions(Categories { screen: .List, on_category: true }, mut categories)
+    add(mut out, move categories, "Categories")
+    let editor: Vec<Action> = []
+    category_actions(Categories { screen: .Edit }, mut editor)
+    add(mut out, move editor, "Category editor")
+    let setup: Vec<Action> = []
+    category_actions(Categories { screen: .Disclosure }, mut setup)
+    add(mut out, move setup, "AI setup")
+    if live {
+        add(mut out, [entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""), entry(.CancelSignIn, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""), entry(.Reload, [plain(ui.KeyIn.Enter)], "enter", "try again", 1, "", "")], "Sign-in")
+        add(mut out, [sign_out()], "Account")
+    }
+    add(mut out, [quit(0), entry(.Help, upper('?'), "?", "help", 1, "", "")], "Anywhere")
+    out
+}
+
+/// What the screen under the palette or the help is called.
+pub fn place(s: State) -> str {
+    if s.ai.open() {
+        return match s.ai.screen {
+            .List => "Categories"
+            .Edit => "Category editor"
+            _ => "AI setup"
+        }
+    }
+    match s.screen {
+        .Inbox => if s.reading && !s.inbox.is_empty() { "Reader" } else if s.inbox.is_empty() { "Inbox zero" } else { "Inbox" }
+        _ => "Sign-in"
+    }
+}
+
 /// What `?` lists: everything that can be done on the screen it was pressed on.
 pub fn context(s: State) -> Vec<Action> {
     let out: Vec<Action> = []
     screen_actions(s, mut out)
+    out.push(palette_entry(s.ai.screen == .Edit))
     out
 }
 
@@ -205,6 +276,15 @@ pub fn help_len(s: State) -> u64 {
 /// Everything that can be done right now, on whichever screen is up. `?` is always last.
 pub fn actions(s: State) -> Vec<Action> {
     let out: Vec<Action> = []
+    if s.palette {
+        out.push(entry(.Open, [plain(ui.KeyIn.Enter)], "enter", "run", 1, "", ""))
+        out.push(entry(.Down, [plain(ui.KeyIn.Down), ctrl('n')], "↓", "next", 2, "", ""))
+        out.push(entry(.Up, [plain(ui.KeyIn.Up), ctrl('p')], "↑", "previous", 2, "", ""))
+        out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "close", 1, "", ""))
+        out.push(palette_entry(true))
+        out.push(typed_help("help", "-", ""))
+        return out
+    }
     if s.help {
         out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "close", 1, "", ""))
         if help_len(s) > help_room(s) {
@@ -212,14 +292,16 @@ pub fn actions(s: State) -> Vec<Action> {
             out.push(entry(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", "scroll up", 2, "", ""))
         }
         out.push(quit(3))
+        out.push(palette_entry(false))
         out.push(entry(.Help, upper('?'), "?", "close", 1, "", ""))
         return out
     }
     screen_actions(s, mut out)
+    let typing = s.ai.screen == .Edit
+    out.push(palette_entry(typing))
     // In a field `?` is just a character, so the row being typed in takes it with Ctrl.
-    if s.ai.screen == .Edit {
-        let keys: Vec<Chord> = [ctrl('/'), ctrl('?'), Chord { key: ui.KeyIn.Char { ch: '?' }, mods: ui.Mods { cmd: true, shift: true } }]
-        out.push(entry(.Help, move keys, "ctrl+?", "help", 1, "-", ""))
+    if typing {
+        out.push(typed_help("help", "-", ""))
     } else {
         out.push(entry(.Help, upper('?'), "?", "help", 1, "-", ""))
     }
@@ -264,7 +346,8 @@ pub fn twin(s: State, msg: Msg) -> Msg {
         .OpenAt(_) => .Open
         .ToggleAt(_) | .PaintStart(_) | .PaintTo(_) => .Toggle
         .RangeTo(_) => .ExtendDown
-        .ScrollBy(_) | .ScrollTo(_) => .PageDown
+        .ScrollBy(_) | .ScrollTo(_) => if s.palette { .Down } else { .PageDown }
+        .PaletteAt(_) => .Open
         // Tabs past the ninth have no number of their own.
         .TabAt(i) => if i < 9 { .TabAt(i) } else { .NextTab }
         .Ai(m) => match m {
@@ -314,54 +397,44 @@ pub fn action_button(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, key: str,
     clickable(s, acts, mut v, move msg)
 }
 
-/// The footer's two lines, as indexes into the actions.
-pub struct Footer {
-    pub top: Vec<u64>
-    pub bottom: Vec<u64>
-}
+priv fn entry_cells(acts: Vec<Action>, i: u64) -> u64 { acts[i].cap.len() + acts[i].what.len() + 3 }
 
-/// Fits the actions that want a place on two lines of `first` and `second` cells, in order,
-/// dropping the least wanted until they do. `?` always ends the second line.
-pub fn footer(acts: Vec<Action>, first: u64, second: u64) -> Footer {
+/// The most keys the footer lists beside the palette and help.
+pub const PRIMARY: u64 = 5
+
+/// What one line of `cells` cells shows: a few primary actions, then the palette when it fits,
+/// and `?` at the far right always.
+pub fn footer(acts: Vec<Action>, cells: u64) -> Vec<u64> {
     let help = find(acts, .Help)
-    let taken: u64 = if help is .Some(i) { acts[i].cap.len() + acts[i].what.len() + 3 } else { 0 }
-    let room = if second > taken { second - taken } else { 0 }
-    let shown: Vec<u64> = []
-    for i in 0..acts.len() { if acts[i].rank > 0 && acts[i].msg != .Help { shown.push(i) } }
-    loop {
-        let top: Vec<u64> = []
-        let bottom: Vec<u64> = []
-        let above: u64 = 0
-        let below: u64 = 0
-        for i in shown {
-            let w = acts[i].cap.len() + acts[i].what.len() + 3
-            if bottom.is_empty() && above + w <= first {
-                above += w
-                top.push(i)
-            } else {
-                below += w
-                bottom.push(i)
+    let palette = find(acts, .Palette)
+    let left = cells
+    if help is .Some(i) { left = if left > entry_cells(acts, i) { left - entry_cells(acts, i) } else { 0 } }
+    let chosen: Vec<u64> = []
+    for rank in 1..4u64 {
+        for i in 0..acts.len() {
+            if acts[i].rank != rank || acts[i].msg == .Help || acts[i].msg == .Palette { continue }
+            if chosen.len() < PRIMARY && entry_cells(acts, i) <= left {
+                left -= entry_cells(acts, i)
+                chosen.push(i)
             }
         }
-        if below <= room || shown.len() <= 1 {
-            if help is .Some(i) { bottom.push(i) }
-            break Footer { top, bottom }
-        }
-        let worst: u64 = 0
-        for k in 1..shown.len() {
-            if acts[shown[k]].rank >= acts[shown[worst]].rank { worst = k }
-        }
-        let _ = (try shown.remove(worst)).is_ok()
     }
+    let shown: Vec<u64> = []
+    for i in 0..acts.len() { if chosen.contains(i) { shown.push(i) } }
+    // Inside the palette there is nothing to hint at.
+    if palette is .Some(i) && acts[i].msg == .Palette && entry_cells(acts, i) <= left && find(acts, .Open) != .Some(0) { shown.push(i) }
+    if help is .Some(i) { shown.push(i) }
+    shown
 }
 
-/// Draws one line of the footer's entries as buttons.
-pub fn footer_bar(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, key: str, entries: Vec<u64>) {
+/// Draws the footer's entries as buttons.
+pub fn footer_bar(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, cells: u64) {
     let muted = v.style(ui.Style { color: .Some(s.pal.muted), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
     let chip = v.style(ui.Style { hover_bg: .Some(s.pal.selected()), radius: std.num.min(5.0, s.radius) })
-    v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-        for i in entries {
-            v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 2.0), style: chip }) { mut v =>
+    let shown = footer(acts, cells)
+    v.row("hints", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        for i in shown {
+            v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: chip }) { mut v =>
                 v.text("label", acts[i].text(), muted)
             }
             clickable(s, acts, mut v, acts[i].msg.clone())

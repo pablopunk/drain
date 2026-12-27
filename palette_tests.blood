@@ -1,0 +1,82 @@
+/// The command palette through drain's real `draw` and `on`, on the made-up inbox.
+namespace drain
+
+priv fn type_text(mut w: ui.Scene<Msg>, mut s: State, text: str) {
+    feed(mut w, mut s, .Commit { text: text.clone() })
+}
+
+priv fn open(mut w: ui.Scene<Msg>, mut s: State) {
+    press(mut w, mut s, char(':'), ui.Mods { shift: true })
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test ": and Ctrl+K open the palette, and Escape closes it where it was" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    for chord in [(char(':'), ui.Mods { shift: true }), (char('k'), ui.Mods { cmd: true }), (char('k'), ui.Mods { ctrl: true })] {
+        press(mut w, mut s, chord.0, chord.1)
+        assert s.palette
+        press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+        assert !s.palette && s.reading && s.inbox.cursor == 1
+    }
+}
+
+test "typing filters, arrows move and Enter runs the command" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    open(mut w, mut s)
+    type_text(mut w, mut s, "archive")
+    assert s.query == "archive"
+    let found = commands(s)
+    assert found.len() == 1 && found[0].msg == .Archive && found[0].can
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert !s.palette && s.inbox.len() == 29
+    open(mut w, mut s)
+    assert s.query.is_empty() && s.pick == 0
+    press(mut w, mut s, ui.KeyIn.Down, ui.Mods {})
+    press(mut w, mut s, ui.KeyIn.Down, ui.Mods {})
+    press(mut w, mut s, ui.KeyIn.Up, ui.Mods {})
+    assert s.pick == 1
+}
+
+test "what the screen can't do is listed but not run" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    open(mut w, mut s)
+    type_text(mut w, mut s, "delete category")
+    let found = commands(s)
+    assert found.len() == 1 && !found[0].can && found[0].place == "Categories" && found[0].keys == "dd"
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.palette && s.inbox.len() == 30 && s.ai.config.categories.is_empty()
+}
+
+test "the list scrolls to keep the picked line in view, and typing over a field opens it with Ctrl+K" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox(), list_h: 200.0 }
+    open(mut w, mut s)
+    assert command_rows(s) == 5
+    for _ in 0..12u64 { press(mut w, mut s, ui.KeyIn.Down, ui.Mods {}) }
+    assert s.pick == 12 && first_row(s.pick, command_rows(s)) == 8
+    let editing = State { inbox: drain.fake.inbox() }
+    editing.ai.screen = .Edit
+    let w = scene()
+    press(mut w, mut editing, char(':'), ui.Mods { shift: true })
+    assert !editing.palette
+    press(mut w, mut editing, char('k'), ui.Mods { cmd: true })
+    assert editing.palette
+    press(mut w, mut editing, ui.KeyIn.Escape, ui.Mods {})
+    assert !editing.palette && editing.ai.screen == .Edit
+}
+
+test "every screen opens the palette" {
+    for i in 0..19u64 {
+        let w = scene()
+        let s = screen(i)
+        press(mut w, mut s, char('k'), ui.Mods { cmd: true })
+        assert s.palette
+    }
+}

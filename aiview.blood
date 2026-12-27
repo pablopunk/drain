@@ -81,17 +81,11 @@ pub fn draw(s: drain.State, mut v: ui.View<drain.Msg>) {
             drain.ai.footer(s.ai)
         }
         let line = drain.footer_cells(vp.w)
-        let entries = drain.footer(acts, drain.key_cells(line, note.len()), line)
-        v.col("foot", ui.Box { h: .Fixed(drain.FOOTER_H), justify: .Center, gap: 2.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-            v.row("first", ui.Box { align: .Center, gap: 18.0 }) { mut v =>
-                if !note.is_empty() { v.text("note", note, l.accent) }
-                v.space()
-                drain.footer_bar(s, acts, mut v, "hints", entries.top)
-            }
-            v.row("second", ui.Box { align: .Center }) { mut v =>
-                v.space()
-                drain.footer_bar(s, acts, mut v, "hints", entries.bottom)
-            }
+        let hint_cells = drain.key_cells(line, note.len())
+        v.row("foot", ui.Box { h: .Fixed(drain.FOOTER_H), align: .Center, gap: 18.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            if !note.is_empty() { v.text("note", note, l.accent) }
+            v.space()
+            drain.footer_bar(s, acts, mut v, hint_cells)
         }
     }
 }
