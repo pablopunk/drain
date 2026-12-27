@@ -15,7 +15,7 @@
 <p class="muted">Effective 27 December 2026</p>
 
 <p>drain is a desktop email client that runs on your computer, published as open source by an individual developer (<a href="https://github.com/pablopunk">pablopunk</a>). This policy covers the drain app and this website.</p>
-<p class="note">drain is an early prototype. You can try it without an account using <code>--fake</code>.</p>
+<p class="note">drain is an early prototype.</p>
 
 <h2>In short</h2>
 <ul>
@@ -41,7 +41,7 @@
 <li><strong>OAuth tokens</strong>: in your operating system's keyring.</li>
 <li><strong>Mail</strong>: handled on your computer. It is not uploaded to the developer.</li>
 <li><strong>Inbox cache</strong>: so the app opens without waiting, the last-known inbox is saved in <code>~/.cache/drain/inbox.json</code> (or under <code>$XDG_CACHE_HOME</code>), readable only by your user. It holds each message's identifier, sender name and address, subject, snippet, date, unread, starred and important state, label and Gmail category identifiers, newsletter (list) headers, how it was addressed to you (To, Cc or neither), plus the names and colors of your Gmail labels, not message bodies or attachments. It is never uploaded, it is removed when you sign out, and you can delete it at any time.</li>
-<li><strong>Attachments</strong>: when you save a file it goes to Downloads. When you open a supported file with the system viewer it is written to a private temporary directory. HTML messages are displayed in a local WebKit viewer with scripts and remote resources blocked.</li>
+<li><strong>Attachments</strong>: when you save a file it goes to Downloads. When you open a supported file with the system viewer it is written to a private temporary directory. HTML messages are displayed in a local WebKit viewer with scripts and remote resources blocked. Remote images are off until you ask for a message's images; loading them shows each image's host your IP address and that you opened the message.</li>
 <li><strong>Sender icons</strong>: cached in <code>~/.cache/drain/favicons</code>. The file names are sender domain names.</li>
 </ul>
 <p>Data on your computer is protected by your computer's own security. Connections to Google use HTTPS.</p>
@@ -73,7 +73,7 @@
 <p>On your computer, your categories are saved in <code>~/.config/drain/categories.toml</code>, the answers (message identifier, an identifier for the category and how likely the mail belongs to it) are cached in <code>~/.cache/drain/categories.json</code>, and your OpenRouter key is kept in the operating system's keyring, or in a file only you can read if there is no keyring. Disconnecting in drain (<code>D</code> twice) turns the feature off, stops further data being sent, and deletes the key and the cached answers.</p>
 
 <h2>Sharing</h2>
-<p>The developer receives none of your Google data, so does not share or sell it. For mail features, data leaves your computer to reach Google, the sender websites described under sender icons, and, if you turn on the AI feature, OpenRouter and its model provider. The updater also contacts GitHub to check and download releases; it sends no mail data.</p>
+<p>The developer receives none of your Google data, so does not share or sell it. For mail features, data leaves your computer to reach Google, the sender websites described under sender icons, the hosts of a message's images when you ask to load them, and, if you turn on the AI feature, OpenRouter and its model provider. The updater also contacts GitHub to check and download releases; it sends no mail data.</p>
 
 <h2>Google API Limited Use</h2>
 <p>drain's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>

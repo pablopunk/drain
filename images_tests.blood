@@ -1,0 +1,98 @@
+namespace drain
+
+priv fn open_mail() -> State {
+    let mails: Vec<drain.inbox.Mail> = []
+    mails.push(drain.inbox.Mail { id: 1, gmail_id: "a1", from: "A", subject: "One", preview: "snippet", when: "now" })
+    mails.push(drain.inbox.Mail { id: 2, gmail_id: "a2", from: "B", subject: "Two", preview: "snippet", when: "now" })
+    State { inbox: drain.inbox.Inbox.new(move mails), reading: true, reader_id: "a1", reader_message: .Some(drain.gmail.FullMessage { id: "a1", html: "<img>" }) }
+}
+
+priv fn offers(s: State) -> bool { find(actions(s), .LoadImages).is_some() }
+
+test "nothing is to be fetched until i is pressed, and then only for that mail" {
+    let w = scene()
+    let s = open_mail()
+    drain.images.drawn(mut s.pictures, "a1", ["https://cdn.example/a.png", "https://cdn.example/b.png"], 1, 0)
+    assert drain.images.to_fetch(s.pictures, "a1").is_empty()
+    assert drain.images.note(s.pictures, "a1") == "2 images blocked"
+    assert offers(s)
+    let keys: Vec<u32> = ['h', 'f', 'h']
+    for key in keys {
+        press(mut w, mut s, char(key), ui.Mods {})
+        assert drain.images.to_fetch(s.pictures, "a1").is_empty()
+    }
+    press(mut w, mut s, char('i'), ui.Mods {})
+    assert drain.images.to_fetch(s.pictures, "a1").len() == 2
+    assert drain.images.note(s.pictures, "a1") == "loading images…"
+    assert !offers(s)
+    drain.images.drawn(mut s.pictures, "a2", ["https://cdn.example/a.png"], 0, 0)
+    assert drain.images.to_fetch(s.pictures, "a2").is_empty()
+}
+
+test "i does nothing in the list, in help, or with no image blocked" {
+    let w = scene()
+    let s = open_mail()
+    assert !offers(s)
+    drain.images.drawn(mut s.pictures, "a1", ["https://cdn.example/a.png"], 0, 0)
+    press(mut w, mut s, char('?'), ui.Mods {})
+    press(mut w, mut s, char('i'), ui.Mods {})
+    assert s.pictures.allowed.len() == 0
+    press(mut w, mut s, char('?'), ui.Mods {})
+    s.reading = false
+    assert !offers(s)
+    press(mut w, mut s, char('i'), ui.Mods {})
+    assert s.pictures.allowed.len() == 0
+}
+
+test "the search reader loads images with i too" {
+    let w = scene()
+    let s = open_mail()
+    s.search.active = true
+    s.search.reading = true
+    drain.images.drawn(mut s.pictures, "a1", ["https://cdn.example/a.png"], 0, 0)
+    assert offers(s)
+    press(mut w, mut s, char('i'), ui.Mods {})
+    assert drain.images.to_fetch(s.pictures, "a1").len() == 1
+}
+
+test "what was fetched is supplied to the reader and never asked for twice" {
+    let p = drain.images.Pictures {}
+    drain.images.drawn(mut p, "a1", ["https://c.example/a", "https://c.example/b", "https://c.example/c", "https://c.example/d"], 0, 0)
+    drain.images.allow(mut p, "a1")
+    let asked = drain.images.to_fetch(p, "a1")
+    drain.images.fetched(mut p, "a1", asked, "https://c.example/a\tdata:image/png;base64,AAAA\nhttps://c.example/b\ttracker\nhttps://c.example/c\tjavascript:x\nhttps://other.example/\ttracker\n")
+    assert drain.images.to_fetch(p, "a1").is_empty()
+    let given = drain.images.supplied(p, "a1")
+    assert given == "https://c.example/a\tdata:image/png;base64,AAAA\nhttps://c.example/b\ttracker\nhttps://c.example/c\tfailed\nhttps://c.example/d\tfailed\n"
+    drain.images.drawn(mut p, "a1", [], 3, 2)
+    assert drain.images.note(p, "a1") == "3 trackers skipped, 2 images didn't load"
+}
+
+test "attached images are taken by their content" {
+    let png = std.enc.base64_str(std.bytes.of_str("GIF89a\n\0\n\0"), .UrlNoPad)
+    assert drain.images.attached(png).starts_with("data:image/gif;base64,")
+    let svg = std.enc.base64_str(std.bytes.of_str("<svg xmlns='x'/>"), .UrlNoPad)
+    assert drain.images.attached(svg) == "failed"
+}
+
+test "attached images are asked of Gmail without i, when the markup names them" {
+    let s = open_mail()
+    let json = "{\"id\":\"a1\",\"payload\":{\"mimeType\":\"multipart/related\",\"parts\":[{\"mimeType\":\"text/html\",\"body\":{\"data\":\"PGltZyBzcmM9ImNpZDpsb2dvQHgiPg\"}},{\"mimeType\":\"image/png\",\"filename\":\"\",\"headers\":[{\"name\":\"Content-ID\",\"value\":\"<logo@x>\"}],\"body\":{\"attachmentId\":\"att1\",\"size\":9}},{\"mimeType\":\"image/png\",\"headers\":[{\"name\":\"Content-Id\",\"value\":\"<unused@x>\"}],\"body\":{\"attachmentId\":\"att2\",\"size\":9}}]}}"
+    let .Ok(m) = try drain.gmail.parse_full_message(json) else { assert false; return }
+    assert m.inline.len() == 2 && m.attachments.is_empty()
+    want_inline(mut s, m)
+    assert s.requests.len() == 1
+    assert s.requests[0] is .InlineImage { id, cid, part } && id == "a1" && cid == "logo@x" && part.id == "att1"
+    apply_event(mut s, .InlineImage { id: "a1", cid: "logo@x", value: "failed" })
+    s.requests = []
+    want_inline(mut s, m)
+    assert s.requests.is_empty()
+}
+
+test "the reader's list of blocked images is read, and only web addresses" {
+    let out = "drain-reader 2\nimage https://c.example/a.png\nimage http://c.example/b.png\ntrackers 2\nfailed 1\npng\nQUJD"
+    let .Some(page) = drain.links.parse(out) else { assert false; return }
+    assert page.images.len() == 2 && page.trackers == 2 && page.failed == 1 && page.png == "QUJD"
+    assert drain.links.parse("drain-reader 2\nimage file:///etc/passwd\npng\n").is_none()
+    assert drain.links.parse("drain-reader 2\nimage https://a b\npng\n").is_none()
+}

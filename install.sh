@@ -404,8 +404,8 @@ main() {
     say "drain $version is installed."
   fi
   case :$PATH: in
-    *":$prefix/bin:"*) say "Run \`drain\`, or try it without an account: \`drain --fake\`." ;;
-    *) say "$prefix/bin is not in your PATH; run $prefix/bin/drain, or try $prefix/bin/drain --fake." ;;
+    *":$prefix/bin:"*) say "Run \`drain\` to start." ;;
+    *) say "$prefix/bin is not in your PATH; run $prefix/bin/drain." ;;
   esac
 }
 

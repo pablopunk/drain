@@ -39,6 +39,8 @@ pub enum Msg {
     Toggle, ExtendDown, ExtendUp, SelectAll, SelectSender
     Archive, Later, Read, Undo
     Open, OpenHtml, Help, Close, Quit
+    /// `i`: fetch the open mail's remote images.
+    LoadImages
     // The links of an HTML mail: `f` and its hints, and the pointer on them.
     Links, LinkKey(u32), LinkNext, LinkPrev, LinkScroll(f32)
     LinkAt(u64), LinkHover(u64), LinkLeave(u64)
@@ -94,6 +96,7 @@ pub struct State {
     pub html_original: bool = false
     pub html_image: ui.ImageId = ui.ImageId.none()
     pub html_height: f32 = 0.0
+    pub pictures: drain.images.Pictures = drain.images.Pictures {}
     /// The links in the picture of the HTML mail.
     pub links: Vec<drain.links.Link> = []
     /// What has been typed of a hint label, while the hints are up.
@@ -408,6 +411,7 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
         }
         .Message(m) => {
             if s.reader_id == m.id {
+                want_inline(mut s, m)
                 s.reader_message = .Some(m)
                 s.reader_error = ""
                 s.attachment_cursor = 0
@@ -415,6 +419,7 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
         }
         .MessageFailed { id, why } => { if s.reader_id == id { s.reader_error = why } }
         .AttachmentNotice(notice) => s.alert = notice
+        .InlineImage { id, cid, value } => drain.images.keep(mut s.pictures, id, "cid:$cid", value)
         .Labels(labels) => {
             s.ai.labels = labels.clone()
             s.labels = labels
@@ -561,6 +566,10 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         s.save_error = ""
         return
     }
+    if msg == .LoadImages {
+        if !s.help { drain.images.allow(mut s.pictures, reader_mail_id(s)) }
+        return
+    }
     if msg == .RefreshInbox {
         let _ = refresh_inbox(mut s)
         return
@@ -698,6 +707,42 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     request_reader(mut s)
 }
 
+/// The id of the HTML mail on screen, or empty.
+pub fn reader_mail_id(s: State) -> str {
+    let reading = if s.search.active { s.search.reading } else { s.screen == .Inbox && s.reading }
+    if reading && s.reader_message is .Some(m) && !m.html.is_empty() { m.id.clone() } else { "" }
+}
+
+/// Asks for the attached images the markup names; they are the mail's own, so no `i` is needed.
+pub fn want_inline(mut s: State, m: drain.gmail.FullMessage) {
+    for image in m.inline {
+        if !inline_wanted(s, m, image) { continue }
+        s.requests.push(inline_request(m.id, image))
+    }
+}
+
+priv fn inline_wanted(s: State, m: drain.gmail.FullMessage, image: drain.gmail.Inline) -> bool {
+    let key = "cid:${image.cid}"
+    if !m.html.contains(key) || image.part.size > 4_194_304 { return false }
+    !drain.images.has(s.pictures, m.id, key)
+}
+
+priv fn inline_request(id: str, image: drain.gmail.Inline) -> drain.mail.Request {
+    let part = image.part
+    .InlineImage { id: id.clone(), cid: image.cid.clone(), part: drain.attachments.Part {
+        name: part.name.clone(), mime: part.mime.clone(), size: part.size, id: part.id.clone(), data: part.data.clone()
+    } }
+}
+
+/// The demo has no provider to ask: its attached images are at hand.
+priv fn demo_inline(mut s: State, m: drain.gmail.FullMessage) {
+    for image in m.inline {
+        if !inline_wanted(s, m, image) { continue }
+        let key = "cid:${image.cid}"
+        drain.images.keep(mut s.pictures, m.id, key, drain.images.attached(image.part.data))
+    }
+}
+
 /// The HTML mail on screen has links.
 pub fn has_links(s: State) -> bool {
     let reading = if s.search.active { s.search.reading } else { s.screen == .Inbox && s.reading }
@@ -768,7 +813,9 @@ priv fn request_reader(mut s: State) {
     let current: Option<drain.inbox.Mail> = if s.search.active { search_mail(s) } else if s.inbox.current() is .Some(m) { .Some(m.to_owned()) } else { .None }
     if current is .Some(m) {
         if s.demo && m.id == 1 {
-            s.reader_message = .Some(drain.fake.html_message())
+            let full = drain.fake.html_message()
+            demo_inline(mut s, full)
+            s.reader_message = .Some(move full)
             return
         }
         if m.gmail_id.is_empty() { s.reader_id = ""; s.reader_message = .None; return }
@@ -1509,6 +1556,8 @@ pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
             if !full.date.is_empty() { v.text_box("date", "Date: ${full.date}", .Fill, .Hug, muted) }
             if !full.attachments.is_empty() { reader_attachments(s, full.attachments, mut v) }
             if !full.html.is_empty() && !s.html_image.is_none() {
+                let note = drain.images.note(s.pictures, full.id)
+                if !note.is_empty() { v.text("images-note", note, muted) }
                 html_body(s, mut v, body_width)
             } else if full.body.is_empty() {
                 v.text_box("body-status", if m.preview.is_empty() { "No readable message body." } else { "No readable message body. Gmail preview:" }, .Fill, .Hug, muted)

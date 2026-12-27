@@ -71,7 +71,7 @@ jobs:
             packaging/drain-html-reader.apparmor | sudo tee /etc/apparmor.d/drain-html-reader >/dev/null
           sudo apparmor_parser -r /etc/apparmor.d/drain-html-reader
           DRAIN_READER="$RUNNER_TEMP/extracted/drain/drain-html-reader" GDK_BACKEND=x11 \
-            xvfb-run -a python3 -B -m unittest tests.test_reader -v
+            xvfb-run -a python3 -B -m unittest tests.test_reader tests.test_images -v
 
       - name: Install and start in clean containers
         run: |
@@ -159,7 +159,7 @@ jobs:
         run: DRAIN_ARCHIVE="$PWD/dist/drain-macos-arm64.tar.gz" python3 -B -m unittest tests.test_updater.MacTests -v
 
       - name: Test the HTML reader
-        run: DRAIN_READER="$RUNNER_TEMP/package/drain.app/Contents/MacOS/drain-html-reader" python3 -B -m unittest tests.test_reader -v
+        run: DRAIN_READER="$RUNNER_TEMP/package/drain.app/Contents/MacOS/drain-html-reader" python3 -B -m unittest tests.test_reader tests.test_images -v
 
       - name: Install, check and start the app
         run: packaging/verify-macos.sh dist

@@ -45,6 +45,8 @@ pub enum Request {
     CancelSearch
     ReadMessage(str)
     Attachment { id: str, part: drain.attachments.Part, open: bool }
+    /// An image the message carries, for its markup.
+    InlineImage { id: str, cid: str, part: drain.attachments.Part }
     Apply(Change)
 }
 
@@ -74,6 +76,8 @@ pub enum Event {
     Message(drain.gmail.FullMessage)
     MessageFailed { id: str, why: str }
     AttachmentNotice(str)
+    /// The `data:` URI of an `InlineImage`, or `failed`.
+    InlineImage { id: str, cid: str, value: str }
     Labels(Vec<drain.labels.Label>)
     Warning(str)
 }

@@ -2,8 +2,11 @@
  *
  * The same protocol as drain-html-reader.c (WebKitGTK):
  *   drain-html-reader MODE SCHEME BACKGROUND TEXT ACCENT MUTED < email.html
- * prints `drain-reader 2`, `link URL` and `rect X Y W H` lines, `png`, and the base64 picture.
- * Scripts in the email never run and nothing it points at is fetched. */
+ * prints `drain-reader 2`, `link URL` and `rect X Y W H` lines, `image URL` for each remote image
+ * it did without (and `trackers N`, `failed N`), `png`, and the base64 picture.
+ * Scripts in the email never run and rendering fetches nothing; see drain-images.h for how images
+ * the user asked for are had and given to it. */
+#include "drain-images.h"
 #import <Cocoa/Cocoa.h>
 #import <Network/Network.h>
 #import <WebKit/WebKit.h>
@@ -73,6 +76,8 @@ static NSString *color(const char *text) {
 @property(nonatomic) BOOL theme;
 @property(nonatomic) BOOL navigated;
 @property(nonatomic) NSString *header;
+@property(nonatomic) NSString *supplied;
+@property(nonatomic) NSString *wanted;
 @end
 
 @implementation Reader
@@ -89,6 +94,17 @@ static NSString *color(const char *text) {
 
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
     (void)navigation;
+    [view callAsyncJavaScript:[NSString stringWithUTF8String:DI_PREPARE] arguments:@{@"lines": self.supplied}
+                      inFrame:nil inContentWorld:world() completionHandler:^(id value, NSError *error) {
+        if (error || ![value isKindOfClass:NSString.class]) finish(1);
+        static char wanted[500000];
+        di_report([value UTF8String], wanted, sizeof wanted);
+        self.wanted = [NSString stringWithUTF8String:wanted];
+        [self measure:view];
+    }];
+}
+
+- (void)measure:(WKWebView *)view {
     /* The app's own script, which runs although the email's can't. An `!important` in a style
      * attribute would beat the theme, so in theme mode those are dropped. Then the height. */
     NSString *script = [NSString stringWithFormat:
@@ -142,7 +158,9 @@ static NSString *color(const char *text) {
         CGImageDestinationAddImage(destination, drawn, NULL);
         if (!CGImageDestinationFinalize(destination)) finish(1);
         NSData *encoded = [png base64EncodedDataWithOptions:0];
-        finish(fputs(self.header.UTF8String, stdout) >= 0 && fwrite(encoded.bytes, 1, encoded.length, stdout) == encoded.length && fflush(stdout) == 0 ? 0 : 1);
+        /* drain's lines go between the links and the picture. */
+        NSString *header = [NSString stringWithFormat:@"%@%@png\n", [self.header substringToIndex:[self.header length] - 4], self.wanted];
+        finish(fputs(header.UTF8String, stdout) >= 0 && fwrite(encoded.bytes, 1, encoded.length, stdout) == encoded.length && fflush(stdout) == 0 ? 0 : 1);
     }];
 }
 @end
@@ -173,6 +191,7 @@ static NSString *document(NSString *email, BOOL theme, NSString *scheme, NSStrin
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc == 2 && strcmp(argv[1], "images") == 0) di_main();
         if (argc != 7) return 2;
         BOOL theme = strcmp(argv[1], "original") != 0;
         NSString *scheme = strcmp(argv[2], "light") == 0 ? @"light" : @"dark";
@@ -184,11 +203,19 @@ int main(int argc, char **argv) {
         size_t n;
         while ((n = fread(buffer, 1, sizeof buffer, stdin))) {
             [input appendBytes:buffer length:n];
-            if (input.length > MAX_EMAIL) return 1;
+            if (input.length > MAX_EMAIL + DI_MAX_MAP) return 1;
         }
-        if (ferror(stdin) || memchr(input.bytes, 0, input.length)) return 1;
-        NSString *email = [[NSString alloc] initWithData:input encoding:NSUTF8StringEncoding];
-        if (!email) return 1;
+        /* The mail, then perhaps a NUL and the images for it. */
+        const char *bytes = input.bytes, *nul = memchr(bytes, 0, input.length);
+        NSUInteger mail = nul ? (NSUInteger)(nul - bytes) : input.length, map = nul ? input.length - mail - 1 : 0;
+        if (ferror(stdin) || mail > MAX_EMAIL) return 1;
+        NSString *email = [[NSString alloc] initWithBytes:bytes length:mail encoding:NSUTF8StringEncoding];
+        NSString *supplied = @"";
+        if (map) {
+            if (memchr(nul + 1, 0, map) || !di_valid_map(nul + 1, map)) return 1;
+            supplied = [[NSString alloc] initWithBytes:nul + 1 length:map encoding:NSUTF8StringEncoding];
+        }
+        if (!email || !supplied) return 1;
 
         /* No Dock icon, no menu, never in front. */
         NSApplication *app = NSApplication.sharedApplication;
@@ -209,6 +236,7 @@ int main(int argc, char **argv) {
 
         Reader *reader = [Reader new];
         reader.theme = theme;
+        reader.supplied = supplied;
         NSString *page = document(email, theme, scheme, background, text, accent, muted);
 
         rulesDirectory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:

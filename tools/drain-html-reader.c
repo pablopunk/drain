@@ -1,6 +1,10 @@
 /* Render untrusted email HTML without creating a visible window.
  *   drain-html-reader MODE SCHEME BACKGROUND TEXT ACCENT MUTED < email.html
- * prints `drain-reader 2`, `link URL` and `rect X Y W H` lines, `png`, and the base64 picture. */
+ * prints `drain-reader 2`, `link URL` and `rect X Y W H` lines, `image URL` for each remote image
+ * it did without (and `trackers N`, `failed N`), `png`, and the base64 picture. See
+ * drain-images.h for those, for `drain-html-reader images`, and for images given on stdin. */
+#define _DEFAULT_SOURCE
+#include "drain-images.h"
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
 #include <stdio.h>
@@ -45,6 +49,8 @@ static const char *LINKS =
     "})()\n";
 static const char *WORLD = "drain";
 static char *header;
+static char *supplied = "";
+static char wanted[500000];
 static GMainLoop *loop;
 static int status = 1;
 static gboolean initial = TRUE;
@@ -63,7 +69,9 @@ static void snapshot_done(GObject *source, GAsyncResult *result, gpointer data) 
         GBytes *png = gdk_texture_save_to_png_bytes(texture);
         gsize len; const guchar *bytes = g_bytes_get_data(png, &len);
         gchar *encoded = g_base64_encode(bytes, len);
-        if (fputs(header, stdout) >= 0 && fputs(encoded, stdout) >= 0 && fflush(stdout) == 0) status = 0;
+        /* drain's lines go between the links and the picture. */
+        size_t links = strlen(header) >= 4 ? strlen(header) - 4 : 0;
+        if (fwrite(header, 1, links, stdout) == links && fputs(wanted, stdout) >= 0 && fputs("png\n", stdout) >= 0 && fputs(encoded, stdout) >= 0 && fflush(stdout) == 0) status = 0;
         g_free(encoded); g_bytes_unref(png);
     }
     if (error) g_error_free(error);
@@ -79,17 +87,39 @@ static void links_done(GObject *source, GAsyncResult *result, gpointer data) {
     if (!header || strlen(header) > 600000) { g_main_loop_quit(loop); return; }
     webkit_web_view_get_snapshot(WEBKIT_WEB_VIEW(source), WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL, snapshot_done, NULL);
 }
+/* The images are in place (or gone), so the links can be measured. */
+static void prepared(GObject *source, GAsyncResult *result, gpointer data) {
+    (void)data; GError *error = NULL;
+    JSCValue *value = webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(source), result, &error);
+    if (!value || !jsc_value_is_string(value)) { g_main_loop_quit(loop); return; }
+    char *found = jsc_value_to_string(value);
+    di_report(found, wanted, sizeof wanted);
+    g_free(found); g_object_unref(value);
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(source), LINKS, -1, WORLD, NULL, NULL, links_done, NULL);
+}
 static void loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     (void)data;
-    if (event == WEBKIT_LOAD_FINISHED) webkit_web_view_evaluate_javascript(view, LINKS, -1, WORLD, NULL, NULL, links_done, NULL);
+    if (event != WEBKIT_LOAD_FINISHED) return;
+    GVariantDict dict;
+    g_variant_dict_init(&dict, NULL);
+    g_variant_dict_insert(&dict, "lines", "s", supplied);
+    webkit_web_view_call_async_javascript_function(view, DI_PREPARE, -1, g_variant_dict_end(&dict), WORLD, NULL, NULL, prepared, NULL);
 }
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "images") == 0) di_main();
     if (argc != 7) return 2;
     GdkRGBA palette[4];
     for (int i = 0; i < 4; i++) if (!gdk_rgba_parse(&palette[i], argv[i + 3])) return 2;
     GString *html = g_string_new(NULL); char buf[8192]; size_t n;
-    while ((n = fread(buf, 1, sizeof buf, stdin))) { g_string_append_len(html, buf, n); if (html->len > 8388608) return 1; }
-    if (ferror(stdin) || memchr(html->str, 0, html->len) || !g_utf8_validate(html->str, html->len, NULL)) return 1;
+    while ((n = fread(buf, 1, sizeof buf, stdin))) { g_string_append_len(html, buf, n); if (html->len > 8388608 + DI_MAX_MAP) return 1; }
+    /* The mail, then perhaps a NUL and the images for it. */
+    const char *nul = memchr(html->str, 0, html->len);
+    size_t mail = nul ? (size_t)(nul - html->str) : html->len, map = nul ? html->len - mail - 1 : 0;
+    if (ferror(stdin) || mail > 8388608 || !g_utf8_validate(html->str, mail, NULL)) return 1;
+    if (map) {
+        if (memchr(nul + 1, 0, map) || !g_utf8_validate(nul + 1, map, NULL) || !di_valid_map(nul + 1, map)) return 1;
+        supplied = html->str + mail + 1;
+    }
     g_unsetenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"); gtk_init();
     WebKitNetworkSession *session = webkit_network_session_new_ephemeral();
     /* Content rules don't cover everything (a `preconnect` link still opens a socket), so every
