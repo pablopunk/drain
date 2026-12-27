@@ -364,6 +364,10 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
                 out.push(entry(.Down, [ch('j'), plain(ui.KeyIn.Down)], "j", "next result", 4, "j k ↓ ↑", "next, previous result"))
                 out.push(entry(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", "previous result", 4, "-", ""))
                 out.push(entry(.Open, [plain(ui.KeyIn.Enter)], "enter", if s.search.reading { "back to results" } else { "open" }, 1, "enter", "open or close result"))
+                if !s.search.reading {
+                    out.push(entry(.Toggle, [ch('x'), plain(ui.KeyIn.Space)], "x", "select", 1, "x space", "select result, then next"))
+                    out.push(entry(.SelectAll, [ctrl('a')], "ctrl+a", "all loaded", 3, "ctrl+a", "select all loaded results"))
+                }
             }
             if !s.search.loading && !s.search.reading && (!s.search.error.is_empty() || !s.search.next_page.is_empty()) {
                 out.push(entry(.SearchMore, [ch('n')], "n", if s.search.error.is_empty() { "more results" } else { "retry" }, 2, "n", "next page or retry"))

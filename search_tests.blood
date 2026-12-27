@@ -37,3 +37,18 @@ test "Gmail search keeps separate pages, ignores stale replies and preserves inb
     let .Search { page_token, .. } = more[0] else { assert false; return }
     assert page_token == "next" && s.inbox.len() == 30
 }
+
+test "search selection is limited to loaded results and escape clears it" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('/'), ui.Mods {})
+    s.search.input = "a"
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.search.mails.len() > 1
+    press(mut w, mut s, char('x'), ui.Mods {})
+    assert s.search.mails[0].selected && s.search.cursor == 1
+    press(mut w, mut s, char('a'), ui.Mods { cmd: true })
+    assert search_selected(s.search) == s.search.mails.len()
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    assert s.search.active && search_selected(s.search) == 0
+}

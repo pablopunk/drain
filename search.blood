@@ -59,6 +59,12 @@ pub fn search_mail(s: State) -> Option<drain.inbox.Mail> {
     if s.search.cursor < s.search.mails.len() { .Some(s.search.mails[s.search.cursor].clone()) } else { .None }
 }
 
+pub fn search_selected(s: Search) -> u64 {
+    let n: u64 = 0
+    for m in s.mails { if m.selected { n += 1 } }
+    n
+}
+
 pub fn search_handle(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .SearchTab => {
@@ -97,6 +103,14 @@ pub fn search_handle(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenHtml => {
             s.html_original = !s.html_original
         }
+        .Toggle => {
+            if s.search.cursor < s.search.mails.len() {
+                let i = s.search.cursor
+                s.search.mails[i].selected = !s.search.mails[i].selected
+                if i + 1 < s.search.mails.len() { s.search.cursor += 1 }
+            }
+        }
+        .SelectAll => { for m in mut s.search.mails { m.selected = true } }
         .Down => {
             if s.search.cursor + 1 < s.search.mails.len() { s.search.cursor += 1 }
         }
@@ -110,7 +124,9 @@ pub fn search_handle(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.search.editing = false
                 if s.search.query.is_empty() { s.search.active = false }
             } else if s.search.reading { s.search.reading = false }
-            else { s.search = Search {} }
+            else if search_selected(s.search) > 0 {
+                for m in mut s.search.mails { m.selected = false }
+            } else { s.search = Search {} }
         }
         _ => {}
     }
@@ -142,8 +158,9 @@ pub fn draw_search(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
                 else if s.search.loading { "Searching Gmail…" }
                 else if !s.search.error.is_empty() { "Search failed: ${s.search.error}" }
                 else if s.search.mails.is_empty() { "No matching messages." }
-                else if s.search.mails.len() == 1 { "1 message" }
-                else { "${s.search.mails.len()} messages" }
+                else if search_selected(s.search) > 0 { "${search_selected(s.search)} selected · ${s.search.mails.len()} loaded results" }
+                else if s.search.mails.len() == 1 { "1 loaded result" }
+                else { "${s.search.mails.len()} loaded results" }
             v.row("status", ui.Box { h: .Fixed(34.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
                 v.text_box("summary", status, .Fill, .Fixed(20.0), muted)
                 if !s.search.loading && (!s.search.error.is_empty() || !s.search.next_page.is_empty()) {
@@ -157,7 +174,7 @@ pub fn draw_search(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
                 for i in start..std.num.min(start + rows, s.search.mails.len()) {
                     let mail = s.search.mails[i]
                     v.col_ix(i, ui.Box { h: .Fixed(RESULT_H), pad: ui.Insets.xy(18.0, 5.0), style: if i == s.search.cursor { selected } else { v.style(ui.Style {}) } }) { mut v =>
-                        v.text_box("subject", mail.subject, .Fill, .Fixed(20.0), text)
+                        v.text_box("subject", if mail.selected { "[x] ${mail.subject}" } else { "[ ] ${mail.subject}" }, .Fill, .Fixed(20.0), text)
                         v.text_box("summary", "${mail.from} · ${mail.preview}", .Fill, .Fixed(20.0), muted)
                     }
                     clickable(s, acts, mut v, .SearchAt(i))
