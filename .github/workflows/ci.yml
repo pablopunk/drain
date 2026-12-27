@@ -16,3 +16,7 @@ concurrency:
 jobs:
   build:
     uses: ./.github/workflows/build.yml
+    with:
+      # Pushes to main use our own Mac, as GitHub is often out of them. Pull requests never do:
+      # anyone can open one.
+      mac_runner: ${{ github.event_name == 'push' && 'drain-mac' || 'macos-15' }}
