@@ -12,6 +12,13 @@ pub struct Search {
     pub mails: Vec<drain.inbox.Mail> = []
     pub cursor: u64 = 0
     pub reading: bool = false
+    pub history: Vec<SearchStep> = []
+}
+
+pub struct SearchStep {
+    pub action: drain.mail.Action
+    pub ids: Vec<str>
+    pub before: Vec<drain.inbox.Mail>
 }
 
 pub fn search_field() -> ui.Id {
@@ -65,8 +72,70 @@ pub fn search_selected(s: Search) -> u64 {
     n
 }
 
+priv fn search_action(mut s: State, msg: Msg) {
+    if msg == .Undo {
+        let step = s.search.history.pop() catch { NotFound => return }
+        for old in step.before {
+            for m in mut s.search.mails {
+                if (!old.gmail_id.is_empty() && m.gmail_id == old.gmail_id) || (old.gmail_id.is_empty() && m.id == old.id) {
+                    m.in_inbox = old.in_inbox
+                    m.unread = old.unread
+                    m.later = old.later
+                }
+            }
+        }
+        let inverse = match step.action {
+            .Archive => drain.mail.Action.Unarchive
+            .Unarchive => drain.mail.Action.Archive
+            .MarkRead => drain.mail.Action.MarkUnread
+            .MarkUnread => drain.mail.Action.MarkRead
+            .Later => drain.mail.Action.Unlater
+            .Unlater => drain.mail.Action.Later
+        }
+        s.inbox.enqueue(drain.mail.Change { action: inverse, ids: step.ids.clone() })
+        s.note = "Undone"
+        return
+    }
+    let rows: Vec<u64> = []
+    if !s.search.reading { for i in 0..s.search.mails.len() { if s.search.mails[i].selected { rows.push(i) } } }
+    if rows.is_empty() && s.search.cursor < s.search.mails.len() { rows.push(s.search.cursor) }
+    if rows.is_empty() { return }
+    let any_unread = false
+    let all_later = true
+    for i in rows { if s.search.mails[i].unread { any_unread = true }; if !s.search.mails[i].later { all_later = false } }
+    let action = if msg == .Archive { drain.mail.Action.Archive } else if msg == .Read { if any_unread { drain.mail.Action.MarkRead } else { drain.mail.Action.MarkUnread } } else { if all_later { drain.mail.Action.Unlater } else { drain.mail.Action.Later } }
+    let ids: Vec<str> = []
+    let before: Vec<drain.inbox.Mail> = []
+    for i in rows {
+        let changed = match action {
+            .Archive => s.search.mails[i].in_inbox
+            .MarkRead => s.search.mails[i].unread
+            .MarkUnread => !s.search.mails[i].unread
+            .Later => !s.search.mails[i].later
+            .Unlater => s.search.mails[i].later
+            _ => false
+        }
+        if !changed { continue }
+        before.push(s.search.mails[i].clone())
+        if !s.search.mails[i].gmail_id.is_empty() { ids.push(s.search.mails[i].gmail_id.clone()) }
+        match action {
+            .Archive => s.search.mails[i].in_inbox = false
+            .MarkRead => s.search.mails[i].unread = false
+            .MarkUnread => s.search.mails[i].unread = true
+            .Later => s.search.mails[i].later = true
+            .Unlater => s.search.mails[i].later = false
+            _ => {}
+        }
+    }
+    if before.is_empty() { return }
+    s.inbox.enqueue(drain.mail.Change { action, ids: ids.clone() })
+    s.search.history.push(SearchStep { action, ids, before })
+    s.note = "Changed search results"
+}
+
 pub fn search_handle(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
+        .Archive | .Read | .Later | .Undo => search_action(mut s, msg)
         .SearchTab => {
             if s.search.query.is_empty() { s.search = Search {}; return }
             s.search.active = !s.search.active

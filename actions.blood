@@ -369,6 +369,12 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
                     out.push(entry(.SelectAll, [ctrl('a')], "ctrl+a", "all loaded", 3, "ctrl+a", "select all loaded results"))
                 }
             }
+            if !s.search.mails.is_empty() {
+                out.push(entry(.Archive, [ch('e'), ch('y')], "e", "archive", 2, "e y", "archive selected results"))
+                out.push(entry(.Later, [ch('l')], "l", "later", 2, "l", "toggle Later"))
+                out.push(entry(.Read, [ch('r')], "r", "read/unread", 4, "r", "toggle read"))
+            }
+            if !s.search.history.is_empty() { out.push(entry(.Undo, [ch('u'), ctrl('z')], "u", "undo", 2, "u ctrl+z", "undo last search action")) }
             if !s.search.loading && !s.search.reading && (!s.search.error.is_empty() || !s.search.next_page.is_empty()) {
                 out.push(entry(.SearchMore, [ch('n')], "n", if s.search.error.is_empty() { "more results" } else { "retry" }, 2, "n", "next page or retry"))
             }

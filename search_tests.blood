@@ -52,3 +52,23 @@ test "search selection is limited to loaded results and escape clears it" {
     press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
     assert s.search.active && search_selected(s.search) == 0
 }
+
+test "search actions target changed Gmail IDs and undo only those flags" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox(), live: true }
+    s.search = Search { active: true, query: "test", cursor: 1, mails: [
+        drain.inbox.Mail { id: 1, gmail_id: "one", from: "a", subject: "a", preview: "", when: "", unread: true, selected: true },
+        drain.inbox.Mail { id: 2, gmail_id: "two", from: "b", subject: "b", preview: "", when: "", unread: false, selected: true }
+    ] }
+    press(mut w, mut s, char('r'), ui.Mods {})
+    let req = outgoing(mut s)
+    let .Apply(change) = req[0] else { assert false; return }
+    assert change.action == .MarkRead && change.ids.len() == 1 && change.ids[0] == "one"
+    apply_event(mut s, .Applied)
+    press(mut w, mut s, char('u'), ui.Mods {})
+    let undo = outgoing(mut s)
+    let .Apply(reverse) = undo[0] else { assert false; return }
+    assert reverse.action == .MarkUnread && reverse.ids.len() == 1 && reverse.ids[0] == "one"
+    assert s.search.mails[0].unread && !s.search.mails[1].unread
+    assert s.search.query == "test" && s.search.cursor == 1
+}

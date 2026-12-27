@@ -436,6 +436,7 @@ pub fn to_mail(m: Message, id: u64, now: std.time.Timestamp, now_offset: i64, se
         gmail_categories: m.gmail_categories.clone()
         list_id: m.list_id.clone()
         list_unsubscribe: m.list_unsubscribe
+        in_inbox: m.in_inbox
         unread: m.unread
         starred: m.starred
         labels: m.labels.clone()

@@ -23,6 +23,7 @@ pub struct Mail {
     pub gmail_categories: Vec<str> = []
     pub list_id: str = ""
     pub list_unsubscribe: bool = false
+    pub in_inbox: bool = true
     pub unread: bool = true
     pub starred: bool = false
     /// The ids of its Gmail user labels.
@@ -417,6 +418,12 @@ priv fn Inbox.snapshot(b: Inbox) -> Snapshot {
 priv fn Inbox.record(mut b: Inbox, action: drain.mail.Action, move ids: Vec<str>, move before: Snapshot) {
     if ids.is_empty() { return }
     b.unsaved.push(Unsaved { change: drain.mail.Change { action, ids }, before })
+}
+
+/// Enqueue a change originating outside the inbox list.
+pub fn Inbox.enqueue(mut b: Inbox, move change: drain.mail.Change) {
+    let before = b.snapshot()
+    b.record(change.action, move change.ids, move before)
 }
 
 pub fn Inbox.unsaved_count(b: Inbox) -> u64 { b.unsaved.len() }
