@@ -1,0 +1,39 @@
+namespace drain
+
+test "search can be opened and submitted through the keyboard without moving the inbox cursor" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, char('/'), ui.Mods {})
+    assert s.search.active && s.search.editing
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    feed(mut w, mut s, .Commit { text: "ramen" })
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.search.mails.len() == 1
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.search.reading
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    assert !s.search.active && s.inbox.cursor == 1 && s.inbox.len() == 30
+}
+
+test "Gmail search keeps separate pages, ignores stale replies and preserves inbox state" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox(), live: true }
+    press(mut w, mut s, char('/'), ui.Mods {})
+    s.search.input = "in:anywhere invoice"
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    let req = outgoing(mut s)
+    assert req.len() == 1
+    let .Search { query, page_token } = req[0] else { assert false; return }
+    assert query == "in:anywhere invoice" && page_token == ""
+    apply_event(mut s, .SearchResults { query: "older query", page_token: "", mails: [], next_page_token: "" })
+    assert s.search.loading
+    apply_event(mut s, .SearchResults { query: "in:anywhere invoice", page_token: "", mails: [], next_page_token: "next" })
+    press(mut w, mut s, char('n'), ui.Mods {})
+    let more = outgoing(mut s)
+    let .Search { page_token, .. } = more[0] else { assert false; return }
+    assert page_token == "next" && s.inbox.len() == 30
+}

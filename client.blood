@@ -585,7 +585,7 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
     }
     if failed > 0 {
         c.events.push(.Warning("$failed messages couldn't be loaded"))
-        c.events.push(.Incomplete)
+        if !(c.queue.get_view(0) is .Some(.Search { .. })) { c.events.push(.Incomplete) }
     }
     if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
         c.events.push(.SearchResults { query: query.clone(), page_token: page_token.clone(), mails, next_page_token: c.next_page_token.clone() })

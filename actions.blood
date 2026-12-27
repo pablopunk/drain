@@ -221,7 +221,9 @@ pub fn catalog(live: bool) -> Vec<Listed> {
     let out: Vec<Listed> = []
     let inbox: Vec<Action> = []
     mail_actions(Inbox { new_mail: 1, tabs: [""], undo: true, picked: 0 }, mut inbox)
+    inbox.push(search_entry())
     add(mut out, move inbox, "Inbox")
+    add(mut out, [entry(.SearchMore, [ch('n')], "n", "more results", 2, "n", "load the next page of Gmail search results")], "Search")
     let reader: Vec<Action> = []
     mail_actions(Inbox { reading: true }, mut reader)
     reader.push(html_action())
@@ -256,6 +258,7 @@ pub fn place(s: State) -> str {
             _ => "AI setup"
         }
     }
+    if s.search.active { return if s.search.reading { "Search reader" } else { "Search" } }
     match s.screen {
         .Inbox => if s.reading && !s.inbox.is_empty() { "Reader" } else if s.inbox.is_empty() { "Inbox zero" } else { "Inbox" }
         _ => "Sign-in"
@@ -266,7 +269,7 @@ pub fn place(s: State) -> str {
 pub fn context(s: State) -> Vec<Action> {
     let out: Vec<Action> = []
     screen_actions(s, mut out)
-    out.push(palette_entry(s.ai.screen == .Edit))
+    out.push(palette_entry(s.ai.screen == .Edit || s.search.editing))
     out
 }
 
@@ -307,7 +310,7 @@ pub fn actions(s: State) -> Vec<Action> {
         return out
     }
     screen_actions(s, mut out)
-    let typing = s.ai.screen == .Edit
+    let typing = s.ai.screen == .Edit || s.search.editing
     out.push(palette_entry(typing))
     // In a field `?` is just a character, so the row being typed in takes it with Ctrl.
     if typing {
@@ -319,7 +322,29 @@ pub fn actions(s: State) -> Vec<Action> {
 }
 
 /// What the screen under the help offers.
+priv fn search_entry() -> Action {
+    entry(.SearchOpen, [ch('/')], "/", "search", 2, "/", "search Gmail history")
+}
+
 priv fn screen_actions(s: State, mut out: Vec<Action>) {
+    if s.search.active {
+        out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "back", 1, "esc", "back"))
+        if s.search.editing {
+            out.push(entry(.SearchSubmit, [plain(ui.KeyIn.Enter)], "enter", "search", 1, "enter", "run Gmail search"))
+        } else {
+            out.push(search_entry())
+            if !s.search.mails.is_empty() {
+                out.push(entry(.Down, [ch('j'), plain(ui.KeyIn.Down)], "j", "next result", 4, "j k ↓ ↑", "next, previous result"))
+                out.push(entry(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", "previous result", 4, "-", ""))
+                out.push(entry(.Open, [plain(ui.KeyIn.Enter)], "enter", if s.search.reading { "back to results" } else { "open" }, 1, "enter", "open or close result"))
+            }
+            if !s.search.loading && !s.search.reading && (!s.search.error.is_empty() || !s.search.next_page.is_empty()) {
+                out.push(entry(.SearchMore, [ch('n')], "n", if s.search.error.is_empty() { "more results" } else { "retry" }, 2, "n", "next page or retry"))
+            }
+            if s.search.reading && s.reader_message is .Some(m) && !m.html.is_empty() { out.push(html_action()) }
+        }
+        return
+    }
     if s.ai.open() {
         let n = s.ai.config.categories.len()
         category_actions(Categories { screen: s.ai.screen, on_category: s.ai.cursor < n, on: s.ai.on(), confirm_remove: s.ai.confirm_remove, confirm_disconnect: s.ai.confirm_disconnect, numbered: std.num.min(n, 7) }, mut out)
@@ -348,6 +373,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
                 empty
             }, mut out)
             if s.reading && s.reader_message is .Some(m) && !m.html.is_empty() { out.push(html_action()) }
+            out.push(search_entry())
         }
         .SignIn => out.push(entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""))
         .SigningIn => out.push(entry(.CancelSignIn, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""))
@@ -361,7 +387,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
 /// The keyboard's version of what a pointer message does: the same thing at the cursor.
 pub fn twin(s: State, msg: Msg) -> Msg {
     match msg {
-        .OpenAt(_) => .Open
+        .OpenAt(_) | .SearchAt(_) => .Open
         .ToggleAt(_) | .PaintStart(_) | .PaintTo(_) => .Toggle
         .RangeTo(_) => .ExtendDown
         .ScrollBy(_) | .ScrollTo(_) => if s.palette { .Down } else { .PageDown }

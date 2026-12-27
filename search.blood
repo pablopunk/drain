@@ -1,0 +1,158 @@
+namespace drain
+
+pub struct Search {
+    pub active: bool = false
+    pub editing: bool = false
+    pub query: str = ""
+    pub input: str = ""
+    pub page: str = ""
+    pub next_page: str = ""
+    pub loading: bool = false
+    pub error: str = ""
+    pub mails: Vec<drain.inbox.Mail> = []
+    pub cursor: u64 = 0
+    pub reading: bool = false
+}
+
+pub fn search_field() -> ui.Id {
+    ui.key("window").child("root").child("search").child("query").child("input")
+}
+
+priv fn load_search(mut s: State, page: str) {
+    s.search.page = page.clone()
+    s.search.loading = true
+    s.search.error = ""
+    if s.live {
+        s.requests.push(.Search { query: s.search.query.clone(), page_token: page.clone() })
+        return
+    }
+    let mails: Vec<drain.inbox.Mail> = []
+    let query = std.text.ascii_lower_str(s.search.query)
+    for m in s.inbox.mails {
+        let matchable = std.text.ascii_lower_str("${m.from} ${m.subject} ${m.preview}")
+        if matchable.contains(query) { mails.push(m.clone()) }
+    }
+    search_received(mut s, s.search.query.clone(), page, move mails, "")
+}
+
+pub fn search_received(mut s: State, query: str, page: str, move mails: Vec<drain.inbox.Mail>, next_page: str) {
+    if !s.search.loading || query != s.search.query || page != s.search.page { return }
+    for m in move mails {
+        let duplicate = false
+        for old in s.search.mails {
+            if old.gmail_id == m.gmail_id && old.id == m.id || !m.gmail_id.is_empty() && old.gmail_id == m.gmail_id { duplicate = true; break }
+        }
+        if !duplicate { s.search.mails.push(m) }
+    }
+    s.search.loading = false
+    s.search.next_page = next_page.clone()
+}
+
+pub fn search_failed(mut s: State, query: str, page: str, why: str) {
+    if !s.search.loading || query != s.search.query || page != s.search.page { return }
+    s.search.loading = false
+    s.search.error = why.clone()
+}
+
+pub fn search_mail(s: State) -> Option<drain.inbox.Mail> {
+    if s.search.cursor < s.search.mails.len() { .Some(s.search.mails[s.search.cursor].clone()) } else { .None }
+}
+
+pub fn search_handle(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .SearchOpen => {
+            s.search.active = true
+            s.search.reading = false
+            s.search.editing = true
+            s.search.input = s.search.query.clone()
+            cmds.focus(search_field())
+        }
+        .SearchInput(text) => {
+            if s.search.editing { s.search.input = if s.search.input.is_empty() && text.starts_with("/") { text[1..].clone() } else { text.clone() } }
+        }
+        .SearchSubmit => {
+            let query = s.search.input.trim()
+            if !s.search.editing || query.is_empty() { return }
+            s.search = Search { active: true, query: query.clone(), input: query.clone() }
+            load_search(mut s, "")
+        }
+        .SearchMore => {
+            if s.search.loading || s.search.editing { return }
+            if !s.search.error.is_empty() {
+                load_search(mut s, s.search.page.clone())
+            } else if !s.search.next_page.is_empty() {
+                load_search(mut s, s.search.next_page.clone())
+            }
+        }
+        .SearchAt(i) => {
+            if i < s.search.mails.len() { s.search.cursor = i; s.search.reading = true }
+        }
+        .Open => { if s.search.cursor < s.search.mails.len() { s.search.reading = !s.search.reading } }
+        .OpenHtml => {
+            if s.reader_message is .Some(m) { s.html_request = m.html.clone() }
+        }
+        .Down => {
+            if s.search.cursor + 1 < s.search.mails.len() { s.search.cursor += 1 }
+        }
+        .Up => { if s.search.cursor > 0 { s.search.cursor -= 1 } }
+        .Close => {
+            if s.search.editing {
+                s.search.editing = false
+                if s.search.query.is_empty() { s.search.active = false }
+            } else if s.search.reading { s.search.reading = false }
+            else { s.search = Search {} }
+        }
+        _ => {}
+    }
+}
+
+const SEARCH_BAR_H: f32 = 44.0
+const RESULT_H: f32 = 50.0
+
+pub fn draw_search(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
+    let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
+    let text = v.style(ui.Style { color: .Some(s.pal.text), font: mono })
+    let muted = v.style(ui.Style { color: .Some(s.pal.muted), font: mono })
+    let selected = v.style(ui.Style { bg: .Some(s.pal.selected()) })
+    let field = v.style(ui.Style { color: .Some(s.pal.text), bg: .Some(s.pal.surface), font: mono })
+    v.col("search", ui.Box { h: .Fixed(h) }) { mut v =>
+        v.row("query", ui.Box { h: .Fixed(SEARCH_BAR_H), align: .Center, gap: 12.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            if s.search.editing {
+                v.field("input", "Search Gmail history", s.search.input, ui.FieldSpec { h: .Fixed(28.0), style: field }, { move t: str => Msg.SearchInput(t) })
+            } else {
+                v.text_box("value", s.search.query, .Fill, .Fixed(20.0), text)
+                action_button(s, acts, mut v, "edit", .SearchOpen, selected, muted)
+            }
+        }
+        let body = std.num.max(h - SEARCH_BAR_H, 0.0)
+        if s.search.reading && search_mail(s) is .Some(m) {
+            reader_mail(s, m, mut v, body)
+        } else {
+            let status = if s.search.editing && s.search.query.is_empty() { "Search by keyword or use Gmail operators such as from: or has:attachment." }
+                else if s.search.loading { "Searching Gmail…" }
+                else if !s.search.error.is_empty() { "Search failed: ${s.search.error}" }
+                else if s.search.mails.is_empty() { "No matching messages." }
+                else { "${s.search.mails.len()} messages" }
+            v.row("status", ui.Box { h: .Fixed(34.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+                v.text_box("summary", status, .Fill, .Fixed(20.0), muted)
+                if !s.search.loading && (!s.search.error.is_empty() || !s.search.next_page.is_empty()) {
+                    action_button(s, acts, mut v, "more", .SearchMore, selected, muted)
+                }
+            }
+            let room = std.num.max(body - 34.0, 0.0)
+            let rows = std.num.max((room / RESULT_H).to_u64(), 1)
+            let start = first_row(s.search.cursor, rows)
+            v.col("results", ui.Box { h: .Fixed(room), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                for i in start..std.num.min(start + rows, s.search.mails.len()) {
+                    let mail = s.search.mails[i]
+                    v.col_ix(i, ui.Box { h: .Fixed(RESULT_H), pad: ui.Insets.xy(18.0, 5.0), style: if i == s.search.cursor { selected } else { v.style(ui.Style {}) } }) { mut v =>
+                        v.text_box("subject", mail.subject, .Fill, .Fixed(20.0), text)
+                        v.text_box("summary", "${mail.from} · ${mail.preview}", .Fill, .Fixed(20.0), muted)
+                    }
+                    clickable(s, acts, mut v, .SearchAt(i))
+                }
+            }
+
+        }
+    }
+}

@@ -43,6 +43,7 @@ pub enum Msg {
     ScrollTo(f32)
     /// `:` or Ctrl+K: the command palette, and what is typed and clicked in it.
     Palette, Query(str), PaletteAt(u64)
+    SearchOpen, SearchInput(str), SearchSubmit, SearchMore, SearchAt(u64)
     // The tabs; 0 is All, 1 is Later, then the categories.
     NextTab, PrevTab, TabAt(u64)
     /// `n`: take in the new mails, or try a failed sync again.
@@ -80,6 +81,7 @@ pub struct State {
     pub reader_error: str = ""
     pub html_request: str = ""
     pub demo: bool = false
+    pub search: Search = Search {}
     pub help: bool = false
     /// The command palette is up, with what was typed and the line picked.
     pub palette: bool = false
@@ -313,8 +315,8 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
                 s.status = "Loading inbox…"
             }
         }
-        .SearchResults { .. } => {}
-        .SearchFailed { .. } => {}
+        .SearchResults { query, page_token, mails, next_page_token } => search_received(mut s, query, page_token, move mails, next_page_token)
+        .SearchFailed { query, page_token, why } => search_failed(mut s, query, page_token, why)
         .Incomplete => s.partial = true
         .Progress(text) => s.status = text
         .Loaded { mails, more } => {
@@ -387,6 +389,7 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.reading = false
     s.help = false
     s.palette = false
+    s.search = Search {}
     s.more = false
     s.saving = false
     s.load_failed = false
@@ -475,6 +478,11 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if msg == .Palette {
         open_palette(mut s, mut cmds)
+        return
+    }
+    if !s.help && (s.search.active || msg == .SearchOpen) && msg != .Help && msg != .Quit {
+        search_handle(mut s, msg, mut cmds)
+        request_reader(mut s)
         return
     }
     match msg {
@@ -570,13 +578,16 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn request_reader(mut s: State) {
-    if !s.reading { s.reader_id = ""; s.reader_message = .None; s.reader_error = ""; return }
-    if s.inbox.current() is .Some(m) {
+    let reading = if s.search.active { s.search.reading } else { s.reading }
+    if !reading { s.reader_id = ""; s.reader_message = .None; s.reader_error = ""; return }
+    let current: Option<drain.inbox.Mail> = if s.search.active { search_mail(s) } else if s.inbox.current() is .Some(m) { .Some(m.to_owned()) } else { .None }
+    if current is .Some(m) {
         if s.demo && m.id == 1 {
             s.reader_message = .Some(drain.fake.html_message())
             return
         }
-        if m.gmail_id.is_empty() || m.gmail_id == s.reader_id { return }
+        if m.gmail_id.is_empty() { s.reader_id = ""; s.reader_message = .None; return }
+        if m.gmail_id == s.reader_id { return }
         s.reader_id = m.gmail_id.clone()
         s.reader_message = .None
         s.reader_error = ""
@@ -653,7 +664,8 @@ priv fn reload(mut s: State) {
 
 /// Closing the help over the row being typed in puts the typing back.
 priv fn refocus(s: State, mut cmds: ui.Cmds<Msg>) {
-    if s.ai.screen == .Edit { cmds.focus(drain.ai.field_id("name")) }
+    if s.search.editing { cmds.focus(search_field()) }
+    else if s.ai.screen == .Edit { cmds.focus(drain.ai.field_id("name")) }
 }
 
 /// The keys that work on the list.
@@ -799,6 +811,8 @@ priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
             v.text("name", "drain", accent)
             if s.help {
                 v.text("box", "keys", strong)
+            } else if s.search.active {
+                v.text("box", "Search", strong)
             } else if s.screen == .Inbox {
                 v.text("box", "Inbox", strong)
                 v.space()
@@ -817,6 +831,8 @@ priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
         let leaving = drain.anim.leaving(s, now)
         if s.help {
             drain.anim.enter(mut v, s, "view", vp.w, body_h, { mut v => help(s, mut v, body_h) })
+        } else if s.search.active {
+            draw_search(s, acts, mut v, body_h)
         } else if s.screen != .Inbox {
             welcome(s, acts, mut v, body_h)
         } else if drained(s) && !leaving {
@@ -1188,8 +1204,12 @@ priv fn avatar(s: State, mut v: ui.View<Msg>, m: drain.inbox.Mail, letter: ui.St
 
 /// The mail under the cursor, filling the window in place of the list.
 priv fn reader(s: State, mut v: ui.View<Msg>, h: f32) {
-    let p = s.pal
     let .Some(m) = s.inbox.current() else { return }
+    reader_mail(s, m, mut v, h)
+}
+
+pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
+    let p = s.pal
     let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
     let strong = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
     let title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(18.0, FACE_MONO_BOLD) })
