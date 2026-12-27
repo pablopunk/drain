@@ -427,6 +427,7 @@ pub struct FullMessage {
     pub reply_to: str = ""
     pub date: str = ""
     pub body: str = ""
+    pub html: str = ""
 }
 
 priv struct Bodies { plain: str = "", html: str = "" }
@@ -451,6 +452,7 @@ pub fn parse_full_message(json: str) -> FullMessage fails { std.json.Bad } {
         }
         let bodies = Bodies {}
         read_parts(payload, mut bodies, 0)?
+        m.html = bodies.html.clone()
         m.body = if !bodies.plain.trim().is_empty() { bodies.plain.trim() } else { html_text(bodies.html) }
     }
     m

@@ -66,3 +66,16 @@ pub fn labels() -> Vec<drain.labels.Label> {
         drain.labels.Label { id: "Label_work", name: "Work", bg: "#285bac", fg: "#ffffff" },
     ]
 }
+
+
+/// A formatted message to exercise the real HTML view without a Gmail account.
+pub fn html_message() -> drain.gmail.FullMessage {
+    let html = r#"<!doctype html><html><body style="background:#edf1f8;padding:32px;font-family:sans-serif;color:#14233b">
+    <main style="background:white;border-radius:12px;padding:24px;max-width:560px;margin:auto">
+    <h1 style="color:#1754a2">Lunch on Thursday?</h1>
+    <p>There's a new ramen place on the corner I've been meaning to try.</p>
+    <table style="border-collapse:collapse"><tr><th style="padding:12px;background:#dceaff">When</th>
+    <td style="padding:12px;background:#f2f6fc">Thursday at 13:00</td></tr></table>
+    </main></body></html>"#
+    drain.gmail.FullMessage { id: "demo-html", from: "Ada Moreno <ada@example.org>", to: "Me <me@example.org>", body: drain.gmail.html_text(html), html }
+}

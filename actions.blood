@@ -177,6 +177,10 @@ priv fn category_actions(x: Categories, mut out: Vec<Action>) {
     }
 }
 
+priv fn html_action() -> Action {
+    entry(.OpenHtml, [ch('h')], "h", "view HTML", 1, "h", "open the formatted message in the HTML reader")
+}
+
 priv fn sign_out() -> Action {
     entry(.SignOut, [Chord { key: ui.KeyIn.Char { ch: 'O' }, mods: ui.Mods { cmd: true, shift: true } }, Chord { key: ui.KeyIn.Char { ch: 'o' }, mods: ui.Mods { cmd: true, shift: true } }], "ctrl+shift+o", "sign out", 8, "ctrl+shift+o", "sign out")
 }
@@ -216,6 +220,7 @@ pub fn catalog(live: bool) -> Vec<Listed> {
     add(mut out, move inbox, "Inbox")
     let reader: Vec<Action> = []
     mail_actions(Inbox { reading: true }, mut reader)
+    reader.push(html_action())
     add(mut out, move reader, "Reader")
     let drained: Vec<Action> = []
     mail_actions(Inbox { empty: true, load_more: true }, mut drained)
@@ -331,6 +336,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
                 load_more: empty && s.more
                 empty
             }, mut out)
+            if s.reading && s.reader_message is .Some(m) && !m.html.is_empty() { out.push(html_action()) }
         }
         .SignIn => out.push(entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""))
         .SigningIn => out.push(entry(.CancelSignIn, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""))

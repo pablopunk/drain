@@ -31,7 +31,7 @@ pub enum Msg {
     Down, Up, Top, Bottom, PageDown, PageUp
     Toggle, ExtendDown, ExtendUp, SelectAll, SelectSender
     Archive, Read, Undo
-    Open, Help, Close, Quit
+    Open, OpenHtml, Help, Close, Quit
     Ai(drain.ai.Msg)
     SignIn, CancelSignIn, SignOut, Reload
     // The mouse. Rows are positions in the list.
@@ -78,6 +78,8 @@ pub struct State {
     pub reader_id: str = ""
     pub reader_message: Option<drain.gmail.FullMessage> = .None
     pub reader_error: str = ""
+    pub html_request: str = ""
+    pub demo: bool = false
     pub help: bool = false
     /// The command palette is up, with what was typed and the line picked.
     pub palette: bool = false
@@ -441,6 +443,9 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     match msg {
         .Quit => cmds.quit()
+        .OpenHtml => {
+            if s.reader_message is .Some(m) { s.html_request = m.html.clone() }
+        }
         .Help => {
             s.help = !s.help
             s.help_top = 0
@@ -531,6 +536,10 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 priv fn request_reader(mut s: State) {
     if !s.reading { s.reader_id = ""; s.reader_message = .None; s.reader_error = ""; return }
     if s.inbox.current() is .Some(m) {
+        if s.demo && m.id == 1 {
+            s.reader_message = .Some(drain.fake.html_message())
+            return
+        }
         if m.gmail_id.is_empty() || m.gmail_id == s.reader_id { return }
         s.reader_id = m.gmail_id.clone()
         s.reader_message = .None
