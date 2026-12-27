@@ -221,6 +221,13 @@ pub fn Client.close(move c: Client) needs { std.sys.Process, std.sys.Net, std.sy
 
 // Requests
 
+/// Gmail's answer. When the fields asked for are all empty, as for a label no mail has, Gmail
+/// sends a bare 204 instead of `{}`.
+fn gmail_reply(done: drain.job.Done) -> drain.curl.Response {
+    let r = drain.curl.response(done.out)
+    if r.status == 204 { drain.curl.Response { status: 200, body: "{}" } } else { r }
+}
+
 priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
     let .Some(front) = c.queue.get_view(0) else { return }
     // Backing off from a rate limit. What is being read or searched for is still tried.
@@ -657,7 +664,7 @@ priv fn refusal(done: drain.job.Done, r: drain.curl.Response) -> str {
 }
 
 priv fn listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) { return }
     if c.queue.get_view(0) is .Some(.Load) {
         listed_inbox(mut c, r, done)
@@ -833,7 +840,7 @@ priv fn want_labels(mut c: Client) {
 }
 
 priv fn profiled(mut c: Client, done: drain.job.Done) {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) { return }
     if r.status == 200 {
         if (try parse_profile(r.body)) is .Ok(address) && !address.is_empty() {
@@ -859,7 +866,7 @@ fn after_lookup(id: str, adding: bool) -> AfterLookup {
 
 /// The labels, asked for because a change needs the `Later` one: it is made if there is none.
 priv fn later_listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process } {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) { return }
     if r.status != 200 {
         fail_front(mut c, refusal(done, r))
@@ -886,7 +893,7 @@ priv fn later_listed(mut c: Client, done: drain.job.Done) needs { std.sys.Proces
 }
 
 priv fn later_created(mut c: Client, done: drain.job.Done) {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) { return }
     if r.status != 200 {
         fail_front(mut c, refusal(done, r))
@@ -916,7 +923,7 @@ priv fn labels_done(mut c: Client) {
 }
 
 priv fn labels_listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random } {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) { return }
     if r.status != 200 {
         fail_front(mut c, refusal(done, r))
@@ -959,7 +966,7 @@ priv fn labels_colored(mut c: Client, done: drain.job.Done) needs { std.sys.Fs }
 }
 
 priv fn modified(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) || throttled(mut c, r) { return }
     if done.code == 0 && (r.status == 200 || r.status == 204) {
         c.strikes = 0
@@ -982,7 +989,7 @@ priv fn modified(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
 }
 
 priv fn message_fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Process } {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) { return }
     if r.status != 200 { fail_front(mut c, refusal(done, r)); return }
     match try parse_full_message(r.body) {
@@ -1020,7 +1027,7 @@ priv fn next_body(mut c: Client) needs { std.sys.Process } {
 }
 
 priv fn body_fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Process } {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) { c.message = .None; return }
     let message = std.mem.take(mut c.message)
     if move message is .Some(m) {
@@ -1040,7 +1047,7 @@ priv fn body_fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Proces
 }
 
 priv fn attachment_fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process } {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) { return }
     if r.status != 200 { fail_front(mut c, refusal(done, r)); return }
     if c.queue.get_view(0) is .Some(.Attachment { part, open, .. }) {

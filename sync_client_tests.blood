@@ -142,6 +142,8 @@ priv fn handle(mut p: Post, request: str) -> str {
             out.push("{\"id\":\"$id\"}")
             taken += 1
         }
+        // As Gmail does when every field asked for is empty.
+        if out.is_empty() && next.is_empty() { return answered("204 No Content", "") }
         return answered("200 OK", "{\"messages\":[$out]$next}")
     }
     let at = path.find("/messages/") catch { NotFound => return answered("404 Not Found", "{}") }

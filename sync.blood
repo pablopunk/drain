@@ -484,7 +484,7 @@ fn listed_inbox(mut c: Client, r: drain.curl.Response, done: drain.job.Done) nee
 }
 
 fn flags_listed(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) || throttled(mut c, r) { return }
     if r.status != 200 {
         fail_front(mut c, refusal(done, r))
@@ -513,7 +513,7 @@ fn flags_listed(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
 
 /// The profile's history id, to follow from before the ids are listed.
 fn baselined(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) || throttled(mut c, r) { return }
     // Without one the next load lists the ids again.
     if r.status == 200 {
@@ -523,7 +523,7 @@ fn baselined(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
 }
 
 fn history_read(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
-    let r = drain.curl.response(done.out)
+    let r = gmail_reply(done)
     if retry(mut c, r.status) || throttled(mut c, r) { return }
     if r.status == 404 {
         // Too old, or unknown: list the ids again.
