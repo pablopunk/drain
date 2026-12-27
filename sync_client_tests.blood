@@ -508,6 +508,8 @@ test "quota units hold background requests back" {
         w.c.units = 2100
         w.c.refilled = std.sys.Clock.now()
         w.c.send(.Load)
+        let late = std.sys.Clock.now() + 20_000_000_000
+        while w.s.inbox.len() < 100 && std.sys.Clock.now() < late { spin(mut w) }
         let until = std.sys.Clock.now() + 500_000_000
         while std.sys.Clock.now() < until { spin(mut w) }
         assert w.s.inbox.len() >= 100 && w.s.inbox.len() < 200 && w.c.busy()

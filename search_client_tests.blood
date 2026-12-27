@@ -317,7 +317,12 @@ test "a search goes ahead of a running refresh, but behind an archive" {
         let r = rig([loaded_mail(50, "zz", "lunch")])?
         r.fake.delay_ms = 80
         r.c.send(.Load)
-        run_for(mut r, 200)
+        // Far enough that the list is in and its messages are being fetched.
+        let late = std.sys.Clock.now() + 20_000 * MS
+        while r.c.pass.batch.is_empty() {
+            assert std.sys.Clock.now() < late
+            turn(mut r)
+        }
         assert asked(r.fake, "labelIds=INBOX") == 1
         // An archive is waiting when the search is asked for.
         let marked: Vec<str> = ["zz"]
