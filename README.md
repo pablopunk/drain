@@ -22,7 +22,7 @@ Press `:`, `Ctrl+K`, or `Cmd+K` to open the command palette, and `?` for the key
 
 Press `/` to search Gmail history with Gmail query syntax. Enter opens a result, `n` loads another page, and `Ctrl+F` switches between the inbox and the results. Search results are read-only.
 
-In an open message, `h` opens the original layout and styling in Drain's WebKit reader when HTML is available. The viewer uses the current Drain colors. Toggle **Match Drain theme** or press `Ctrl+T` to see the original colors. The viewer blocks scripts and remote resources. Use `a` to choose an attachment, `o` to open a supported file with the system viewer, or `d` to save it to Downloads.
+Drain shows formatted HTML inside the message reader when available, with plain text as a fallback. Press `h` to toggle between Drain’s colors and the email’s original colors. The renderer blocks scripts and remote resources. Use `a` to choose an attachment, `o` to open a supported file with the system viewer, or `d` to save it to Downloads.
 
 ## AI categories (optional, off by default)
 

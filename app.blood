@@ -80,7 +80,9 @@ pub struct State {
     pub reader_id: str = ""
     pub reader_message: Option<drain.gmail.FullMessage> = .None
     pub reader_error: str = ""
-    pub html_request: str = ""
+    pub html_original: bool = false
+    pub html_image: ui.ImageId = ui.ImageId.none()
+    pub html_height: f32 = 0.0
     pub attachment_cursor: u64 = 0
     pub demo: bool = false
     pub search: Search = Search {}
@@ -504,7 +506,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Quit => cmds.quit()
         .OpenHtml => {
-            if s.reader_message is .Some(m) { s.html_request = m.html.clone() }
+            s.html_original = !s.html_original
         }
         .Help => {
             s.help = !s.help
@@ -1256,6 +1258,7 @@ pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
     let title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(18.0, FACE_MONO_BOLD) })
     let text = v.style(ui.Style { color: .Some(p.text), font: ui.Font { line_height: 21.0, ..mono } })
     let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
+    let body_width = std.num.clamp(v.width() - 80.0, 1.0, 680.0)
     v.scroll("reader", ui.Box { h: .Fixed(h), gap: 12.0, max_w: 760.0, pad: ui.Insets.xy(40.0, 32.0) }) { mut v =>
         v.text_box("subject", m.subject, .Fill, .Hug, title)
         v.row("meta", ui.Box { gap: 10.0 }) { mut v =>
@@ -1271,7 +1274,9 @@ pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
             if !full.reply_to.is_empty() { v.text_box("reply_to", "Reply-To: ${full.reply_to}", .Fill, .Hug, muted) }
             if !full.date.is_empty() { v.text_box("date", "Date: ${full.date}", .Fill, .Hug, muted) }
             if !full.attachments.is_empty() { reader_attachments(s, full.attachments, mut v) }
-            if full.body.is_empty() {
+            if !full.html.is_empty() && !s.html_image.is_none() {
+                v.image("html", ui.Size { w: body_width, h: s.html_height * body_width / 680.0 }, s.html_image)
+            } else if full.body.is_empty() {
                 v.text_box("body-status", if m.preview.is_empty() { "No readable message body." } else { "No readable message body. Gmail preview:" }, .Fill, .Hug, muted)
                 if !m.preview.is_empty() { v.text_box("body-preview", m.preview, .Fill, .Hug, text) }
             } else {

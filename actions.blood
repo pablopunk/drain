@@ -198,7 +198,7 @@ priv fn reader_entries(s: State, mut out: Vec<Action>) {
 }
 
 priv fn html_action() -> Action {
-    entry(.OpenHtml, [ch('h')], "h", "view HTML", 1, "h", "open the formatted message in the HTML reader")
+    entry(.OpenHtml, [ch('h')], "h", "HTML colors", 1, "h", "toggle the original email colors")
 }
 
 priv fn sign_out() -> Action {
