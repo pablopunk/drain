@@ -23,6 +23,20 @@ pub fn parse_client(json: str) -> App fails { std.json.Bad } {
     App { id: installed.field("client_id")?.as_str()?, secret: installed.field("client_secret")?.as_str()? }
 }
 
+/// The client to sign in with. The user's `google-client.json` wins whenever it is there, even
+/// if it can't be read; without one, the build's own client, if it has one.
+pub fn choose_client(file: Option<str>, builtin_id: str, builtin_secret: str) -> Option<App> {
+    if file is .Some(text) {
+        let parsed = try parse_client(text)
+        return match move parsed {
+            .Ok(a) => .Some(a)
+            .Err(_) => .None
+        }
+    }
+    if builtin_id.is_empty() || builtin_secret.is_empty() { return .None }
+    .Some(App { id: builtin_id.clone(), secret: builtin_secret.clone() })
+}
+
 pub fn redirect_uri(port: u16) -> str {
     "http://127.0.0.1:$port"
 }

@@ -1,0 +1,10 @@
+# Ubuntu 24.04 keeps programs from creating user namespaces, which WebKit's sandbox needs.
+# This lets drain's HTML reader do it:
+#   sudo cp drain-html-reader.apparmor /etc/apparmor.d/drain-html-reader
+#   sudo apparmor_parser -r /etc/apparmor.d/drain-html-reader
+abi <abi/4.0>,
+include <tunables/global>
+
+profile drain-html-reader @{HOME}/.local/lib/drain/releases/*/drain-html-reader flags=(unconfined) {
+  userns,
+}

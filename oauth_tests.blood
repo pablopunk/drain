@@ -72,3 +72,15 @@ test "the loopback page says to close the tab and echoes nothing" {
     assert ok.contains("You can close this tab.")
     assert page(false).starts_with("HTTP/1.1 400 ")
 }
+
+test "the user's client file wins over the build's client, which fills in when there is none" {
+    let file = r#"{"installed":{"client_id":"mine","client_secret":"my-s"}}"#
+    let mine = choose_client(.Some(file), "built", "built-s")
+    assert mine is .Some(a) && a.id == "mine" && a.secret == "my-s"
+    let built = choose_client(.None, "built", "built-s")
+    assert built is .Some(a) && a.id == "built" && a.secret == "built-s"
+    // A file that is there but broken is not silently replaced by the build's client.
+    assert choose_client(.Some("{}"), "built", "built-s").is_none()
+    assert choose_client(.None, "", "").is_none()
+    assert choose_client(.None, "built", "").is_none()
+}

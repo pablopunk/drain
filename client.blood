@@ -52,12 +52,9 @@ pub linear struct Client {
 }
 
 pub fn Client.new(home: str) -> Client needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(drain.oauth.client_path(home)) ?? ""
-    let parsed = try drain.oauth.parse_client(text)
-    let app: Option<drain.oauth.App> = match move parsed {
-        .Ok(a) => .Some(a)
-        .Err(_) => .None
-    }
+    let path = drain.oauth.client_path(home)
+    let file: Option<str> = if std.sys.Fs.exists(path) ?? false { .Some(std.sys.Fs.read_text(path) ?? "") } else { .None }
+    let app = drain.oauth.choose_client(file, drain.builtin.CLIENT_ID, drain.builtin.CLIENT_SECRET)
     Client { home: home.clone(), app, job: .None, loopback: drain.signin.Listener.new() }
 }
 

@@ -23,3 +23,22 @@ test "lookup and clear name the entries already saved" {
     assert clear(.Linux, OPENROUTER).args == ["clear", "service", "drain", "account", "openrouter"]
     assert clear(.MacOs, GMAIL).args[0] == "delete-generic-password"
 }
+
+/// Writes to the real keychain, under an account of its own, so only when asked: the release
+/// workflow runs it on a Mac.
+test "the macOS keychain keeps, returns and forgets a secret" {
+    provide { std.sys.Host } {
+        if std.os.target() is .MacOs && (std.sys.Env.var("DRAIN_TEST_KEYCHAIN") ?? "") == "1" {
+            let account = "drain-test"
+            for secret in ["1//0gAb-c_d.e", "with \"quotes\", a \\ and spaces"] {
+                assert run(store(.MacOs, account, secret)).is_some()
+                assert run(lookup(.MacOs, account)) == .Some(secret.clone())
+            }
+            assert run(clear(.MacOs, account)).is_some()
+            assert run(lookup(.MacOs, account)).is_none()
+        } else {
+            // Nowhere to try it: only check that a Mac would be asked through `security`.
+            assert store(.MacOs, "drain-test", "x").program == "security"
+        }
+    }
+}

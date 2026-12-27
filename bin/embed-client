@@ -1,0 +1,31 @@
+#!/bin/sh
+# Write the Google OAuth client from the environment into builtin_client.blood, for one build.
+# With neither variable set the file is left as it is. The values are never printed.
+set -eu
+cd "$(dirname "$0")/.."
+id=${DRAIN_GOOGLE_CLIENT_ID:-}
+secret=${DRAIN_GOOGLE_CLIENT_SECRET:-}
+
+if [ -z "$id" ] && [ -z "$secret" ]; then
+  echo "No built-in Google client: DRAIN_GOOGLE_CLIENT_ID and DRAIN_GOOGLE_CLIENT_SECRET are not set."
+  exit 0
+fi
+if [ -z "$id" ] || [ -z "$secret" ]; then
+  echo "Set both DRAIN_GOOGLE_CLIENT_ID and DRAIN_GOOGLE_CLIENT_SECRET, or neither." >&2
+  exit 1
+fi
+# Only the characters Google uses, so a value can't break out of the string literal.
+for value in "$id" "$secret"; do
+  case $value in
+    *[!A-Za-z0-9._-]*) echo "The Google client values have unexpected characters." >&2; exit 1 ;;
+  esac
+done
+
+cat >builtin_client.blood <<BLOOD
+/// Written by bin/embed-client for this build. Do not commit.
+namespace drain.builtin
+
+pub const CLIENT_ID: str = "$id"
+pub const CLIENT_SECRET: str = "$secret"
+BLOOD
+echo "Built-in Google client written."

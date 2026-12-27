@@ -5,17 +5,16 @@ What is left to get drain's `gmail.modify` scope verified. Researched 2026-12-27
 ## Where things stand
 
 - Cloud project `drain-518923` (no organization). Gmail API enabled.
-- OAuth consent: External, **Testing**. The only test user is the developer.
+- OAuth consent: External, **In production** since 2026-12-27, not verified: users see the unverified warning, and at most 100 can ever sign in.
 - Scope: `https://www.googleapis.com/auth/gmail.modify` (restricted).
 - Desktop client "drain desktop". Client JSON is at `~/.config/drain/google-client.json`. Never commit it.
-- Testing status expires refresh tokens after 7 days, so a weekly sign-in is expected.
-- The app has no Gmail support yet. **Do not submit until it does**: the demo video must show the real features.
+- Sign-ins made while it was in Testing still expire after 7 days; signing in again fixes that.
 
 ## First, decide whether to verify at all
 
 Verification is only needed to let other people use drain without the "unverified app" warning.
 
-- **Only you:** staying in Testing needs no verification (weekly sign-in). Google also describes a "Personal mode" for apps only their creator uses; it cannot later be changed to External ([policy compliance](https://developers.google.com/identity/protocols/oauth2/production-readiness/policy-compliance)).
+- **Only you:** no verification needed. Google also describes a "Personal mode" for apps only their creator uses; it cannot later be changed to External ([policy compliance](https://developers.google.com/identity/protocols/oauth2/production-readiness/policy-compliance)).
 - **A few people:** an unverified app is capped at 100 users over the project's whole life.
 - **Public:** follow the steps below.
 
@@ -73,7 +72,7 @@ The [Workspace user data policy](https://developers.google.com/workspace/workspa
 
 ## 5. Publish and submit
 
-1. **Audience > Publish app** (Testing to In production). Until approved, users see the unverified warning and the 100-user cap applies.
+1. **Audience > Publish app**: done. Until approved, users see the unverified warning and the 100-user cap applies.
 2. **Data access:** confirm `gmail.modify` is the only Gmail scope listed.
 3. **Verification center:** complete brand verification, then submit data access with the text below and the video.
 4. Reply to Trust & Safety emails from the developer contact address. Google quotes about 6 weeks for restricted scopes.

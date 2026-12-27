@@ -1,0 +1,26 @@
+namespace drain
+
+test "the version built into the program is the one the release is cut from" {
+    provide { std.sys.Host } {
+        let file = std.sys.Fs.read_text("VERSION")?
+        assert file.trim() == drain.buildinfo.VERSION
+        let package = std.sys.Fs.read_text("package.blood")?
+        assert package.contains("version: \"${drain.buildinfo.VERSION[1..]}\"")
+    }
+}
+
+test "--version says whether a Google client is built in, without showing it" {
+    assert version_text(true) == "drain ${drain.buildinfo.VERSION}\nbuilt-in Google client: built in\n"
+    assert version_text(false).ends_with("built-in Google client: none\n")
+}
+
+/// Run before `bin/embed-client`: a committed client would fail here.
+test "the repository carries no Google client" {
+    assert drain.builtin.CLIENT_ID.is_empty() && drain.builtin.CLIENT_SECRET.is_empty()
+}
+
+test "an installed build finds its updater beside it, or in the app's Resources" {
+    assert updater_path("/h/.local/lib/drain/releases/v1", .Linux) == "/h/.local/lib/drain/releases/v1/drain-update.sh"
+    assert updater_path("/h/Applications/drain.app/Contents/MacOS", .MacOs) == "/h/Applications/drain.app/Contents/Resources/drain-update.sh"
+    assert updater_path("", .Linux).is_empty()
+}

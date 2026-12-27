@@ -28,7 +28,9 @@ priv fn rounding() -> f32 needs { std.sys.Process } {
 
 /// The family fontconfig's `monospace` alias resolves to: Omarchy's font, set with `omarchy font set`.
 /// Registering a face needs the real family name; the alias alone falls back to a sans face.
+/// macOS has no fontconfig; its own monospaced family is Menlo.
 priv fn monospace_family() -> str needs { std.sys.Process } {
+    if std.os.target() is .MacOs { return "Menlo" }
     let cmd = std.sys.command("fc-match")
     std.sys.arg(mut cmd, "-f")
     std.sys.arg(mut cmd, "%{family[0]}")
@@ -92,6 +94,45 @@ priv fn fake() -> bool needs { std.sys.Env } {
     !(std.sys.Env.var("DRAIN_FAKE") ?? "").is_empty()
 }
 
+/// What `drain --version` prints. The installer runs it to see that a download starts here, and
+/// the release build to see that it carries a Google client; neither shows the client.
+pub fn version_text(builtin_client: bool) -> str {
+    let client = if builtin_client { "built in" } else { "none" }
+    "drain ${drain.buildinfo.VERSION}\nbuilt-in Google client: $client\n"
+}
+
+/// The directory the program is in, or empty when the system can't say. Its HTML reader and, in
+/// an installed build, its updater are found from here.
+priv fn program_dir() -> str needs { std.sys.Process } {
+    let exe = std.sys.Process.self_path() ?? ""
+    if exe.is_empty() { return "" }
+    std.path.parent(exe) ?? ""
+}
+
+/// Where an installed build keeps its updater: beside the program on Linux, in the app's
+/// `Resources` on macOS. A build run from the checkout has none, so it never updates itself.
+pub fn updater_path(dir: str, os: std.os.Os) -> str {
+    if dir.is_empty() { return "" }
+    if os is .MacOs {
+        let contents = std.path.parent(dir) catch { NotFound => return "" }
+        std.path.join(contents, "Resources/drain-update.sh")
+    } else {
+        std.path.join(dir, "drain-update.sh")
+    }
+}
+
+/// Looks for a newer release in the background and installs it for the next launch. The shell
+/// detaches the updater, so it outlives the window.
+priv fn start_update(script: str) needs { std.sys.Process, std.sys.Fs } {
+    if script.is_empty() || !(std.sys.Fs.exists(script) ?? false) { return }
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "sh \"$$0\" --update </dev/null >/dev/null 2>&1 &")
+    std.sys.arg(mut cmd, script)
+    // Without it this launch just doesn't check.
+    let _ = (try std.sys.Process.run(cmd)).ok()
+}
+
 /// Sends the provider what the window asked for and shows what it answers. Returns whether
 /// anything came back.
 priv fn exchange(mut s: State, mut provider: drain.gmail.Client) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
@@ -137,8 +178,15 @@ priv fn want_favicons(dir: str, b: drain.inbox.Inbox, have: Map<str, ui.ImageId>
 
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
+        if std.os.args().contains("--version") {
+            let text = version_text(!drain.builtin.CLIENT_ID.is_empty() && !drain.builtin.CLIENT_SECRET.is_empty())
+            let _ = (try std.sys.Stdio.write_out(std.bytes.of_str(text))).is_ok()
+            return 0
+        }
         let home = std.sys.Env.var("HOME") ?? ""
         let offline = fake()
+        let dir = program_dir()
+        if !offline { start_update(updater_path(dir, std.os.target())) }
         let none: Vec<drain.inbox.Mail> = []
         let state = State { inbox: if offline { drain.fake.inbox() } else { drain.inbox.Inbox.new(move none) }, pal: read_palette(home), radius: rounding() }
         if offline { state.demo = true; state.labels = drain.fake.labels() }
@@ -215,8 +263,7 @@ pub fn main() -> u8 {
                 state.html_image = ui.ImageId.none()
                 stop_html(move std.mem.replace(mut html_job, .None))
                 if !html.is_empty() {
-                    let exe = std.os.args()
-                    let adjacent = if !exe.is_empty() && exe[0].contains("/") { std.path.join((std.path.parent(exe[0]) catch { NotFound => "." }), "drain-html-reader") } else { "" }
+                    let adjacent = if dir.is_empty() { "" } else { std.path.join(dir, "drain-html-reader") }
                     let installed = std.path.join(home, ".local/bin/drain-html-reader")
                     let helper = if !adjacent.is_empty() && (std.sys.Fs.exists(adjacent) ?? false) { adjacent } else if std.sys.Fs.exists(installed) ?? false { installed } else { "drain-html-reader" }
                     match try drain.job.start(helper, [mode, scheme, css_color(p.bg), css_color(p.text), css_color(p.accent), css_color(p.muted)], html) {

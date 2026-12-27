@@ -182,6 +182,10 @@ priv fn command_panel(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, list: Ve
         v.row("search", ui.Box { h: .Fixed(SEARCH_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
             v.text("prompt", ":", accent)
             v.field("query", "search commands", s.query, ui.FieldSpec { h: .Fixed(28.0), style: input }, { move t: str => Msg.Query(t) })
+            // macOS gives a focused field Up and Down for its caret, ahead of window keys; bound
+            // to the field itself they still move the pick.
+            v.on_key(ui.KeyIn.Down, ui.Mods {}, .Down)
+            v.on_key(ui.KeyIn.Up, ui.Mods {}, .Up)
         }
         v.col("commands", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             if list.is_empty() {

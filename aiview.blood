@@ -54,7 +54,7 @@ pub fn draw(s: drain.State, mut v: ui.View<drain.Msg>) {
     let acts = drain.actions(s)
     drain.bind(acts, mut v)
     v.col("ai", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.row("head", ui.Box { h: .Fixed(drain.HEADER_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(drain.HEADER_H), align: .Center, gap: 10.0, pad: drain.header_pad(std.os.target()) }) { mut v =>
             if !s.icon_small.is_none() { v.image("logo", ui.Size { w: 22.0, h: 22.0 }, s.icon_small) }
             v.text("name", "drain", l.accent)
             v.text("screen", heading(s), l.strong)

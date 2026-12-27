@@ -114,11 +114,8 @@ test "with no keyring the key goes to a file only its owner can read" {
         assert v.store("sk-or-v1-feedface") is .File
         assert v.in_file()
         assert v.load() == .Some("sk-or-v1-feedface")
-        let mode = std.sys.command("stat")
-        std.sys.arg(mut mode, "-c")
-        std.sys.arg(mut mode, "%a")
-        std.sys.arg(mut mode, file)
-        assert std.sys.Process.run(mode)?.stdout.trim() == "600"
+        // Read from the file system, not `stat`, whose options differ between Linux and macOS.
+        assert std.sys.Fs.lstat(file)?.mode.to_u64() % 0o1000 == 0o600
         v.forget()
         assert !v.in_file()
     }

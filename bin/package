@@ -1,0 +1,72 @@
+#!/bin/sh
+# Build drain for this machine into OUT: OUT/drain/ on Linux, OUT/drain.app on macOS.
+#
+#   bin/package OUT
+#
+# On Linux, DRAIN_WGPU_LIB names a libwgpu_native.so to bundle, loaded from beside the program;
+# without it the system's is used. Its headers must be where the compiler looks (Blood refuses
+# them from elsewhere), and DRAIN_CLANG names the compiler the bundled build links with.
+set -eu
+out=${1:?usage: bin/package OUT}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+cd "$(dirname "$0")/.."
+
+version=$(cat VERSION)
+compiler=${BLOOD:-blood}
+if ! command -v "$compiler" >/dev/null 2>&1; then compiler=$HOME/.blood/bin/blood; fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# A fresh checkout needs the locked packages before it can build.
+"$compiler" pkg fetch
+
+case $(uname -s) in
+  Linux)
+    package=$out/drain
+    rm -rf "$package"
+    mkdir -p "$package"
+    pkg-config --exists webkitgtk-6.0 || { echo "webkitgtk-6.0 development files are required" >&2; exit 1; }
+    # shellcheck disable=SC2046
+    ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror tools/drain-html-reader.c -o "$package/drain-html-reader" $(pkg-config --cflags --libs webkitgtk-6.0)
+    if [ -n "${DRAIN_WGPU_LIB:-}" ]; then
+      # The library is looked for beside the program first. `$ORIGIN` must reach the linker as
+      # written.
+      cat >"$work/cc" <<WRAPPER
+#!/bin/sh
+exec ${DRAIN_CLANG:-clang} -DUI_LINUX_HAS_WGPU=1 -Wl,-rpath,'\$ORIGIN/lib' "\$@"
+WRAPPER
+      chmod +x "$work/cc"
+      BLOOD_CC=$work/cc "$compiler" build -o "$package/drain"
+      mkdir -p "$package/lib" "$package/licenses/wgpu-native"
+      cp "$DRAIN_WGPU_LIB" "$package/lib/libwgpu_native.so"
+      cp licenses/wgpu-native/* "$package/licenses/wgpu-native/"
+    else
+      "$compiler" build -o "$package/drain"
+    fi
+    cp install.sh "$package/drain-update.sh"
+    cp share/drain.desktop "$package/drain.desktop"
+    cp assets/crimson-mail/source/tile.svg "$package/drain.svg"
+    mkdir -p "$package/licenses"
+    cp licenses/blood/* "$package/licenses/"
+    printf '%s\n' "$version" >"$package/VERSION"
+    ;;
+  Darwin)
+    app=$out/drain.app
+    rm -rf "$app"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses"
+    "$compiler" build -o "$app/Contents/MacOS/drain"
+    clang -fobjc-arc -O2 -Wall -Wextra -Werror -mmacosx-version-min=15.0 \
+      -framework Cocoa -framework WebKit -framework Network -framework ImageIO \
+      tools/drain-html-reader.m -o "$app/Contents/MacOS/drain-html-reader"
+    sed "s/@VERSION@/${version#v}/g" share/Info.plist >"$app/Contents/Info.plist"
+    cp assets/crimson-mail/macos/AppIcon.icns "$app/Contents/Resources/"
+    cp install.sh "$app/Contents/Resources/drain-update.sh"
+    cp licenses/blood/* "$app/Contents/Resources/licenses/"
+    printf '%s\n' "$version" >"$app/Contents/Resources/VERSION"
+    # Ad hoc: there is no Apple Developer certificate to sign or notarize with.
+    codesign --force --sign - "$app/Contents/MacOS/drain-html-reader"
+    codesign --force --sign - "$app"
+    codesign --verify --strict --deep "$app"
+    ;;
+  *) echo "bin/package builds on Linux and macOS" >&2; exit 1 ;;
+esac

@@ -1,0 +1,6 @@
+/// The Google OAuth client a release build carries. Empty in the repository: the release
+/// workflow rewrites this file from its secrets with `bin/embed-client`. Never commit values.
+namespace drain.builtin
+
+pub const CLIENT_ID: str = ""
+pub const CLIENT_SECRET: str = ""

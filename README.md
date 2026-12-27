@@ -20,13 +20,12 @@ Press `?` for every key.
 
 ## Install
 
-Linux only for now, with [Blood](https://github.com/anomalyco/blood) 0.0.24 and [these dependencies](docs/guide.md#install):
+Linux (x86_64, arm64) and macOS 15 or newer (Apple silicon). Not Windows yet.
 
 ```sh
-git clone https://github.com/pablopunk/drain && cd drain
-bin/install
+curl -fsSL https://raw.githubusercontent.com/pablopunk/drain/main/install.sh | sh
 ```
 
-Then [add a Google OAuth client](docs/guide.md#gmail) to sign in, or try it with `drain --fake`.
+Run `drain` and press `Enter` to [sign in with Google](docs/guide.md#gmail), which warns for now that the app is unverified, or try it with `drain --fake`.
 
 [Guide](docs/guide.md) · [Privacy](https://drain.pablopunk.com/privacy)

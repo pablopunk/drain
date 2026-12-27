@@ -6,6 +6,13 @@ pub const FACE_MONO_BOLD: u8 = ui.FACE_USER
 
 pub const ROW_H: f32 = 66.0
 pub const HEADER_H: f32 = 44.0
+
+/// The header's padding. On macOS the window has no title bar of its own, so the close, minimize
+/// and zoom buttons sit on the header's left end.
+pub fn header_pad(os: std.os.Os) -> ui.Insets {
+    let left = if os is .MacOs { 78.0 } else { 18.0 }
+    ui.Insets { left: left, top: 0.0, right: 18.0, bottom: 0.0, specified: true }
+}
 pub const FOOTER_H: f32 = 30.0
 /// The height of one row of the help screen.
 pub const HELP_ROW: f32 = 24.0
@@ -834,7 +841,7 @@ priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
 
     bind(acts, mut v)
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.row("head", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 10.0, pad: header_pad(std.os.target()) }) { mut v =>
             if !s.icon_small.is_none() { v.image("logo", ui.Size { w: 22.0, h: 22.0 }, s.icon_small) }
             v.text("name", "drain", accent)
             if s.help {

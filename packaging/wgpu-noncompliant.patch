@@ -1,0 +1,15 @@
+--- a/src/conv.rs
++++ b/src/conv.rs
+@@ -418,7 +418,11 @@
+             display,
+         }
+     } else {
+-        wgt::InstanceDescriptor::new_without_display_handle()
++        // drain: Blood's ui passes no extras, so nothing else can ask for this. Mesa's driver
++        // for Apple GPUs on Linux reports conformance 0.0.0.0 and would otherwise be hidden.
++        let mut descriptor = wgt::InstanceDescriptor::new_without_display_handle();
++        descriptor.flags |= wgt::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
++        descriptor
+     }
+ }
+ 

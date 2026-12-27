@@ -1,0 +1,5 @@
+/// What a build is: its version and the Google client it carries.
+namespace drain.buildinfo
+
+/// The same as the `VERSION` file; a test holds them together.
+pub const VERSION: str = "v0.0.3"

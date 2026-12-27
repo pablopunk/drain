@@ -37,8 +37,6 @@ pub fn clear(os: std.os.Os, account: str) -> Call {
     Call { program: "secret-tool", args: ["clear", "service", "drain", "account", account.clone()] }
 }
 
-// The macOS calls are untested.
-
 priv fn mac_lookup(account: str) -> Call {
     Call { program: "security", args: ["find-generic-password", "-s", "drain", "-a", account.clone(), "-w"] }
 }

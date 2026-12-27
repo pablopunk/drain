@@ -1,0 +1,179 @@
+# Builds and tests every release target. Called by ci.yml (no secrets) and release.yml.
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      google_client:
+        description: Build in the Google OAuth client, and fail without it
+        type: boolean
+        default: false
+      upload:
+        description: Keep the archives as artifacts
+        type: boolean
+        default: true
+    secrets:
+      DRAIN_GOOGLE_CLIENT_ID:
+        required: false
+      DRAIN_GOOGLE_CLIENT_SECRET:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require the Google client
+        if: inputs.google_client
+        env:
+          ID: ${{ secrets.DRAIN_GOOGLE_CLIENT_ID }}
+          SECRET: ${{ secrets.DRAIN_GOOGLE_CLIENT_SECRET }}
+        run: |
+          if [ -z "$ID" ] || [ -z "$SECRET" ]; then
+            echo "::error::DRAIN_GOOGLE_CLIENT_ID and DRAIN_GOOGLE_CLIENT_SECRET must be set for a release"
+            exit 1
+          fi
+
+      - name: Check, test and build in Debian 12
+        env:
+          DRAIN_GOOGLE_CLIENT_ID: ${{ inputs.google_client && secrets.DRAIN_GOOGLE_CLIENT_ID || '' }}
+          DRAIN_GOOGLE_CLIENT_SECRET: ${{ inputs.google_client && secrets.DRAIN_GOOGLE_CLIENT_SECRET || '' }}
+        run: packaging/build-linux.sh dist
+
+      - name: Test the installer and updater
+        run: python3 -B -m unittest tests.test_updater -v
+
+      - name: Test the built HTML reader
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y libwebkitgtk-6.0-4 bubblewrap xdg-dbus-proxy xvfb >/dev/null
+          mkdir "$RUNNER_TEMP/extracted"
+          tar -xzf "dist/drain-${{ matrix.target }}.tar.gz" -C "$RUNNER_TEMP/extracted"
+          # Ubuntu 24.04 keeps unprivileged user namespaces from WebKit's sandbox. Allow the
+          # reader them as the guide tells users to, for the path this copy is at.
+          sed "s#@{HOME}/.local/lib/drain/releases/\*/#$RUNNER_TEMP/extracted/drain/#" \
+            packaging/drain-html-reader.apparmor | sudo tee /etc/apparmor.d/drain-html-reader >/dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/drain-html-reader
+          DRAIN_READER="$RUNNER_TEMP/extracted/drain/drain-html-reader" GDK_BACKEND=x11 \
+            xvfb-run -a python3 -B -m unittest tests.test_reader -v
+
+      - name: Install and start in clean containers
+        run: |
+          # The containers stand in for distributions, but share the runner's kernel: lift
+          # Ubuntu's user-namespace restriction, which the step above covered.
+          sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
+          for image in \
+            docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c \
+            docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+          do
+            # WebKit sandboxes itself, which Docker otherwise forbids inside a container.
+            docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+              --security-opt systempaths=unconfined \
+              -v "$PWD:/source:ro" -v "$PWD/dist:/out" "$image" sh /source/packaging/verify-linux.sh
+          done
+
+      - name: Check the built-in Google client
+        if: inputs.google_client
+        run: |
+          grep -qx 'built-in Google client: built in' "dist/version-${{ matrix.target }}.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.upload
+        with:
+          name: drain-${{ matrix.target }}
+          path: dist/drain-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-${{ matrix.target }}
+          path: dist/*.png
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      DRAIN_TARGET: macos-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require the Google client
+        if: inputs.google_client
+        env:
+          ID: ${{ secrets.DRAIN_GOOGLE_CLIENT_ID }}
+          SECRET: ${{ secrets.DRAIN_GOOGLE_CLIENT_SECRET }}
+        run: |
+          if [ -z "$ID" ] || [ -z "$SECRET" ]; then
+            echo "::error::DRAIN_GOOGLE_CLIENT_ID and DRAIN_GOOGLE_CLIENT_SECRET must be set for a release"
+            exit 1
+          fi
+
+      - name: Install Blood
+        run: |
+          packaging/get-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >>"$GITHUB_PATH"
+
+      - name: Check, lint and test
+        run: |
+          blood pkg fetch
+          blood check
+          blood lint
+          blood test
+          # The sign-in is kept with `security`: try it against the runner's own keychain.
+          DRAIN_TEST_KEYCHAIN=1 blood test keyring_tests.blood
+
+      - name: Test the installer and updater
+        run: python3 -B -m unittest tests.test_updater -v
+
+      - name: Build drain.app
+        env:
+          DRAIN_GOOGLE_CLIENT_ID: ${{ inputs.google_client && secrets.DRAIN_GOOGLE_CLIENT_ID || '' }}
+          DRAIN_GOOGLE_CLIENT_SECRET: ${{ inputs.google_client && secrets.DRAIN_GOOGLE_CLIENT_SECRET || '' }}
+        run: |
+          bin/embed-client
+          bin/package "$RUNNER_TEMP/package"
+          git checkout -- builtin_client.blood
+          mkdir -p dist
+          COPYFILE_DISABLE=1 tar -C "$RUNNER_TEMP/package" -czf dist/drain-macos-arm64.tar.gz drain.app
+
+      - name: Test the HTML reader
+        run: DRAIN_READER="$RUNNER_TEMP/package/drain.app/Contents/MacOS/drain-html-reader" python3 -B -m unittest tests.test_reader -v
+
+      - name: Install, check and start the app
+        run: packaging/verify-macos.sh dist
+
+      - name: Check the built-in Google client
+        if: inputs.google_client
+        run: |
+          grep -qx 'built-in Google client: built in' dist/version-macos-arm64.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.upload
+        with:
+          name: drain-macos-arm64
+          path: dist/drain-macos-arm64.tar.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-macos-arm64
+          path: dist/*.png

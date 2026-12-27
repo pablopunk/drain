@@ -1,0 +1,60 @@
+# Releasing is deliberate: push a tag `vX.Y.Z` that matches VERSION. Running this by hand on a
+# branch builds and checks everything with the release's secrets, and publishes nothing.
+name: release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      google_client: true
+      upload: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    secrets:
+      DRAIN_GOOGLE_CLIENT_ID: ${{ secrets.DRAIN_GOOGLE_CLIENT_ID }}
+      DRAIN_GOOGLE_CLIENT_SECRET: ${{ secrets.DRAIN_GOOGLE_CLIENT_SECRET }}
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The tag is the version
+        run: test "$GITHUB_REF_NAME" = "$(cat VERSION)"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: drain-*
+          path: dist
+          merge-multiple: true
+
+      - name: Add the source archive and checksums
+        run: |
+          # drain v0.0.2 updates from this one. It carries no Google client.
+          git archive --format=tar.gz --output=dist/drain-source.tar.gz "$GITHUB_REF_NAME"
+          cd dist
+          sha256sum drain-linux-x86_64.tar.gz drain-linux-arm64.tar.gz drain-macos-arm64.tar.gz drain-source.tar.gz >SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "drain $GITHUB_REF_NAME" --generate-notes \
+            dist/drain-linux-x86_64.tar.gz dist/drain-linux-arm64.tar.gz dist/drain-macos-arm64.tar.gz \
+            dist/drain-source.tar.gz dist/SHA256SUMS

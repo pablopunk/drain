@@ -42,6 +42,11 @@ int main(int argc, char **argv) {
     if (ferror(stdin) || memchr(html->str, 0, html->len) || !g_utf8_validate(html->str, html->len, NULL)) return 1;
     g_unsetenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"); gtk_init();
     WebKitNetworkSession *session = webkit_network_session_new_ephemeral();
+    /* Content rules don't cover everything (a `preconnect` link still opens a socket), so every
+     * connection is also sent to a proxy that isn't there: port 9, discard. */
+    WebKitNetworkProxySettings *nowhere = webkit_network_proxy_settings_new("http://127.0.0.1:9", NULL);
+    webkit_network_session_set_proxy_settings(session, WEBKIT_NETWORK_PROXY_MODE_CUSTOM, nowhere);
+    webkit_network_proxy_settings_free(nowhere);
     WebKitSettings *settings = webkit_settings_new();
     webkit_settings_set_enable_javascript(settings, FALSE);
     webkit_settings_set_enable_javascript_markup(settings, FALSE);
