@@ -35,6 +35,7 @@ pub linear struct Client {
     priv dir: str = ""
     priv ids: Vec<str> = []
     priv more: bool = false
+    priv next_page_token: str = ""
     priv loaded: u64 = 0
     // The labels, asked for once a run.
     priv labelled: bool = false
@@ -61,6 +62,7 @@ pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.
         .Load => c.queue.push(.Load)
         .Apply(change) => c.queue.push(.Apply(move change))
         .Labels => c.queue.push(.Labels)
+        .Search { query, page_token } => c.queue.push(.Search { query, page_token })
         .ReadMessage(id) => c.queue.push(.ReadMessage(id))
     }
 }
@@ -104,7 +106,7 @@ priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, s
             pop(mut c)
             begin_sign_in(mut c)
         }
-        .Load | .Apply(_) | .Labels | .ReadMessage(_) => begin_call(mut c)
+        .Load | .Apply(_) | .Labels | .ReadMessage(_) | .Search { .. } => begin_call(mut c)
         .CancelSignIn | .SignOut => pop(mut c)
     }
 }
@@ -123,6 +125,11 @@ priv fn fail_front(mut c: Client, why: str) {
     }
     if c.queue.get_view(0) is .Some(.ReadMessage(id)) {
         c.events.push(.MessageFailed { id: id.clone(), why: why.clone() })
+        pop(mut c)
+        return
+    }
+    if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
+        c.events.push(.SearchFailed { query: query.clone(), page_token: page_token.clone(), why: why.clone() })
         pop(mut c)
         return
     }
@@ -408,6 +415,8 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock } {
         curl(mut c, .ReadMessage, drain.curl.get(full_message_url(id), c.access))
     } else if c.queue.get_view(0) is .Some(.Labels) {
         curl(mut c, .Labels, drain.curl.get(drain.labels.URL, c.access))
+    } else if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
+        curl(mut c, .List, drain.curl.get(search_url(query, page_token), c.access))
     } else if body.is_empty() {
         c.events.push(.Progress("Loading inbox…"))
         curl(mut c, .List, drain.curl.get(list_url(), c.access))
@@ -462,10 +471,15 @@ priv fn listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std
         .Err(_) => fail_front(mut c, "unreadable reply from Gmail")
         .Ok(page) => {
             c.more = page.more
+            c.next_page_token = page.next_page_token.clone()
             c.ids = page.ids.clone()
             c.loaded = 0
             if c.ids.is_empty() {
-                c.events.push(.Loaded { mails: [], more: false })
+                if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
+                    c.events.push(.SearchResults { query: query.clone(), page_token: page_token.clone(), mails: [], next_page_token: c.next_page_token.clone() })
+                } else {
+                    c.events.push(.Loaded { mails: [], more: false })
+                }
                 pop(mut c)
                 want_labels(mut c)
                 return
@@ -531,7 +545,7 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
         match move parsed {
             .Ok(m) => {
                 // It can leave the inbox between the list and this call.
-                if !m.in_inbox { continue }
+                if !m.in_inbox && !(c.queue.get_view(0) is .Some(.Search { .. })) { continue }
                 let sent = std.time.Timestamp { ns: sent_ns(m) }
                 let offset = std.sys.Clock.zone_offset(sent) ?? now_offset
                 mails.push(to_mail(m, i + 1, now, now_offset, offset))
@@ -553,7 +567,11 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
         c.events.push(.Warning("$failed messages couldn't be loaded"))
         c.events.push(.Incomplete)
     }
-    c.events.push(.Loaded { mails, more: c.more })
+    if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
+        c.events.push(.SearchResults { query: query.clone(), page_token: page_token.clone(), mails, next_page_token: c.next_page_token.clone() })
+    } else {
+        c.events.push(.Loaded { mails, more: c.more })
+    }
     pop(mut c)
     want_labels(mut c)
 }

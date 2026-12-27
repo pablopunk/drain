@@ -35,6 +35,7 @@ pub enum Request {
     Load
     /// Fetch the label names and colors; the provider asks itself once the inbox is in.
     Labels
+    Search { query: str, page_token: str }
     ReadMessage(str)
     Apply(Change)
 }
@@ -49,6 +50,8 @@ pub enum Event {
     Incomplete
     Loaded { mails: Vec<drain.inbox.Mail>, more: bool }
     LoadFailed(str)
+    SearchResults { query: str, page_token: str, mails: Vec<drain.inbox.Mail>, next_page_token: str }
+    SearchFailed { query: str, page_token: str, why: str }
     /// The oldest `Apply` not yet answered went through.
     Applied
     ApplyFailed(str)

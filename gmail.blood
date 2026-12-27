@@ -9,6 +9,17 @@ pub fn list_url() -> str {
     "$API?labelIds=INBOX&maxResults=$PAGE_SIZE"
 }
 
+/// Search all Gmail history using Gmail query syntax and an optional opaque page token.
+pub fn search_url(query: str, page_token: str) -> str {
+    let url = "$API?maxResults=$PAGE_SIZE&q="
+    std.enc.push_percent(mut url, query, .Component)
+    if !page_token.is_empty() {
+        url.push("&pageToken=")
+        std.enc.push_percent(mut url, page_token, .Component)
+    }
+    url
+}
+
 pub fn message_url(id: str) -> str {
     "$API/$id?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date"
 }
@@ -49,6 +60,8 @@ pub struct Page {
     pub ids: Vec<str>
     /// Whether the inbox holds more than this page.
     pub more: bool
+    /// Opaque token for the next page, empty when there is no next page.
+    pub next_page_token: str
 }
 
 /// Reads a `messages.list` answer. An empty inbox has no `messages` field at all.
@@ -63,8 +76,9 @@ pub fn parse_list(json: str) -> Page fails { std.json.Bad } {
             if valid_id(id) { ids.push(id) }
         }
     }
-    let more = !root.str_or("nextPageToken", "")?.is_empty()
-    Page { ids, more }
+    let next_page_token = root.str_or("nextPageToken", "")?
+    let more = !next_page_token.is_empty()
+    Page { ids, more, next_page_token }
 }
 
 /// The `error.message` Google puts in a refused request's body, or "" when there is none.

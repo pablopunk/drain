@@ -272,6 +272,8 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
                 s.status = "Loading inbox…"
             }
         }
+        .SearchResults { .. } => {}
+        .SearchFailed { .. } => {}
         .Incomplete => s.partial = true
         .Progress(text) => s.status = text
         .Loaded { mails, more } => {

@@ -100,3 +100,15 @@ test "the labels are asked for after the inbox, once, and failing to get them sa
         c.close()
     }
 }
+
+test "search replies retain their query and page token" {
+    provide { std.sys.Host } {
+        let c = client()
+        c.queue.push(.Search { query: "from:a@example.com", page_token: "first" })
+        listed(mut c, drain.job.Done { code: 0, out: "{\"nextPageToken\":\"next\"}\n200" })
+        let events = std.mem.take(mut c.events)
+        assert events.len() == 1
+        assert events[0] is .SearchResults { query, page_token, next_page_token, .. } && query == "from:a@example.com" && page_token == "first" && next_page_token == "next"
+        c.close()
+    }
+}

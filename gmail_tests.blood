@@ -46,6 +46,7 @@ test "the list reply gives ids and whether there is more" {
     }
     assert page.ids == ["18f0aa01", "18f0aa02"]
     assert page.more
+    assert page.next_page_token == "123"
     let empty = try parse_list(r#"{"resultSizeEstimate":0}"#)
     let .Ok(none) = move empty else {
         assert false
@@ -153,4 +154,9 @@ test "padded HTML displays when the plain alternative is blank" {
     let m = try parse_full_message(r#"{"id":"abc","payload":{"mimeType":"multipart/alternative","parts":[{"mimeType":"text/plain","body":{"data":"ICAg"}},{"mimeType":"text/html","body":{"data":"PGh0bWw-PGhlYWQ-PHRpdGxlPkhpZGRlbjwvdGl0bGU-PHN0eWxlPmJvZHl7fTwvc3R5bGU-PC9oZWFkPjwhLS0gPHN0eWxlPiAtLT48cCB0aXRsZT0iMSA-IDAiPldlZWtseSBkaWdlc3Q8L3A-PHA-NDIgdmlzaXRzPC9wPjwvaHRtbD4="}}]}}"#)
     let .Ok(m) = move m else { assert false; return }
     assert m.body == "Weekly digest\n42 visits"
+}
+
+test "search URL encodes Gmail syntax and opaque page tokens" {
+    assert search_url("from:a@example.com subject:hello world", "") == "$API?maxResults=100&q=from%3Aa%40example.com%20subject%3Ahello%20world"
+    assert search_url("in:anywhere", "a+b/=") == "$API?maxResults=100&q=in%3Aanywhere&pageToken=a%2Bb%2F%3D"
 }
