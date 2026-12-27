@@ -752,7 +752,7 @@ priv fn in_links(mut s: State, msg: Msg) -> bool {
 
 priv fn open_link(mut s: State, i: u64) {
     close_hints(mut s)
-    if i < s.links.len() && drain.links.safe(s.links[i].url) { s.open_url = s.links[i].url.clone() }
+    if i < s.links.len() && drain.links.safe(s.links[i].url) { s.open_url = s.links[i].url.clone(); s.link_hover = .None }
 }
 
 /// The address to name in the footer: of the link under the pointer, or else the one `Tab` is on.
