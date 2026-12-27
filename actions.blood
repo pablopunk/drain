@@ -105,11 +105,12 @@ priv fn mail_actions(x: Inbox, mut out: Vec<Action>) {
     }
     if !x.tabs.is_empty() {
         let count = x.tabs.len() + 1
-        out.push(entry(.NextTab, [plain(ui.KeyIn.Tab)], "tab", "next tab", 3, "tab shift+tab", "next, previous tab"))
+        let last = std.num.min(count, 9)
+        out.push(entry(.NextTab, [plain(ui.KeyIn.Tab)], "tab/1-$last", "switch", 3, "tab shift+tab", "next, previous tab"))
         out.push(entry(.PrevTab, [shifted(ui.KeyIn.Tab)], "shift+tab", "prev tab", 9, "-", ""))
         for i in 0..std.num.min(count, 9) {
             let name = if i == 0 { "All" } else { x.tabs[i - 1].clone() }
-            out.push(entry(.TabAt(i), [ch('1' + i.to_u32())], "${i + 1}", name, 0, if i == 0 { "1-9" } else { "-" }, "open that tab"))
+            out.push(entry(.TabAt(i), [ch('1' + i.to_u32())], "${i + 1}", name, 0, if i == 0 { "1-$last" } else { "-" }, "open that tab"))
         }
     }
     out.push(ai(.Pick, [ch('c')], "c", "categories", 3, "c", "select a category (AI)"))
