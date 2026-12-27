@@ -8,6 +8,7 @@ const MAX_OUTPUT: u64 = 8_388_608
 pub linear struct Job {
     child: std.sys.IoChild
     out: std.bytes.Bytes
+    limit: u64
 }
 
 /// What a finished program left behind.
@@ -19,6 +20,11 @@ pub struct Done {
 
 /// Starts `program`, writes `input` to its stdin and returns at once.
 pub fn start(program: str, args: [str], input: str) -> Job needs { std.sys.Process } fails { std.sys.IoError } {
+    start_with_limit(program, args, input, MAX_OUTPUT)?
+}
+
+/// The caller sets a higher limit for base64-encoded attachment responses only.
+pub fn start_with_limit(program: str, args: [str], input: str, limit: u64) -> Job needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     let opts = std.sys.SpawnOptions.piped()
@@ -27,7 +33,7 @@ pub fn start(program: str, args: [str], input: str) -> Job needs { std.sys.Proce
     // A program may exit before reading everything; its exit status says what happened.
     let _ = (try child.write_all(std.bytes.of_str(input))).is_ok()
     child.close_stdin()
-    Job { child, out: std.bytes.Bytes.new() }
+    Job { child, out: std.bytes.Bytes.new(), limit }
 }
 
 /// Collects whatever the program has printed, without waiting for more, and returns the result
@@ -37,7 +43,7 @@ pub fn Job.poll(mut j: Job) -> Option<Done> {
         match try j.child.read_stdout_within(mut j.out, 0) {
             .Ok(n) => {
                 if n == 0 { break }
-                if j.out.len() > MAX_OUTPUT { return .Some(Done { code: 255 }) }
+                if j.out.len() > j.limit { return .Some(Done { code: 255 }) }
             }
             .Err(e) => {
                 if e.kind is std.sys.IoKind.TimedOut { return .None }
@@ -58,6 +64,6 @@ pub fn Job.poll(mut j: Job) -> Option<Done> {
 
 /// Ends the job: stops the program if it is still running, reaps it and forgets its output.
 pub fn Job.kill(move j: Job) needs { std.sys.Process } {
-    let Job { child, out } = move j
+    let Job { child, out, .. } = move j
     child.abort()
 }

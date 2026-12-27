@@ -430,9 +430,22 @@ pub struct FullMessage {
     pub date: str = ""
     pub body: str = ""
     pub html: str = ""
+    pub attachments: Vec<drain.attachments.Part> = []
+    pub plain_ref: str = ""
+    pub html_ref: str = ""
+    pub has_plain: bool = false
 }
 
 priv struct Bodies { plain: str = "", html: str = "" }
+
+pub fn attachment_url(message_id: str, part_id: str) -> str {
+    "$API/$message_id/attachments/$part_id"
+}
+
+pub fn attachment_data(json: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(json))
+    root.field("data")?.as_str()?
+}
 
 /// Read the inline MIME parts only. Attachments and external resources are never fetched.
 pub fn parse_full_message(json: str) -> FullMessage fails { std.json.Bad } {
@@ -453,36 +466,40 @@ pub fn parse_full_message(json: str) -> FullMessage fails { std.json.Bad } {
             }
         }
         let bodies = Bodies {}
-        read_parts(payload, mut bodies, 0)?
+        read_parts(payload, mut bodies, mut m, 0)?
         m.html = bodies.html.clone()
-        m.body = if !bodies.plain.trim().is_empty() { bodies.plain.trim() } else { html_text(bodies.html) }
+        m.has_plain = !bodies.plain.trim().is_empty()
+        m.body = if m.has_plain { bodies.plain.trim() } else { html_text(bodies.html) }
     }
     m
 }
 
-priv fn read_parts(part: std.json.Cursor, mut bodies: Bodies, depth: u64) -> () fails { std.json.Bad } {
+priv fn read_parts(part: std.json.Cursor, mut bodies: Bodies, mut m: FullMessage, depth: u64) -> () fails { std.json.Bad } {
     if depth > 30 { return }
     let mime = std.text.ascii_lower_str(part.str_or("mimeType", "")?)
     let filename = part.str_or("filename", "")?
-    if filename.is_empty() && (mime == "text/plain" || mime == "text/html") {
-        if part.get_field("body")? is .Some(body) {
-            let data = body.str_or("data", "")?
-            if !data.is_empty() {
-                // Gmail also returns padded base64url. Decode both representations.
-                let end = data.len()
-                while end > 0 && data.byte(end - 1) == '=' { end -= 1 }
-                let bytes = try std.enc.base64_decode_vec(std.bytes.of_str(data[0..end]), .UrlNoPad)
-                if bytes is .Ok(decoded) {
-                    let text = std.text.from_utf8_lossy(decoded.view_of())
-                    if mime == "text/plain" && bodies.plain.is_empty() { bodies.plain = text.clone() }
-                    if mime == "text/html" && bodies.html.is_empty() { bodies.html = text }
-                }
+    if part.get_field("body")? is .Some(body) {
+        let data = body.str_or("data", "")?
+        let id = body.str_or("attachmentId", "")?
+        if !filename.is_empty() && (!id.is_empty() || !data.is_empty()) {
+            let size = body.u64_or("size", 0)?
+            m.attachments.push(drain.attachments.Part { name: clean(filename), mime: mime.clone(), size, id, data })
+            return
+        }
+        if filename.is_empty() && (mime == "text/plain" || mime == "text/html") {
+            if !data.is_empty() && drain.attachments.decode(data) is .Some(decoded) {
+                let text = std.text.from_utf8_lossy(decoded.view_of())
+                if mime == "text/plain" && bodies.plain.trim().is_empty() { bodies.plain = text.clone() }
+                if mime == "text/html" && bodies.html.trim().is_empty() { bodies.html = text }
+            } else if drain.attachments.valid_id(id) {
+                if mime == "text/plain" && m.plain_ref.is_empty() { m.plain_ref = id.clone() }
+                if mime == "text/html" && m.html_ref.is_empty() { m.html_ref = id.clone() }
             }
         }
     }
     if part.get_field("parts")? is .Some(found) {
         let parts = found
-        while parts.next_elem()? is .Some(child) { read_parts(child, mut bodies, depth + 1)? }
+        while parts.next_elem()? is .Some(child) { read_parts(child, mut bodies, mut m, depth + 1)? }
     }
 }
 

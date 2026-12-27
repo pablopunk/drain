@@ -21,3 +21,82 @@ pub fn safe_filename(name: str) -> str {
     let result = trimmed[start..].trim()
     if result.is_empty() { "attachment" } else { result }
 }
+
+pub struct Part {
+    pub name: str
+    pub mime: str
+    pub size: u64
+    pub id: str = ""
+    pub data: str = ""
+}
+
+/// Only supported document and image types are handed to the OS viewer.
+pub fn viewer_ext(mime: str) -> str {
+    match mime {
+        "application/pdf" => ".pdf"
+        "text/plain" => ".txt"
+        "image/png" => ".png"
+        "image/jpeg" => ".jpg"
+        "image/gif" => ".gif"
+        "image/webp" => ".webp"
+        _ => ""
+    }
+}
+
+pub fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 4096 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+pub fn decode(data: str) -> Option<Vec<u8>> {
+    let end = data.len()
+    while end > 0 && data.byte(end - 1) == '=' { end -= 1 }
+    match try std.enc.base64_decode_vec(std.bytes.of_str(data[0..end]), .UrlNoPad) {
+        .Ok(bytes) => .Some(move bytes)
+        .Err(_) => .None
+    }
+}
+
+priv fn write_unique(dir: str, name: str, bytes: [u8]) -> str needs { std.sys.Fs } {
+    if !(try std.sys.Fs.make_dir_all(dir)).is_ok() { return "" }
+    for i in 0..100u64 {
+        let path = std.path.join(dir, if i == 0 { name.clone() } else { "$i-$name" })
+        match try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600) {
+            .Err(_) => { if !(std.sys.Fs.exists(path) ?? false) { return "" } }
+            .Ok(fd) => {
+                let wrote = (try std.sys.Fs.write_all(fd, bytes)).is_ok()
+                let closed = (try std.sys.Fs.close(move fd)).is_ok()
+                if wrote && closed { return path }
+                let _ = try std.sys.Fs.remove(path)
+                return ""
+            }
+        }
+    }
+    ""
+}
+
+pub fn deliver(home: str, part: Part, data: str, open: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process } {
+    let .Some(bytes) = decode(data) else { return "Couldn't decode attachment" }
+    if bytes.len() != part.size && part.size > 0 { return "Attachment size did not match Gmail's reply" }
+    let name = safe_filename(part.name)
+    if !open {
+        let folder = std.path.join(home, "Downloads")
+        let path = write_unique(folder, name, bytes.view_of())
+        return if path.is_empty() { "Couldn't save attachment" } else { "Saved to $path" }
+    }
+    let ext = viewer_ext(part.mime)
+    if ext.is_empty() { return "Save this file to open it separately" }
+    let base = std.sys.Env.var("XDG_RUNTIME_DIR") ?? std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let random = try std.sys.Random.bytes(12)
+    let .Ok(random) = move random else { return "Couldn't create attachment directory" }
+    let folder = std.path.join(base, "drain-attachment-${drain.signin.base64url(random)}")
+    if !(try std.sys.Fs.create_dir_mode(folder, 0o700)).is_ok() { return "Couldn't create attachment directory" }
+    let typed = if std.text.ascii_lower_str(name).ends_with(ext) { name.clone() } else { "$name$ext" }
+    let path = write_unique(folder, typed, bytes.view_of())
+    if path.is_empty() { return "Couldn't prepare attachment" }
+    if drain.signin.open_browser(drain.signin.default_opener(), path) { "Opened $name" } else { "Couldn't launch the system viewer" }
+}

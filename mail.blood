@@ -39,6 +39,7 @@ pub enum Request {
     Labels
     Search { query: str, page_token: str }
     ReadMessage(str)
+    Attachment { id: str, part: drain.attachments.Part, open: bool }
     Apply(Change)
 }
 
@@ -59,6 +60,7 @@ pub enum Event {
     ApplyFailed(str)
     Message(drain.gmail.FullMessage)
     MessageFailed { id: str, why: str }
+    AttachmentNotice(str)
     Labels(Vec<drain.labels.Label>)
     Warning(str)
 }

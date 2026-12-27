@@ -181,6 +181,22 @@ priv fn category_actions(x: Categories, mut out: Vec<Action>) {
     }
 }
 
+priv fn attachment_entries(mut out: Vec<Action>, can_open: bool) {
+    out.push(entry(.AttachmentNext, [ch('a')], "a", "next attachment", 5, "a", "select the next attachment"))
+    if can_open { out.push(entry(.AttachmentOpen, [ch('o')], "o", "open file", 3, "o", "open the selected attachment")) }
+    out.push(entry(.AttachmentSave, [ch('d')], "d", "save file", 3, "d", "save the selected attachment to Downloads"))
+}
+
+priv fn reader_entries(s: State, mut out: Vec<Action>) {
+    if s.reader_message is .Some(m) {
+        if !m.html.is_empty() { out.push(html_action()) }
+        if !m.attachments.is_empty() {
+            let i = std.num.min(s.attachment_cursor, m.attachments.len() - 1)
+            attachment_entries(mut out, !drain.attachments.viewer_ext(m.attachments[i].mime).is_empty())
+        }
+    }
+}
+
 priv fn html_action() -> Action {
     entry(.OpenHtml, [ch('h')], "h", "view HTML", 1, "h", "open the formatted message in the HTML reader")
 }
@@ -227,6 +243,7 @@ pub fn catalog(live: bool) -> Vec<Listed> {
     let reader: Vec<Action> = []
     mail_actions(Inbox { reading: true }, mut reader)
     reader.push(html_action())
+    attachment_entries(mut reader, true)
     add(mut out, move reader, "Reader")
     let drained: Vec<Action> = []
     mail_actions(Inbox { empty: true, load_more: true }, mut drained)
@@ -341,7 +358,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
             if !s.search.loading && !s.search.reading && (!s.search.error.is_empty() || !s.search.next_page.is_empty()) {
                 out.push(entry(.SearchMore, [ch('n')], "n", if s.search.error.is_empty() { "more results" } else { "retry" }, 2, "n", "next page or retry"))
             }
-            if s.search.reading && s.reader_message is .Some(m) && !m.html.is_empty() { out.push(html_action()) }
+            if s.search.reading { reader_entries(s, mut out) }
         }
         return
     }
@@ -372,7 +389,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
                 load_more: empty && s.more
                 empty
             }, mut out)
-            if s.reading && s.reader_message is .Some(m) && !m.html.is_empty() { out.push(html_action()) }
+            if s.reading { reader_entries(s, mut out) }
             out.push(search_entry())
         }
         .SignIn => out.push(entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""))
@@ -388,6 +405,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
 pub fn twin(s: State, msg: Msg) -> Msg {
     match msg {
         .OpenAt(_) | .SearchAt(_) => .Open
+        .AttachmentAt(_) => .AttachmentNext
         .ToggleAt(_) | .PaintStart(_) | .PaintTo(_) => .Toggle
         .RangeTo(_) => .ExtendDown
         .ScrollBy(_) | .ScrollTo(_) => if s.palette { .Down } else { .PageDown }

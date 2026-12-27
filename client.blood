@@ -9,7 +9,7 @@ const EXPIRY_MARGIN_S: u64 = 60
 /// What the running job is for.
 @derive(Copy, Eq)
 priv enum Stage {
-    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, ReadMessage, Modify, Labels, LabelColors, FindLater, CreateLater
+    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, ReadMessage, ReadBody, ReadAttachment, Modify, Labels, LabelColors, FindLater, CreateLater
 }
 
 pub linear struct Client {
@@ -44,6 +44,8 @@ pub linear struct Client {
     priv looked: bool = false
     /// The id of the `Later` label, or empty while none is known.
     priv later: str = ""
+    priv message: Option<FullMessage> = .None
+    priv body_is_html: bool = false
 }
 
 pub fn Client.new(home: str) -> Client needs { std.sys.Fs } {
@@ -68,6 +70,7 @@ pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.
         .Labels => c.queue.push(.Labels)
         .Search { query, page_token } => c.queue.push(.Search { query, page_token })
         .ReadMessage(id) => c.queue.push(.ReadMessage(id))
+        .Attachment { id, part, open } => c.queue.push(.Attachment { id, part, open })
     }
 }
 
@@ -102,7 +105,7 @@ pub fn Client.close(move c: Client) needs { std.sys.Process, std.sys.Net, std.sy
 
 // Requests
 
-priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
     let .Some(front) = c.queue.get_view(0) else { return }
     match front {
         .Start => begin_lookup(mut c)
@@ -114,7 +117,7 @@ priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, s
             c.looked = true
             let _ = (try c.queue.insert(0, .Labels)).is_ok()
         }
-        .Load | .Apply(_) | .Labels | .ReadMessage(_) | .Search { .. } => begin_call(mut c)
+        .Load | .Apply(_) | .Labels | .ReadMessage(_) | .Search { .. } | .Attachment { .. } => begin_call(mut c)
         .CancelSignIn | .SignOut => pop(mut c)
     }
 }
@@ -131,7 +134,13 @@ priv fn fail_front(mut c: Client, why: str) {
         pop(mut c)
         return
     }
+    if c.queue.get_view(0) is .Some(.Attachment { .. }) {
+        c.events.push(.AttachmentNotice("Couldn't load attachment: $why"))
+        pop(mut c)
+        return
+    }
     if c.queue.get_view(0) is .Some(.ReadMessage(id)) {
+        c.message = .None
         c.events.push(.MessageFailed { id: id.clone(), why: why.clone() })
         pop(mut c)
         return
@@ -184,7 +193,10 @@ priv fn forget(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
 
 /// Starts a background program, or returns false when it could not be started.
 priv fn run(mut c: Client, stage: Stage, program: str, args: [str], input: str) -> bool needs { std.sys.Process } {
-    match try drain.job.start(program, args, input) {
+    let started = if stage == .ReadAttachment || stage == .ReadMessage || stage == .ReadBody {
+        try drain.job.start_with_limit(program, args, input, 36_700_160)
+    } else { try drain.job.start(program, args, input) }
+    match move started {
         .Ok(job) => {
             stop_job(mut c)
             c.stage = stage
@@ -252,6 +264,8 @@ priv fn finish(mut c: Client, stage: Stage, move done: drain.job.Done) needs { s
         .List => listed(mut c, done)
         .Fetch => fetched(mut c, done)
         .ReadMessage => message_fetched(mut c, done)
+        .ReadBody => body_fetched(mut c, done)
+        .ReadAttachment => attachment_fetched(mut c, done)
         .Modify => modified(mut c, done)
         .Labels => labels_listed(mut c, done)
         .LabelColors => labels_colored(mut c, done)
@@ -406,7 +420,13 @@ priv fn keep_access(mut c: Client, t: drain.oauth.Tokens) needs { std.sys.Clock 
 
 // API calls
 
-priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock } {
+priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    if c.queue.get_view(0) is .Some(.Attachment { part, open, .. }) && !part.data.is_empty() {
+        let notice = drain.attachments.deliver(c.home, part, part.data, open)
+        c.events.push(.AttachmentNotice(notice))
+        pop(mut c)
+        return
+    }
     let .Some(app) = c.app else {
         need_sign_in(mut c, no_client(c.home))
         return
@@ -431,6 +451,9 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock } {
     if c.queue.get_view(0) is .Some(.ReadMessage(id)) {
         if !valid_id(id) { fail_front(mut c, "invalid message id"); return }
         curl(mut c, .ReadMessage, drain.curl.get(full_message_url(id), c.access))
+    } else if c.queue.get_view(0) is .Some(.Attachment { id, part, .. }) {
+        if !valid_id(id) || !drain.attachments.valid_id(part.id) { fail_front(mut c, "invalid attachment id"); return }
+        curl(mut c, .ReadAttachment, drain.curl.get(attachment_url(id, part.id), c.access))
     } else if c.queue.get_view(0) is .Some(.Labels) {
         curl(mut c, .Labels, drain.curl.get(drain.labels.URL, c.access))
     } else if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
@@ -721,7 +744,7 @@ priv fn modified(mut c: Client, done: drain.job.Done) {
     }
 }
 
-priv fn message_fetched(mut c: Client, done: drain.job.Done) {
+priv fn message_fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Process } {
     let r = drain.curl.response(done.out)
     if retry(mut c, r.status) { return }
     if r.status != 200 { fail_front(mut c, refusal(done, r)); return }
@@ -731,8 +754,63 @@ priv fn message_fetched(mut c: Client, done: drain.job.Done) {
             if c.queue.get_view(0) is .Some(.ReadMessage(id)) {
                 if m.id != id { fail_front(mut c, "unexpected message from Gmail"); return }
             }
-            c.events.push(.Message(m))
-            pop(mut c)
+            c.message = .Some(m)
+            next_body(mut c)
         }
     }
+}
+
+priv fn next_body(mut c: Client) needs { std.sys.Process } {
+    let message = std.mem.take(mut c.message)
+    if move message is .Some(m) {
+        let part = ""
+        if m.html.is_empty() && !m.html_ref.is_empty() {
+            part = std.mem.take(mut m.html_ref)
+            c.body_is_html = true
+        } else if !m.has_plain && !m.plain_ref.is_empty() {
+            part = std.mem.take(mut m.plain_ref)
+            c.body_is_html = false
+        }
+        if part.is_empty() {
+            c.events.push(.Message(m))
+            pop(mut c)
+        } else {
+            let url = attachment_url(m.id, part)
+            c.message = .Some(m)
+            curl(mut c, .ReadBody, drain.curl.get(url, c.access))
+        }
+    }
+}
+
+priv fn body_fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Process } {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) { c.message = .None; return }
+    let message = std.mem.take(mut c.message)
+    if move message is .Some(m) {
+        if r.status == 200 && (try attachment_data(r.body)) is .Ok(data) && drain.attachments.decode(data) is .Some(bytes) {
+            let text = std.text.from_utf8_lossy(bytes.view_of())
+            if c.body_is_html {
+                m.html = text.clone()
+                if !m.has_plain { m.body = html_text(text) }
+            } else if !text.trim().is_empty() {
+                m.body = text.trim()
+                m.has_plain = true
+            }
+        }
+        c.message = .Some(m)
+        next_body(mut c)
+    }
+}
+
+priv fn attachment_fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process } {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) { return }
+    if r.status != 200 { fail_front(mut c, refusal(done, r)); return }
+    if c.queue.get_view(0) is .Some(.Attachment { part, open, .. }) {
+        match try attachment_data(r.body) {
+            .Ok(data) => c.events.push(.AttachmentNotice(drain.attachments.deliver(c.home, part, data, open)))
+            .Err(_) => { fail_front(mut c, "unreadable reply from Gmail"); return }
+        }
+    }
+    pop(mut c)
 }

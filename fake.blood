@@ -77,5 +77,13 @@ pub fn html_message() -> drain.gmail.FullMessage {
     <table style="border-collapse:collapse"><tr><th style="padding:12px;background:#dceaff">When</th>
     <td style="padding:12px;background:#f2f6fc">Thursday at 13:00</td></tr></table>
     </main></body></html>"#
-    drain.gmail.FullMessage { id: "demo-html", from: "Ada Moreno <ada@example.org>", to: "Me <me@example.org>", body: drain.gmail.html_text(html), html }
+    let pdf = drain.attachments.Part {
+        name: "reservation.pdf", mime: "application/pdf", size: 592,
+        data: "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA0IDAgUiA-PiA-PiAvQ29udGVudHMgNSAwIFIgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4-CmVuZG9iago1IDAgb2JqCjw8IC9MZW5ndGggNDkgPj4Kc3RyZWFtCkJUIC9GMSAyNCBUZiA2MCA3MjAgVGQgKEx1bmNoIHJlc2VydmF0aW9uKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU4IDAwMDAwIG4gCjAwMDAwMDAxMTUgMDAwMDAgbiAKMDAwMDAwMDI0MSAwMDAwMCBuIAowMDAwMDAwMzExIDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA-PgpzdGFydHhyZWYKNDA5CiUlRU9GCg=="
+    }
+    let note = drain.attachments.Part { name: "directions.txt", mime: "text/plain", size: 12, data: "U2VlIHlvdSBzb29u" }
+    drain.gmail.FullMessage {
+        id: "demo-html", from: "Ada Moreno <ada@example.org>", to: "Me <me@example.org>",
+        body: drain.gmail.html_text(html), html, attachments: [pdf, note]
+    }
 }

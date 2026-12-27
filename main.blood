@@ -235,6 +235,14 @@ pub fn main() -> u8 {
                     }
                 }
                 keep_cache(mut state, cache)
+            } else if !state.requests.is_empty() {
+                let requests = outgoing(mut state)
+                for request in move requests {
+                    if request is .Attachment { part, open, .. } && !part.data.is_empty() {
+                        state.alert = drain.attachments.deliver(home, part, part.data, open)
+                        r.invalidate_all()
+                    }
+                }
             }
             if icons_up && !waiting.is_empty() && std.sys.Clock.now() < favicons_until {
                 let still: Vec<str> = []

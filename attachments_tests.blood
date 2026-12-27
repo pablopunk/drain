@@ -8,3 +8,13 @@ test "attachment names cannot contain paths, controls or hidden names" {
     assert safe_filename("a\\b.pdf") == "a_b.pdf"
     assert safe_filename("") == "attachment"
 }
+
+test "full MIME parsing distinguishes file attachments from attachment-backed HTML" {
+    let m = drain.gmail.parse_full_message(r#"{"id":"abc","payload":{"mimeType":"multipart/mixed","parts":[{"mimeType":"text/html","body":{"attachmentId":"body_1"}},{"mimeType":"application/pdf","filename":"report.pdf","body":{"attachmentId":"file-2","size":12}},{"mimeType":"text/plain","filename":"note.txt","body":{"data":"SGk=","size":2}}]}}"#)?
+    assert m.html_ref == "body_1" && m.body.is_empty()
+    assert m.attachments.len() == 2 && m.attachments[0].name == "report.pdf"
+    assert m.attachments[0].id == "file-2" && m.attachments[0].size == 12
+    let .Some(bytes) = decode(m.attachments[1].data) else { assert false; return }
+    assert std.text.from_utf8_lossy(bytes.view_of()) == "Hi"
+    assert valid_id("A-z_0") && !valid_id("../file")
+}

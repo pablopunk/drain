@@ -392,3 +392,16 @@ test "reader requests each open message and ignores a late reply" {
     apply_event(mut s, .Message(drain.gmail.FullMessage { id: "a2", body: "right" }))
     assert s.reader_message.is_some()
 }
+
+test "the reader chooses and saves an attachment through its keys" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox(), demo: true }
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    press(mut w, mut s, char('a'), ui.Mods {})
+    assert s.attachment_cursor == 1
+    press(mut w, mut s, char('d'), ui.Mods {})
+    let requests = outgoing(mut s)
+    assert requests.len() == 1
+    let .Attachment { id, part, open } = requests[0] else { assert false; return }
+    assert id == "demo-html" && part.name == "directions.txt" && !open
+}

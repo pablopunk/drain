@@ -32,6 +32,7 @@ pub enum Msg {
     Toggle, ExtendDown, ExtendUp, SelectAll, SelectSender
     Archive, Later, Read, Undo
     Open, OpenHtml, Help, Close, Quit
+    AttachmentNext, AttachmentAt(u64), AttachmentOpen, AttachmentSave
     Ai(drain.ai.Msg)
     SignIn, CancelSignIn, SignOut, Reload
     // The mouse. Rows are positions in the list.
@@ -80,6 +81,7 @@ pub struct State {
     pub reader_message: Option<drain.gmail.FullMessage> = .None
     pub reader_error: str = ""
     pub html_request: str = ""
+    pub attachment_cursor: u64 = 0
     pub demo: bool = false
     pub search: Search = Search {}
     pub help: bool = false
@@ -357,8 +359,15 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             s.cache_stale = true
             s.alert = if n > 1 { "Not saved, ${count(n, "change")} reverted: $why" } else { "Not saved, change reverted: $why" }
         }
-        .Message(m) => { if s.reader_id == m.id { s.reader_message = .Some(m); s.reader_error = "" } }
+        .Message(m) => {
+            if s.reader_id == m.id {
+                s.reader_message = .Some(m)
+                s.reader_error = ""
+                s.attachment_cursor = 0
+            }
+        }
         .MessageFailed { id, why } => { if s.reader_id == id { s.reader_error = why } }
+        .AttachmentNotice(notice) => s.alert = notice
         .Labels(labels) => {
             s.labels = labels
             s.cache_stale = true
@@ -480,6 +489,10 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         open_palette(mut s, mut cmds)
         return
     }
+    if !s.help && (msg == .AttachmentNext || msg == .AttachmentOpen || msg == .AttachmentSave || (msg is .AttachmentAt(_))) {
+        attachment_action(mut s, msg)
+        return
+    }
     if !s.help && (s.search.active || msg == .SearchOpen) && msg != .Help && msg != .Quit {
         search_handle(mut s, msg, mut cmds)
         request_reader(mut s)
@@ -589,6 +602,7 @@ priv fn request_reader(mut s: State) {
         if m.gmail_id.is_empty() { s.reader_id = ""; s.reader_message = .None; return }
         if m.gmail_id == s.reader_id { return }
         s.reader_id = m.gmail_id.clone()
+        s.attachment_cursor = 0
         s.reader_message = .None
         s.reader_error = ""
         s.requests.push(.ReadMessage(m.gmail_id.clone()))
@@ -1229,6 +1243,7 @@ pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
             if !full.bcc.is_empty() { v.text_box("bcc", "Bcc: ${full.bcc}", .Fill, .Hug, muted) }
             if !full.reply_to.is_empty() { v.text_box("reply_to", "Reply-To: ${full.reply_to}", .Fill, .Hug, muted) }
             if !full.date.is_empty() { v.text_box("date", "Date: ${full.date}", .Fill, .Hug, muted) }
+            if !full.attachments.is_empty() { reader_attachments(s, full.attachments, mut v) }
             if full.body.is_empty() {
                 v.text_box("body-status", if m.preview.is_empty() { "No readable message body." } else { "No readable message body. Gmail preview:" }, .Fill, .Hug, muted)
                 if !m.preview.is_empty() { v.text_box("body-preview", m.preview, .Fill, .Hug, text) }
@@ -1239,6 +1254,51 @@ pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
             v.text_box("body", "Couldn't load message: ${s.reader_error}", .Fill, .Hug, text)
         } else {
             v.text_box("body", if m.gmail_id.is_empty() { m.preview } else { "Loading message…" }, .Fill, .Hug, text)
+        }
+    }
+}
+
+priv fn attachment_action(mut s: State, msg: Msg) {
+    if !(if s.search.active { s.search.reading } else { s.reading }) { return }
+    let .Some(m) = s.reader_message else { return }
+    let total = m.attachments.len()
+    if total == 0 { return }
+    match msg {
+        .AttachmentAt(i) => { if i < total { s.attachment_cursor = i } }
+        .AttachmentNext => s.attachment_cursor = (s.attachment_cursor + 1) % total
+        .AttachmentOpen | .AttachmentSave => {
+            let part = m.attachments[std.num.min(s.attachment_cursor, total - 1)].clone()
+            let open = msg == .AttachmentOpen
+            if !open || !drain.attachments.viewer_ext(part.mime).is_empty() {
+                s.requests.push(.Attachment { id: m.id.clone(), part, open })
+                s.alert = "Loading attachment…"
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn reader_attachments(s: State, files: Vec<drain.attachments.Part>, mut v: ui.View<Msg>) {
+    let acts = actions(s)
+    let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
+    let label = v.style(ui.Style { color: .Some(s.pal.text), font: mono })
+    let muted = v.style(ui.Style { color: .Some(s.pal.muted), font: mono })
+    let chip = v.style(ui.Style { hover_bg: .Some(s.pal.selected()), radius: s.radius })
+    let current = v.style(ui.Style { bg: .Some(s.pal.selected()), radius: s.radius })
+    let start = first_row(s.attachment_cursor, 4)
+    v.col("attachments", ui.Box { gap: 4.0 }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("title", "Attachments (${files.len()})", label)
+            v.space()
+            action_button(s, acts, mut v, "open", .AttachmentOpen, chip, muted)
+            action_button(s, acts, mut v, "save", .AttachmentSave, chip, muted)
+        }
+        for i in start..std.num.min(files.len(), start + 4) {
+            v.row_ix(i, ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: if i == s.attachment_cursor { current } else { chip } }) { mut v =>
+                v.text_box("file", files[i].name, .Fill, .Fixed(18.0), label)
+                if files[i].size > 0 { v.text("size", "${files[i].size} B", muted) }
+            }
+            clickable(s, acts, mut v, .AttachmentAt(i))
         }
     }
 }
