@@ -238,6 +238,7 @@ pub fn catalog(live: bool) -> Vec<Listed> {
     let inbox: Vec<Action> = []
     mail_actions(Inbox { new_mail: 1, tabs: [""], undo: true, picked: 0 }, mut inbox)
     inbox.push(search_entry())
+    if live { inbox.push(refresh_entry()) }
     add(mut out, move inbox, "Inbox")
     add(mut out, [entry(.SearchMore, [ch('n')], "n", "more results", 2, "n", "load the next page of Gmail search results")], "Search")
     let reader: Vec<Action> = []
@@ -343,6 +344,10 @@ pub fn actions(s: State) -> Vec<Action> {
 }
 
 /// What the screen under the help offers.
+priv fn refresh_entry() -> Action {
+    entry(.RefreshInbox, [ctrl('r')], "ctrl+r", "refresh", 1, "ctrl+r", "refresh the Gmail inbox")
+}
+
 priv fn search_entry() -> Action {
     entry(.SearchOpen, [ch('/')], "/", "search", 2, "/", "search Gmail history")
 }
@@ -396,6 +401,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
             }, mut out)
             if s.reading { reader_entries(s, mut out) }
             out.push(search_entry())
+            if s.live && !s.syncing { out.push(refresh_entry()) }
             if !s.search.query.is_empty() { out.push(entry(.SearchTab, [ctrl('f')], "ctrl+f", "search results", 3, "ctrl+f", "switch to search results")) }
         }
         .SignIn => out.push(entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""))

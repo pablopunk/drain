@@ -16,7 +16,7 @@ The mouse works too: click a mail to open it, click or drag its checkbox to sele
 
 `l` sets mail aside for **Later** (`l` again brings it back). It stays in your Gmail inbox under a `Later` label, which drain creates the first time, but leaves `All`, so you can reach zero; find it in the `Later` tab (`2`).
 
-drain opens on your last inbox right away and syncs behind it: what you did elsewhere applies quietly, and new mail waits in a row at the top until you press `n`. The cache is `~/.cache/drain/inbox.json`, readable only by you and deleted on sign-out. Each row also shows its Gmail labels, in their Gmail colors, and a `*` when starred.
+Drain opens on your last inbox right away and syncs in the background every two minutes. Press `Ctrl+R` to refresh on demand. During sync, what you did elsewhere applies quietly, and new mail waits in a row at the top until you press `n`. The cache is `~/.cache/drain/inbox.json`, readable only by you and deleted on sign-out. Each row also shows its Gmail labels, in their Gmail colors, and a `*` when starred.
 
 Press `:`, `Ctrl+K`, or `Cmd+K` to open the command palette, and `?` for the keys that work where you are. Inside text fields, use the modified shortcuts.
 
