@@ -1,0 +1,323 @@
+/// Every user action, defined once: its keys, what the screen calls it, and the message it sends.
+/// Key bindings, the footer, the help screen and every clickable control come from here, so the
+/// mouse can do nothing the keyboard can't and nothing does it without saying which key.
+///
+/// The window's `draw` never calls `on_click`, `on_drag` or `on_input` itself: it goes through
+/// `clickable`, `draggable` and `on_pointer` below, which wire nothing for a message no action stands behind.
+namespace drain
+
+/// One key press that triggers an action.
+@derive(Copy)
+pub struct Chord {
+    pub key: ui.KeyIn
+    pub mods: ui.Mods
+}
+
+pub struct Action {
+    pub msg: Msg
+    /// Every key that triggers it. Empty only when the toolkit handles the key itself.
+    pub keys: Vec<Chord> = []
+    /// The key as shown on screen.
+    pub cap: str
+    pub what: str
+    /// How much the footer wants it: 1 is kept longest in a narrow window, 0 is never shown.
+    pub rank: u64 = 0
+    /// The key column of the help screen; empty when another row there covers this one.
+    pub doc: str = ""
+    /// What the help screen says, when the footer's word is too short or changes.
+    pub long: str = ""
+    /// How many presses it takes.
+    pub presses: u64 = 1
+}
+
+/// The key and the word, as written on a control.
+pub fn Action.text(a: Action) -> str { "${a.cap} ${a.what}" }
+
+priv fn plain(key: ui.KeyIn) -> Chord { Chord { key, mods: ui.Mods {} } }
+priv fn ch(c: u32) -> Chord { plain(ui.KeyIn.Char { ch: c }) }
+priv fn shifted(key: ui.KeyIn) -> Chord { Chord { key, mods: ui.Mods { shift: true } } }
+priv fn ctrl(c: u32) -> Chord { Chord { key: ui.KeyIn.Char { ch: c }, mods: ui.Mods { cmd: true } } }
+/// A character that needs Shift, which shells report with or without the modifier.
+priv fn upper(c: u32) -> Vec<Chord> { [shifted(ui.KeyIn.Char { ch: c }), ch(c)] }
+
+priv fn entry(move msg: Msg, move keys: Vec<Chord>, cap: str, what: str, rank: u64, doc: str, long: str) -> Action {
+    Action { msg, keys, cap: cap.clone(), what: what.clone(), rank, doc: doc.clone(), long: long.clone() }
+}
+
+priv fn ai(move msg: drain.ai.Msg, move keys: Vec<Chord>, cap: str, what: str, rank: u64, doc: str, long: str) -> Action {
+    entry(.Ai(msg), move keys, cap, what, rank, doc, long)
+}
+
+// Each screen's actions, in the order the footer shows them.
+
+/// What the list and the open mail offer depends on.
+priv struct Inbox {
+    reading: bool = false
+    picked: u64 = 0
+    /// How many mails wait behind the row at the top, and whether the last sync failed.
+    new_mail: u64 = 0
+    retry: bool = false
+    /// The category names, when there are tabs.
+    tabs: Vec<str> = []
+    undo: bool = false
+    /// The list is drained and the provider has more.
+    load_more: bool = false
+    empty: bool = false
+}
+
+priv fn mail_actions(x: Inbox, mut out: Vec<Action>) {
+    let reading = x.reading
+    let empty = x.empty
+    if x.new_mail > 0 {
+        out.push(entry(.News, [ch('n')], "n", "show ${x.new_mail} new", 1, "n", "show new mail, or retry a sync"))
+    } else if x.retry {
+        out.push(entry(.News, [ch('n')], "n", "try again", 1, "n", "show new mail, or retry a sync"))
+    }
+    if empty {
+        if x.load_more { out.push(entry(.Open, [plain(ui.KeyIn.Enter)], "enter", "load more", 1, "", "")) }
+    } else {
+        if reading {
+            out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "back", 1, "", ""))
+        }
+        out.push(entry(.Down, [ch('j'), plain(ui.KeyIn.Down)], "j", if reading { "next" } else { "down" }, 4, "j k ↓ ↑", "next, previous"))
+        out.push(entry(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", if reading { "previous" } else { "up" }, 4, "", ""))
+        out.push(entry(.Open, [plain(ui.KeyIn.Enter)], "enter", if reading { "close" } else { "open" }, if reading { 0 } else { 1 }, "enter", "open, close"))
+        out.push(entry(.Toggle, [ch('x'), plain(ui.KeyIn.Space)], "x", "select", if reading { 0 } else { 1 }, "x space", "select, then next"))
+        out.push(entry(.SelectSender, [ch('s')], "s", "sender", if reading || x.picked > 0 { 0 } else { 5 }, "s", "select everything from this sender"))
+        out.push(entry(.SelectAll, [ctrl('a')], "ctrl+a", "all", if reading || x.picked > 0 { 0 } else { 6 }, "ctrl+a", "select all"))
+        out.push(entry(.Archive, [ch('e'), ch('y')], "e", if x.picked > 0 { "archive ${x.picked}" } else { "archive" }, 2, "e y", "archive selected (or this one)"))
+        out.push(entry(.Read, [ch('r')], "r", "read/unread", 4, "r", "read / unread"))
+    }
+    if x.undo { out.push(entry(.Undo, [ch('u'), ctrl('z')], "u", "undo", 2, "u ctrl+z", "undo the last action")) }
+    if !reading && x.picked > 0 {
+        out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "clear", 2, "esc", "clear selection, close"))
+    } else if !reading {
+        out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "clear", 0, "esc", "clear selection, close"))
+    }
+    if !empty {
+        out.push(entry(.ExtendDown, [shifted(ui.KeyIn.Char { ch: 'J' }), ch('J'), shifted(ui.KeyIn.Down)], "J", "extend down", 0, "J K shift+↓↑", "extend selection"))
+        out.push(entry(.ExtendUp, [shifted(ui.KeyIn.Char { ch: 'K' }), ch('K'), shifted(ui.KeyIn.Up)], "K", "extend up", 0, "", ""))
+        out.push(entry(.Top, [ch('g'), plain(ui.KeyIn.Home)], "g", "first", 0, "g G home end", "first, last"))
+        out.push(entry(.Bottom, [shifted(ui.KeyIn.Char { ch: 'G' }), ch('G'), plain(ui.KeyIn.End)], "G", "last", 0, "", ""))
+        out.push(entry(.PageDown, [plain(ui.KeyIn.PageDown), ctrl('d')], "pgdn", "ten down", 0, "pgdn pgup", "ten down, ten up"))
+        out.push(entry(.PageUp, [plain(ui.KeyIn.PageUp), ctrl('u')], "pgup", "ten up", 0, "ctrl+d ctrl+u", "ten down, ten up"))
+    }
+    if !x.tabs.is_empty() {
+        let count = x.tabs.len() + 1
+        out.push(entry(.NextTab, [plain(ui.KeyIn.Tab)], "tab", "next tab", 3, "tab shift+tab", "next, previous tab"))
+        out.push(entry(.PrevTab, [shifted(ui.KeyIn.Tab)], "shift+tab", "previous tab", 0, "", ""))
+        for i in 0..std.num.min(count, 9) {
+            let name = if i == 0 { "All" } else { x.tabs[i - 1].clone() }
+            out.push(entry(.TabAt(i), [ch('1' + i.to_u32())], "${i + 1}", name, 0, if i == 0 { "1-9" } else { "" }, "open that tab"))
+        }
+    }
+    out.push(ai(.Pick, [ch('c')], "c", "categories", 3, "c", "select a category (AI)"))
+    out.push(ai(.Manage, upper('C'), "C", "manage categories", 0, "C", "categories, even with AI off"))
+    out.push(entry(.Help, upper('?'), "?", "keys", 1, "?", "these keys"))
+}
+
+/// What the AI screens offer depends on.
+@derive(Copy)
+priv struct Categories {
+    screen: drain.ai.Screen
+    /// The cursor is on a category, not on the row that adds one.
+    on_category: bool = false
+    on: bool = false
+    confirm_remove: bool = false
+    confirm_disconnect: bool = false
+    /// How many categories have a number to choose them by.
+    numbered: u64 = 0
+}
+
+priv fn category_actions(x: Categories, mut out: Vec<Action>) {
+    let esc: Vec<Chord> = [plain(ui.KeyIn.Escape)]
+    match x.screen {
+        .Closed => {}
+        .Disclosure => {
+            out.push(ai(.Connect, [plain(ui.KeyIn.Enter)], "enter", "connect", 1, "", ""))
+            out.push(ai(.Back, move esc, "esc", "not now", 1, "", ""))
+        }
+        .Waiting => out.push(ai(.Back, move esc, "esc", "cancel", 1, "", ""))
+        .Edit => {
+            out.push(ai(.Save, [plain(ui.KeyIn.Enter)], "enter", "save", 1, "enter", "save the category"))
+            // Tab moves between the two inputs by itself.
+            out.push(ai(.NextField, [], "tab", "next field", 2, "tab", "next field"))
+            out.push(ai(.Back, move esc, "esc", "cancel", 1, "", ""))
+        }
+        .List => {
+            out.push(ai(.Down, [ch('j'), plain(ui.KeyIn.Down)], "j", "down", 4, "j k ↓ ↑", "next, previous"))
+            out.push(ai(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", "up", 4, "", ""))
+            let choose = if !x.on_category { "new" } else if x.on { "select" } else { "edit" }
+            out.push(ai(.Choose, [plain(ui.KeyIn.Enter)], "enter", choose, 1, "enter", "select its mails"))
+            out.push(ai(.Add, [ch('a'), ch('o')], "a", "new", 1, "a o", "new category"))
+            if x.on_category {
+                out.push(ai(.Change, [ch('i')], "i", "edit", 1, "i", "edit the category"))
+                let remove = if x.confirm_remove {
+                    ai(.Remove, [ch('d')], "d", "again: delete", 1, "dd", "delete the category")
+                } else {
+                    Action { presses: 2, ..ai(.Remove, [ch('d')], "dd", "delete", 1, "dd", "delete the category") }
+                }
+                out.push(remove)
+            }
+            // The same numbers as the tabs, where 1 is All.
+            for i in 0..x.numbered {
+                out.push(ai(.Number(i), [ch('2' + i.to_u32())], "${i + 2}", "select", 0, if i == 0 { "2-9" } else { "" }, "select that category"))
+            }
+            if x.confirm_disconnect {
+                out.push(ai(.Disconnect, upper('D'), "D", "again: disconnect", 1, "DD", "disconnect AI"))
+            } else if x.on {
+                out.push(Action { presses: 2, ..ai(.Disconnect, upper('D'), "DD", "disconnect", 3, "DD", "disconnect AI") })
+            } else {
+                out.push(ai(.Pick, [ch('c')], "c", "connect", 2, "", ""))
+            }
+            let back: Vec<Chord> = if x.on { [plain(ui.KeyIn.Escape), ch('c')] } else { move esc }
+            out.push(ai(.Back, move back, "esc", "back", 1, "esc", "back"))
+        }
+    }
+}
+
+priv fn sign_out() -> Action {
+    entry(.SignOut, [Chord { key: ui.KeyIn.Char { ch: 'O' }, mods: ui.Mods { cmd: true, shift: true } }, Chord { key: ui.KeyIn.Char { ch: 'o' }, mods: ui.Mods { cmd: true, shift: true } }], "ctrl+shift+o", "sign out", 8, "ctrl+shift+o", "sign out")
+}
+
+priv fn quit(rank: u64) -> Action { entry(.Quit, [ch('q')], "q", "quit", rank, "q", "quit") }
+
+/// Everything that can be done right now, on whichever screen is up.
+pub fn actions(s: State) -> Vec<Action> {
+    let out: Vec<Action> = []
+    if s.ai.open() {
+        let n = s.ai.config.categories.len()
+        category_actions(Categories { screen: s.ai.screen, on_category: s.ai.cursor < n, on: s.ai.on(), confirm_remove: s.ai.confirm_remove, confirm_disconnect: s.ai.confirm_disconnect, numbered: std.num.min(n, 8) }, mut out)
+        return out
+    }
+    match s.screen {
+        .Inbox => {
+            if s.help {
+                out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "close", 1, "", ""))
+                out.push(entry(.Help, upper('?'), "?", "close", 0, "", ""))
+            } else {
+                let tabs: Vec<str> = []
+                if tabbed(s) { for c in s.ai.config.categories { tabs.push(c.name.clone()) } }
+                let empty = s.inbox.is_empty()
+                mail_actions(Inbox {
+                    reading: s.reading && !empty
+                    picked: s.inbox.selected_count()
+                    new_mail: s.inbox.incoming.len()
+                    retry: s.sync_failed
+                    tabs
+                    undo: s.inbox.can_undo()
+                    load_more: empty && s.more
+                    empty
+                }, mut out)
+            }
+        }
+        .SignIn => out.push(entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""))
+        .SigningIn => out.push(entry(.CancelSignIn, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""))
+        .Loading => { if s.load_failed { out.push(entry(.Reload, [plain(ui.KeyIn.Enter)], "enter", "try again", 1, "", "")) } }
+        .Checking => {}
+    }
+    out.push(quit(if s.screen != .Inbox { 1 } else if s.help { 1 } else { 7 }))
+    if s.live && s.screen != .SignIn && !s.help { out.push(sign_out()) }
+    out
+}
+
+/// Every action there is, for the help screen.
+pub fn catalog(live: bool) -> (Vec<Action>, Vec<Action>) {
+    let mail: Vec<Action> = []
+    mail_actions(Inbox { new_mail: 1, tabs: [""], undo: true, picked: 0 }, mut mail)
+    mail.push(quit(0))
+    if live { mail.push(sign_out()) }
+    let categories: Vec<Action> = []
+    category_actions(Categories { screen: .List, on_category: true, on: true, numbered: 1 }, mut categories)
+    category_actions(Categories { screen: .Edit }, mut categories)
+    (mail, categories)
+}
+
+/// The keyboard's version of what a pointer message does: the same thing at the cursor.
+pub fn twin(s: State, msg: Msg) -> Msg {
+    match msg {
+        .OpenAt(_) => .Open
+        .ToggleAt(_) | .PaintStart(_) | .PaintTo(_) => .Toggle
+        .RangeTo(_) => .ExtendDown
+        .ScrollBy(_) | .ScrollTo(_) => .PageDown
+        // Tabs past the ninth have no number of their own.
+        .TabAt(i) => if i < 9 { .TabAt(i) } else { .NextTab }
+        .Ai(m) => match m {
+            .Click(i) => .Ai(if i < s.ai.config.categories.len() { drain.ai.Msg.Choose } else { drain.ai.Msg.Add })
+            .ChangeAt(_) => .Ai(.Change)
+            .RemoveAt(_) => .Ai(.Remove)
+            _ => msg.clone()
+        }
+        _ => msg.clone()
+    }
+}
+
+/// The action for `msg`, if this screen offers it.
+pub fn find(acts: Vec<Action>, msg: Msg) -> Option<u64> {
+    for i in 0..acts.len() { if acts[i].msg == msg { return .Some(i) } }
+    .None
+}
+
+/// Binds every key. Call once per frame.
+pub fn bind(acts: Vec<Action>, mut v: ui.View<Msg>) {
+    for a in acts {
+        for c in a.keys { v.key(c.key, c.mods, a.msg.clone()) }
+    }
+}
+
+/// Makes the node just declared send `msg` when clicked, if a key does the same.
+pub fn clickable(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, move msg: Msg) {
+    if find(acts, twin(s, msg)).is_some() { v.on_click(move msg) }
+}
+
+/// `clickable`, for a drag.
+pub fn draggable(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, stands_for: Msg, send: |ui.DragEvent| -> Option<Msg>) {
+    if find(acts, twin(s, stands_for)).is_some() { v.on_drag(send) }
+}
+
+/// `clickable`, for the wheel and for clicks with a modifier.
+pub fn on_pointer(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, stands_for: Msg, send: |move ui.InputEvent| -> ui.Reply<Msg>) {
+    if find(acts, twin(s, stands_for)).is_some() { v.on_input(send) }
+}
+
+/// A labelled button for one action: its key, then its name.
+pub fn action_button(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, key: str, move msg: Msg, style: ui.StyleId, text: ui.StyleId) {
+    let .Some(i) = find(acts, twin(s, msg)) else { return }
+    v.row(key, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style }) { mut v =>
+        v.text("label", acts[i].text(), text)
+    }
+    clickable(s, acts, mut v, move msg)
+}
+
+/// The footer's entries: those that want to be there, dropping the least wanted until the rest
+/// fit in `cells` characters.
+pub fn footer(acts: Vec<Action>, cells: u64) -> Vec<u64> {
+    let shown: Vec<u64> = []
+    for i in 0..acts.len() { if acts[i].rank > 0 { shown.push(i) } }
+    loop {
+        let wide: u64 = 0
+        for i in shown { wide += acts[i].cap.len() + acts[i].what.len() + 3 }
+        if wide <= cells || shown.len() <= 1 { break }
+        let worst: u64 = 0
+        for k in 1..shown.len() {
+            if acts[shown[k]].rank >= acts[shown[worst]].rank { worst = k }
+        }
+        let _ = (try shown.remove(worst)).is_ok()
+    }
+    shown
+}
+
+/// Draws the footer's entries as buttons.
+pub fn footer_bar(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, cells: u64) {
+    let muted = v.style(ui.Style { color: .Some(s.pal.muted), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
+    let chip = v.style(ui.Style { hover_bg: .Some(s.pal.selected()), radius: std.num.min(5.0, s.radius) })
+    let shown = footer(acts, cells)
+    v.row("hints", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        for i in shown {
+            v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: chip }) { mut v =>
+                v.text("label", acts[i].text(), muted)
+            }
+            clickable(s, acts, mut v, acts[i].msg.clone())
+        }
+    }
+}

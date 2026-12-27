@@ -1,0 +1,178 @@
+/// The guard on the action table: whatever the mouse can do, a key does, and the screen says
+/// which.
+namespace drain
+
+const SCREENS: u64 = 18
+
+priv fn two_categories(on: bool) -> State {
+    let s = State { inbox: drain.fake.inbox() }
+    s.ai.set_config(drain.categories.Config { enabled: on, categories: [category("Receipts"), category("Work")] })
+    s.ai.connected = on
+    s
+}
+
+/// Every screen, and the states of one that offer something else.
+priv fn screen(i: u64) -> State {
+    let w = scene()
+    let s = two_categories(i == 4 || i == 5 || i == 6 || i == 13)
+    match i {
+        0 => s = State { inbox: drain.fake.inbox() }
+        1 => press(mut w, mut s, char('x'), ui.Mods {})
+        2 => press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+        3 => press(mut w, mut s, char('?'), ui.Mods {})
+        // Drained, with more at the provider and an undo.
+        4 => {
+            s.more = true
+            press(mut w, mut s, char('a'), ui.Mods { cmd: true })
+            press(mut w, mut s, char('e'), ui.Mods {})
+        }
+        5 => s.sync_failed = true
+        6 => s.ai.screen = .List
+        7 => s.ai.screen = .List
+        8 => s.ai.screen = .Edit
+        9 => s.ai.screen = .Disclosure
+        10 => s.ai.screen = .Waiting
+        11 => { s.live = true; s.screen = .SignIn }
+        12 => { s.live = true; s.screen = .SigningIn }
+        13 => {
+            s.ai.screen = .List
+            s.ai.confirm_remove = true
+            s.ai.confirm_disconnect = true
+        }
+        14 => { s.live = true; s.screen = .Loading; s.load_failed = true }
+        // On the row that adds a category.
+        15 => {
+            s.ai.screen = .List
+            s.ai.cursor = 2
+        }
+        16 => press(mut w, mut s, char('e'), ui.Mods {})
+        _ => s.inbox.incoming.push(drain.inbox.Mail { id: 900, gmail_id: "new", from: "N", subject: "S", preview: "B", when: "09:00" })
+    }
+    s
+}
+
+priv struct Probe {
+    s: State
+    got: Vec<Msg> = []
+}
+
+priv fn probe_draw(p: Probe, mut v: ui.View<Msg>) { draw(p.s, mut v) }
+
+priv fn record(mut p: Probe, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    p.got.push(move m)
+    cmds
+}
+
+/// What every point of the window sends when clicked.
+priv fn clickables(mut p: Probe) {
+    let w = scene()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
+    for row in 0..120u64 {
+        for col in 0..160u64 {
+            let .Some(pick) = w.pick(.Control, col.to_f32() * 6.0 + 2.0, row.to_f32() * 6.0 + 2.0) else { continue }
+            let before = p.got.len()
+            w.dispatch_pick_with(mut p, pick, probe_draw, { mut st, move m, move c => record(mut st, move m, move c) })
+            // The same control as the point before adds nothing.
+            if p.got.len() > before && before > 0 && p.got[before] == p.got[before - 1] { let _ = (try p.got.pop()).is_ok() }
+        }
+    }
+}
+
+/// A click that lands on a row, not on a word that names its key.
+priv fn unlabelled(msg: Msg) -> bool {
+    match msg {
+        .OpenAt(_) | .ToggleAt(_) => true
+        .Ai(m) => match m {
+            .Click(_) => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+test "every clickable thing has a key, and the screen shows it" {
+    for i in 0..SCREENS {
+        let p = Probe { s: screen(i) }
+        clickables(mut p)
+        let acts = actions(p.s)
+        for msg in p.got {
+            let found = find(acts, twin(p.s, msg))
+            assert found.is_some()
+            let at = found ?? 0
+            assert !acts[at].cap.is_empty()
+            assert !acts[at].keys.is_empty() || acts[at].msg == .Ai(.NextField)
+            // Rows carry no label of their own, so their key has to be in the footer.
+            if unlabelled(msg) { assert footer(acts, 90).contains(at) }
+        }
+    }
+}
+
+test "the sweep finds the rows, buttons, tabs and footer words" {
+    let list = Probe { s: screen(5) }
+    clickables(mut list)
+    assert list.got.contains(.OpenAt(0)) && list.got.contains(.ToggleAt(0))
+    assert list.got.contains(.TabAt(2)) && list.got.contains(.News) && list.got.contains(.Archive)
+    let categories = Probe { s: screen(6) }
+    clickables(mut categories)
+    assert categories.got.contains(.Ai(.ChangeAt(0))) && categories.got.contains(.Ai(.RemoveAt(0)))
+    assert categories.got.contains(.Ai(.Click(2))) && categories.got.contains(.Ai(.Add))
+}
+
+test "every key in every footer sends its action" {
+    for i in 0..SCREENS {
+        let acts = actions(screen(i))
+        // Wide enough for all of them, then whatever a narrow window keeps is among these.
+        for at in footer(acts, 1000) {
+            for c in acts[at].keys {
+                let p = Probe { s: screen(i) }
+                let w = scene()
+                let sh = ui.FakeShell {}
+                let _ = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
+                w.input_with(mut p, .Key { key: c.key, mods: c.mods }, probe_draw) { mut st, move m, move c => record(mut st, move m, move c) }
+                assert p.got.len() == 1 && p.got[0] == acts[at].msg
+            }
+        }
+    }
+}
+
+test "every screen has a footer" {
+    for i in 0..SCREENS {
+        // Looking for a saved sign-in is the one screen with nothing to do but quit.
+        assert !footer(actions(screen(i)), 90).is_empty()
+    }
+}
+
+test "the footer drops the least wanted keys when the window is narrow" {
+    let acts = actions(screen(0))
+    let narrow = footer(acts, 50)
+    assert narrow.len() < footer(acts, 200).len()
+    for msg in [Msg.Open, Msg.Toggle, Msg.Help] { assert narrow.contains(find(acts, msg) ?? 999) }
+}
+
+test "categories work without a mouse: i edits, dd deletes, a adds" {
+    let w = scene()
+    let s = two_categories(true)
+    press(mut w, mut s, char('C'), ui.Mods { shift: true })
+    assert s.ai.screen == .List
+    press(mut w, mut s, char('i'), ui.Mods {})
+    assert s.ai.screen == .Edit && s.ai.name == "Receipts"
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    press(mut w, mut s, char('d'), ui.Mods {})
+    assert s.ai.config.categories.len() == 2 && s.ai.confirm_remove
+    press(mut w, mut s, char('d'), ui.Mods {})
+    assert s.ai.config.categories.len() == 1 && s.ai.config.categories[0].name == "Work"
+    press(mut w, mut s, char('a'), ui.Mods {})
+    assert s.ai.screen == .Edit && s.ai.editing.is_none()
+}
+
+test "the draw code wires the mouse only through the action table" {
+    provide { std.sys.Host } {
+        for file in ["app.blood", "aiview.blood"] {
+            let text = std.sys.Fs.read_text(file) ?? ""
+            // `blood test` runs from the project directory.
+            assert !text.is_empty()
+            for call in [".on_click(", ".on_drag(", ".on_input(", ".button("] { assert !text.contains(call) }
+        }
+    }
+}

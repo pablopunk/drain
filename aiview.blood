@@ -2,10 +2,6 @@
 /// list of categories, edited in place.
 namespace drain.aiview
 
-/// The extra rows of the help screen.
-pub const HELP_KEYS: [str; 2] = ["c", "C"]
-pub const HELP_WHAT: [str; 2] = ["select a category (AI)", "categories (AI)"]
-
 @derive(Copy)
 priv struct Looks {
     text: ui.StyleId
@@ -39,66 +35,6 @@ priv fn looks(s: drain.State, mut v: ui.View<drain.Msg>) -> Looks {
     }
 }
 
-priv fn key(mut v: ui.View<drain.Msg>, k: ui.KeyIn, move msg: drain.ai.Msg) {
-    v.key(k, ui.Mods {}, .Ai(msg))
-}
-
-/// A letter that needs Shift, which shells report with or without the modifier.
-priv fn capital(mut v: ui.View<drain.Msg>, ch: u32, move msg: drain.ai.Msg) {
-    v.key(ui.KeyIn.Char { ch }, ui.Mods { shift: true }, .Ai(msg.clone()))
-    v.key(ui.KeyIn.Char { ch }, ui.Mods {}, .Ai(msg))
-}
-
-priv fn keys(s: drain.State, mut v: ui.View<drain.Msg>) {
-    let ai = s.ai.screen
-    key(mut v, ui.KeyIn.Escape, .Back)
-    match ai {
-        .Closed => {}
-        .Disclosure => key(mut v, ui.KeyIn.Enter, .Connect)
-        .Waiting => {}
-        .Edit => key(mut v, ui.KeyIn.Enter, .Save)
-        .List => {
-            key(mut v, ui.KeyIn.Char { ch: 'j' }, .Down)
-            key(mut v, ui.KeyIn.Down, .Down)
-            key(mut v, ui.KeyIn.Char { ch: 'k' }, .Up)
-            key(mut v, ui.KeyIn.Up, .Up)
-            key(mut v, ui.KeyIn.Enter, .Choose)
-            key(mut v, ui.KeyIn.Char { ch: 'a' }, .Add)
-            key(mut v, ui.KeyIn.Char { ch: 'o' }, .Add)
-            key(mut v, ui.KeyIn.Char { ch: 'i' }, .Change)
-            key(mut v, ui.KeyIn.Char { ch: 'd' }, .Remove)
-            key(mut v, ui.KeyIn.Char { ch: 'c' }, if s.ai.on() { drain.ai.Msg.Back } else { drain.ai.Msg.Pick })
-            capital(mut v, 'D', .Disconnect)
-            // The same numbers as the tabs, where 1 is All.
-            for i in 0..8u64 {
-                key(mut v, ui.KeyIn.Char { ch: '2' + i.to_u32() }, .Number(i))
-            }
-        }
-    }
-}
-
-priv fn hint(label: str, move msg: drain.ai.Msg) -> drain.Hint { drain.hint(label, .Ai(msg)) }
-
-priv fn hints(s: drain.State) -> Vec<drain.Hint> {
-    let ai = s.ai.screen
-    match ai {
-        .Closed => []
-        .Disclosure => [hint("enter connect", .Connect), hint("esc not now", .Back)]
-        .Waiting => [hint("esc cancel", .Back)]
-        .List => {
-            let link = if s.ai.confirm_disconnect {
-                hint("D again to disconnect", .Disconnect)
-            } else if s.ai.on() {
-                hint("D disconnect", .Disconnect)
-            } else {
-                hint("c connect", .Pick)
-            }
-            [link, hint("esc back", .Back)]
-        }
-        .Edit => [hint("enter save", .Save), hint("esc cancel", .Back)]
-    }
-}
-
 priv fn heading(s: drain.State) -> str {
     match s.ai.screen {
         .List | .Edit => "categories"
@@ -115,7 +51,8 @@ pub fn draw(s: drain.State, mut v: ui.View<drain.Msg>) {
     let rule = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.35)) })
     let body_h = vp.h - drain.HEADER_H - drain.FOOTER_H - 2.0
 
-    keys(s, mut v)
+    let acts = drain.actions(s)
+    drain.bind(acts, mut v)
     v.col("ai", ui.Box { h: .Fill, style: root }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(drain.HEADER_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
             if !s.icon_small.is_none() { v.image("logo", ui.Size { w: 22.0, h: 22.0 }, s.icon_small) }
@@ -124,7 +61,7 @@ pub fn draw(s: drain.State, mut v: ui.View<drain.Msg>) {
         }
         v.rect("rule-top", ui.Box { h: .Fixed(1.0), style: rule })
         match s.ai.screen {
-            .List | .Edit => categories(s, mut v, l, body_h)
+            .List | .Edit => categories(s, acts, mut v, l, body_h)
             _ => {
                 v.col("form", ui.Box { h: .Fixed(body_h), gap: 8.0, max_w: 760.0, pad: ui.Insets.xy(40.0, 24.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                     match s.ai.screen {
@@ -144,9 +81,10 @@ pub fn draw(s: drain.State, mut v: ui.View<drain.Msg>) {
             } else {
                 drain.ai.footer(s.ai)
             }
+            let hint_cells = drain.key_cells(drain.footer_cells(vp.w), note.len())
             if !note.is_empty() { v.text("note", note, l.accent) }
             v.space()
-            drain.hint_bar(s, mut v, hints(s))
+            drain.footer_bar(s, acts, mut v, hint_cells)
         }
     }
 }
@@ -188,9 +126,10 @@ const CATEGORY_H: f32 = 40.0
 
 priv fn row_box(style: ui.StyleId) -> ui.Box { ui.Box { h: .Fixed(CATEGORY_H), align: .Center, gap: 14.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 18.0, bottom: 0.0, specified: true }, style } }
 
-/// How many cells a category's description gets beside its number, name and count.
-priv fn room(width: f32) -> u64 {
-    let w = width - 390.0
+/// How many cells a category's description gets on its one line, beside its number, name and
+/// count, and on the cursor row the two buttons.
+priv fn room(width: f32, here: bool) -> u64 {
+    let w = width - if here { 540.0 } else { 370.0 }
     if w <= 0.0 { 0 } else { (w / (drain.TEXT_PT * 0.6)).to_u64() }
 }
 
@@ -209,19 +148,11 @@ priv fn editor(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks) {
     }
 }
 
-/// A small word on the cursor row that does something when clicked.
-priv fn action(mut v: ui.View<drain.Msg>, l: Looks, key: str, label: str, move msg: drain.ai.Msg) {
-    v.row(key, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: l.chip }) { mut v =>
-        v.text("label", label, l.muted)
-    }
-    v.on_click(.Ai(msg))
-}
-
 /// The categories, and under them the row that adds one. Editing happens in the list.
-priv fn categories(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks, h: f32) {
+priv fn categories(s: drain.State, acts: Vec<drain.Action>, mut v: ui.View<drain.Msg>, l: Looks, h: f32) {
     let n = s.ai.config.categories.len()
     let counts = drain.ai.counts(s.ai, s.inbox)
-    let about = room(v.width())
+    let width = v.width()
     let editing = s.ai.screen == .Edit
     let adding = editing && s.ai.editing.is_none()
     let rows = std.num.max((h / CATEGORY_H).to_u64(), 1)
@@ -235,23 +166,23 @@ priv fn categories(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks, h: f32) 
             } else if i == n {
                 v.row_ix(i, row_box(style)) { mut v =>
                     lead(mut v, l, here, "+")
-                    v.text("new", "new", l.muted)
+                    if drain.find(acts, .Ai(.Add)) is .Some(a) { v.text("new", acts[a].text(), l.muted) }
                 }
-                v.on_click(.Ai(.Click(i)))
+                drain.clickable(s, acts, mut v, .Ai(.Click(i)))
             } else {
                 let cat = s.ai.config.categories[i]
                 v.row_ix(i, row_box(style)) { mut v =>
                     lead(mut v, l, here, if i < 8 { "${i + 2}" } else { "" })
                     v.text_box("name", drain.fit(cat.name, 24), .Fixed(200.0), .Hug, l.strong)
-                    v.text("about", drain.fit(cat.description, about), l.muted)
-                    v.space()
+                    let about = drain.fit(cat.description.replace("\n", " "), room(width, here))
+                    v.text_box("about", about, .Fill, .Fixed(18.0), l.muted)
                     if here {
-                        action(mut v, l, "change", "edit", .ChangeAt(i))
-                        action(mut v, l, "remove", if s.ai.confirm_remove { "delete?" } else { "✕" }, .RemoveAt(i))
+                        drain.action_button(s, acts, mut v, "change", .Ai(.ChangeAt(i)), l.chip, l.muted)
+                        drain.action_button(s, acts, mut v, "remove", .Ai(.RemoveAt(i)), l.chip, l.muted)
                     }
                     if s.ai.on() { v.text("count", "${counts[i]}", l.text) }
                 }
-                v.on_click(.Ai(.Click(i)))
+                drain.clickable(s, acts, mut v, .Ai(.Click(i)))
             }
         }
     }

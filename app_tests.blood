@@ -7,6 +7,8 @@ priv fn scene() -> ui.Scene<Msg> {
 
 priv fn press(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn, mods: ui.Mods) {
     let sh = ui.FakeShell {}
+    // As the loop does when something other than input changed the state.
+    w.invalidate()
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     w.input_with(mut s, .Key { key, mods }, draw) { mut st, move m, move c =>
         let cmds = move c
@@ -271,6 +273,8 @@ priv fn row_y(i: u64) -> f32 { HEADER_H + 1.0 + i.to_f32() * ROW_H + ROW_H / 2.0
 
 priv fn feed(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
     let sh = ui.FakeShell {}
+    // As the loop does when something other than input changed the state.
+    w.invalidate()
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     w.input_with(mut s, ev, draw) { mut st, move m, move c =>
         let cmds = move c

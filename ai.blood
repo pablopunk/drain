@@ -40,6 +40,8 @@ pub enum Msg {
     Name(str)
     Description(str)
     Save
+    /// The footer's `tab`: the toolkit moves between the inputs on the key itself.
+    NextField
 }
 
 /// Work for the loop, which is the only part with access to the outside world.
@@ -80,6 +82,8 @@ pub struct Ai {
     pub description: str = ""
     pub editing: Option<u64> = .None
     pub form_error: str = ""
+    /// Which input the footer's `next field` went to last.
+    pub on_about: bool = false
     /// `d` and `D` act on the second press.
     pub confirm_remove: bool = false
     pub confirm_disconnect: bool = false
@@ -259,6 +263,12 @@ pub fn update(mut ai: Ai, mut inbox: drain.inbox.Inbox, move msg: Msg, mut cmds:
         .Change => change(mut ai, mut cmds)
         .Remove => remove(mut ai)
         .Save => save(mut ai)
+        .NextField => {
+            if ai.screen == .Edit {
+                ai.on_about = !ai.on_about
+                cmds.focus(field_id(if ai.on_about { "about" } else { "name" }))
+            }
+        }
     }
 }
 
@@ -281,6 +291,7 @@ priv fn add(mut ai: Ai, mut cmds: ui.Cmds<drain.Msg>) {
     ai.description = ""
     ai.form_error = ""
     ai.screen = .Edit
+    ai.on_about = false
     cmds.focus(field_id("name"))
 }
 
@@ -339,6 +350,7 @@ priv fn change(mut ai: Ai, mut cmds: ui.Cmds<drain.Msg>) {
     ai.editing = .Some(ai.cursor)
     ai.form_error = ""
     ai.screen = .Edit
+    ai.on_about = false
     cmds.focus(field_id("name"))
 }
 

@@ -18,7 +18,7 @@ drain opens on your last inbox right away and syncs behind it: what you did else
 
 ## AI categories (optional, off by default)
 
-Name your own categories (`C`, a list you edit in place), connect your own [OpenRouter](https://openrouter.ai) account (`c`), and drain tags each mail; each category gets a tab above the list (`Tab`, `Shift+Tab` or `1`–`9`; selection and actions stay within it), and `c` selects a whole category so `e` archives it. It never archives by itself. While on, each mail's sender, subject and first 200 characters, plus your category names and descriptions, go from your computer to OpenRouter and the model's provider, with zero data retention requested. There is no drain server. Settings are in `~/.config/drain/categories.toml`.
+Name your own categories (`C`, a list you edit in place: `a` adds, `i` edits, `dd` deletes), connect your own [OpenRouter](https://openrouter.ai) account (`c`), and drain tags each mail; each category gets a tab above the list (`Tab`, `Shift+Tab` or `1`–`9`; selection and actions stay within it), and `c` selects a whole category so `e` archives it. It never archives by itself. While on, each mail's sender, subject and first 200 characters, plus your category names and descriptions, go from your computer to OpenRouter and the model's provider, with zero data retention requested. There is no drain server. Settings are in `~/.config/drain/categories.toml`.
 
 ## Gmail
 
