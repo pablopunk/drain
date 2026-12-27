@@ -1,34 +1,56 @@
 #!/bin/bash
-# Builds drain and installs it for this user: the binary in ~/.local/bin, the Crimson Mail icon
-# as a scalable SVG, and a launcher entry, so drain shows up in the app launcher with its icon.
-# Remove with: bin/install --uninstall
+# Build both executables before switching the user-local installation to the new version.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 prefix="${PREFIX:-$HOME/.local}"
+root="$prefix/lib/drain"
 icons="assets/crimson-mail"
 legacy_sizes=(16 24 32 48 64 128 256 512)
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   rm -f "$prefix/bin/drain" "$prefix/bin/drain-html-reader" "$prefix/share/applications/drain.desktop" "$prefix/share/icons/hicolor/scalable/apps/drain.svg"
+  rm -rf "$root"
   for s in "${legacy_sizes[@]}"; do rm -f "$prefix/share/icons/hicolor/${s}x${s}/apps/drain.png"; done
   echo "drain removed from $prefix"
   exit 0
 fi
 
+version="${DRAIN_INSTALL_VERSION:-$(cat VERSION)}"
+[[ "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "Invalid install version: $version" >&2; exit 1; }
 pkg-config --exists webkitgtk-6.0 || { echo "webkitgtk-6.0 development files are required" >&2; exit 1; }
-tmp_reader=$(mktemp)
-trap 'rm -f "$tmp_reader"' EXIT
-${CC:-cc} -std=c11 -Wall -Wextra -Werror tools/drain-html-reader.c -o "$tmp_reader" $(pkg-config --cflags --libs webkitgtk-6.0)
-blood build -o drain
-install -Dm755 "$tmp_reader" "$prefix/bin/drain-html-reader"
-install -Dm755 drain "$prefix/bin/drain"
+compiler="${BLOOD:-blood}"
+if ! command -v "$compiler" >/dev/null && [[ -x "$HOME/.blood/bin/blood" ]]; then compiler="$HOME/.blood/bin/blood"; fi
+mkdir -p "$root/releases" "$prefix/bin"
+# The background updater already holds this lock while it invokes us.
+if [[ "${DRAIN_UPDATE_LOCKED:-}" != 1 ]]; then
+  exec 9>"$root/update.lock"
+  flock -x 9
+fi
+stage=$(mktemp -d "$root/releases/.stage.XXXXXXXX")
+tmp_link=""
+tmp_launcher=""
+tmp_desktop=""
+cleanup() { rm -rf "$stage"; [[ -z "$tmp_link" ]] || rm -f "$tmp_link"; [[ -z "$tmp_launcher" ]] || rm -f "$tmp_launcher"; [[ -z "$tmp_desktop" ]] || rm -f "$tmp_desktop"; }
+trap cleanup EXIT
+${CC:-cc} -std=c11 -Wall -Wextra -Werror tools/drain-html-reader.c -o "$stage/drain-html-reader" $(pkg-config --cflags --libs webkitgtk-6.0)
+"$compiler" build -o "$stage/drain"
+printf '%s\n' "$version" > "$stage/VERSION"
+# The immutable directory contains both programs, so a single rename switches the pair.
+release="$root/releases/${version}-${stage##*.}"
+mv "$stage" "$release"
+tmp_launcher=$(mktemp "$prefix/bin/.drain.XXXXXXXX")
+install -m755 bin/drain-launcher "$tmp_launcher"
+tmp_link="$root/.current.$$"
+ln -s "releases/${release##*/}" "$tmp_link"
+mv -Tf "$tmp_link" "$root/current"
+tmp_link=""
+mv -Tf "$tmp_launcher" "$prefix/bin/drain"
+tmp_launcher=""
 for s in "${legacy_sizes[@]}"; do rm -f "$prefix/share/icons/hicolor/${s}x${s}/apps/drain.png"; done
 install -Dm644 "$icons/source/tile.svg" "$prefix/share/icons/hicolor/scalable/apps/drain.svg"
-tmp=$(mktemp)
-sed -e "s#^Exec=drain#Exec=$prefix/bin/drain#" \
-    -e "s#^Icon=drain#Icon=$prefix/share/icons/hicolor/scalable/apps/drain.svg#" share/drain.desktop > "$tmp"
-install -Dm644 "$tmp" "$prefix/share/applications/drain.desktop"
-rm -f "$tmp"
+tmp_desktop=$(mktemp)
+sed -e "s#^Exec=drain#Exec=$prefix/bin/drain#" -e "s#^Icon=drain#Icon=$prefix/share/icons/hicolor/scalable/apps/drain.svg#" share/drain.desktop > "$tmp_desktop"
+install -Dm644 "$tmp_desktop" "$prefix/share/applications/drain.desktop"
 gtk-update-icon-cache -q -t "$prefix/share/icons/hicolor" 2>/dev/null || true
 update-desktop-database -q "$prefix/share/applications" 2>/dev/null || true
-echo "drain installed in $prefix"
+echo "drain $version installed in $prefix"

@@ -7,3 +7,6 @@
 *.o
 *.obj
 /drain
+
+__pycache__/
+*.pyc

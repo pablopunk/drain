@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Launch Drain and install newer verified GitHub source releases in the background."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+
+API = 'https://api.github.com/repos/pablopunk/drain/releases/latest'
+ASSET = 'drain-source.tar.gz'
+VERSION = re.compile(r'^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
+MAX_ARCHIVE = 64 * 1024 * 1024
+
+
+def version(value):
+    match = VERSION.fullmatch(value)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def fetch(url, limit):
+    request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'drain-updater', 'X-GitHub-Api-Version': '2022-11-28'})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('download exceeds size limit')
+    return data
+
+
+def installed_version(prefix):
+    return version((prefix / 'lib/drain/current/VERSION').read_text().strip())
+
+
+def update(prefix):
+    root = prefix / 'lib/drain'
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / 'update.lock').open('w') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        current = installed_version(prefix)
+        if current is None:
+            raise ValueError('installed version is not a stable version')
+        release = json.loads(fetch(API, 4 * 1024 * 1024))
+        tag = release.get('tag_name', '')
+        target = version(tag)
+        if release.get('draft') is not False or release.get('prerelease') is not False or target is None or target <= current:
+            return
+        assets = [a for a in release.get('assets', []) if a.get('name') == ASSET and a.get('state') == 'uploaded']
+        if len(assets) != 1:
+            raise ValueError('expected one uploaded source asset')
+        asset = assets[0]
+        digest = asset.get('digest') or ''
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+            raise ValueError('release has no valid SHA-256 digest')
+        url = asset.get('browser_download_url', '')
+        expected = f'https://github.com/pablopunk/drain/releases/download/{tag}/{ASSET}'
+        if url != expected:
+            raise ValueError('unexpected release asset URL')
+        archive = fetch(url, MAX_ARCHIVE)
+        if hashlib.sha256(archive).hexdigest() != digest[7:]:
+            raise ValueError('release asset digest mismatch')
+        with tempfile.TemporaryDirectory(prefix='drain-update-') as tmp:
+            source = Path(tmp) / 'source'
+            source.mkdir()
+            archive_path = Path(tmp) / ASSET
+            archive_path.write_bytes(archive)
+            with tarfile.open(archive_path, 'r:gz') as tar:
+                members = tar.getmembers()
+                if len(members) > 10000 or sum(m.size for m in members) > 256 * 1024 * 1024:
+                    raise ValueError('source archive exceeds extraction limits')
+                seen = set()
+                for member in members:
+                    path = Path(member.name)
+                    if path.is_absolute() or '..' in path.parts or not (member.isfile() or member.isdir()) or member.name in seen:
+                        raise ValueError('unsafe source archive')
+                    seen.add(member.name)
+                tar.extractall(source, members=members, filter='data')
+            installer = source / 'bin/install'
+            if not installer.is_file():
+                raise ValueError('source archive lacks bin/install')
+            env = os.environ.copy()
+            env.update(PREFIX=str(prefix), DRAIN_INSTALL_VERSION=tag, DRAIN_UPDATE_LOCKED='1')
+            subprocess.run(['bash', str(installer)], cwd=source, env=env, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def main():
+    prefix = Path(os.path.abspath(__file__)).parent.parent
+    if sys.argv[1:] == ['--drain-update-background']:
+        try:
+            update(prefix)
+        except Exception as exc:
+            cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'drain'
+            try:
+                cache.mkdir(parents=True, exist_ok=True)
+                (cache / 'update.log').write_text(f'Update failed: {exc}\n')
+            except OSError:
+                pass
+        return
+    disabled = os.environ.get('DRAIN_NO_UPDATE') == '1' or (Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'drain/no-update').exists()
+    fake = '--fake' in sys.argv[1:] or bool(os.environ.get('DRAIN_FAKE'))
+    if not disabled and not fake:
+        try:
+            subprocess.Popen([sys.executable, os.path.abspath(__file__), '--drain-update-background'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            pass
+    # Pin this process and its adjacent HTML reader to the same immutable build.
+    executable = (prefix / 'lib/drain/current/drain').resolve()
+    os.execv(str(executable), [str(executable), *sys.argv[1:]])
+
+
+if __name__ == '__main__':
+    main()

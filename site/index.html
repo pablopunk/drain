@@ -19,9 +19,12 @@
 <main>
 <p>drain is a desktop email client for getting through your inbox with the keyboard. Move through mail, select many messages at once, archive them or mark them read or unread, and undo if you change your mind.</p>
 
-<p class="note">drain is an early prototype. Today it shows a made-up inbox and connects to no account. Gmail support is coming; the sections below about Google data describe how it will work.</p>
+<p class="note">drain is an early prototype. Connect a Gmail account with your own Google desktop OAuth client, or try a made-up inbox with <code>drain --fake</code>.</p>
 
-<img class="shot" src="screenshot.png" width="1260" height="1382" alt="drain showing a list of example emails with sender icons, checkboxes and a row of keyboard shortcuts">
+<img class="shot" src="screenshot.png" width="1260" height="900" alt="drain showing a list of example emails with sender icons, checkboxes and a row of keyboard shortcuts">
+
+<p>Formatted email is shown inside the reader, with scripts and remote resources blocked.</p>
+<img class="shot" src="inline-html.png" width="960" height="720" alt="A formatted example email inside the drain reader">
 
 <h2>Keys</h2>
 <p><kbd>j</kbd> <kbd>k</kbd> move · <kbd>x</kbd> select · <kbd>J</kbd> <kbd>K</kbd> extend · <kbd>s</kbd> same sender · <kbd>Ctrl+A</kbd> all · <kbd>e</kbd> archive · <kbd>r</kbd> read · <kbd>u</kbd> undo · <kbd>Enter</kbd> open · <kbd>?</kbd> all keys</p>
@@ -35,11 +38,11 @@
 <li>undo those actions.</li>
 </ul>
 <p>drain runs on your computer and talks to the Gmail API directly. There is no drain server: drain does not store or transmit your Gmail data on any server operated by its developer. No ads, no analytics, no telemetry.</p>
-<p>Two features involve other parties, both described in the <a href="/privacy">privacy policy</a>: sender icons are fetched from each sender's website, and an optional AI feature (not built yet, off by default) would use your own OpenRouter account.</p>
+<p>Two features involve other parties, both described in the <a href="/privacy">privacy policy</a>: sender icons are fetched from each sender's website, and optional AI categories (off by default) use your own OpenRouter account.</p>
 <p>drain's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
 
 <h2>Get it</h2>
-<p>Source and build instructions are on <a href="https://github.com/pablopunk/drain">GitHub</a>.</p>
+<p>Source and Linux build instructions are on <a href="https://github.com/pablopunk/drain">GitHub</a>. Installed builds check GitHub for newer stable source releases and build them locally; you can turn updates off.</p>
 </main>
 <footer>
 <p><a href="/">drain</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a><a href="https://github.com/pablopunk/drain">Source code</a></p>
