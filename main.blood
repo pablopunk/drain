@@ -218,7 +218,7 @@ pub fn main() -> u8 {
         let outbox_path = drain.outbox.path(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
         let outbox_entries: Vec<drain.outbox.Entry> = []
         let outbox_ready = true
-        let outbox_accounts: Vec<str> = []
+        let outbox_account = ""
         if std.sys.Fs.exists(outbox_path) ?? false {
             let text = std.sys.Fs.read_text(outbox_path) ?? ""
             if drain.outbox.decode(text) is .Some(entries) { outbox_entries = entries }
@@ -345,8 +345,9 @@ pub fn main() -> u8 {
                 state.now_ms = if wall.ns > 0 { (wall.ns / 1_000_000).to_u64() } else { 0 }
                 if previous_minute != state.now_ms / 60_000 && !state.followups.is_empty() { r.invalidate_all() }
                 state.account = gmail.account()
-                if outbox_ready && !state.account.is_empty() && !outbox_accounts.contains(state.account) {
-                    outbox_accounts.push(state.account.clone())
+                if state.account.is_empty() { outbox_account = "" }
+                if outbox_ready && !state.account.is_empty() && state.account != outbox_account {
+                    outbox_account = state.account.clone()
                     for entry in outbox_entries {
                         if entry.account == state.account {
                             if drain.outbox.change(entry) is .Some(change) { state.inbox.enqueue(move change) }
