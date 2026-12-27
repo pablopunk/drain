@@ -202,9 +202,13 @@ pub fn main() -> u8 {
                 let html = std.mem.take(mut state.html_request)
                 stop_html(move std.mem.replace(mut html_job, .None))
                 let exe = std.os.args()
-                let helper = if !exe.is_empty() && exe[0].contains("/") {
+                let adjacent = if !exe.is_empty() && exe[0].contains("/") {
                     std.path.join((std.path.parent(exe[0]) catch { NotFound => "." }), "drain-html-reader")
-                } else { "drain-html-reader" }
+                } else { "" }
+                let installed = std.path.join(home, ".local/bin/drain-html-reader")
+                let helper = if !adjacent.is_empty() && (std.sys.Fs.exists(adjacent) ?? false) { adjacent }
+                    else if std.sys.Fs.exists(installed) ?? false { installed }
+                    else { "drain-html-reader" }
                 match try drain.job.start(helper, [], html) {
                     .Ok(job) => stop_html(move std.mem.replace(mut html_job, .Some(move job)))
                     .Err(_) => { state.alert = "HTML viewer unavailable"; r.invalidate_all() }

@@ -112,3 +112,18 @@ test "search replies retain their query and page token" {
         c.close()
     }
 }
+
+test "a fetched HTML body part completes the reader with markup and its text fallback" {
+    provide { std.sys.Host } {
+        let c = client()
+        c.queue.push(.ReadMessage("abc"))
+        c.message = .Some(FullMessage { id: "abc", from: "Ada <ada@example.org>" })
+        c.body_is_html = true
+        body_fetched(mut c, drain.job.Done { code: 0, out: "{\"data\":\"PHA-SFRNTDwvcD4=\"}\n200" })
+        let events = std.mem.take(mut c.events)
+        assert events.len() == 1
+        assert events[0] is .Message(m) && m.id == "abc" && m.html == "<p>HTML</p>" && m.body == "HTML"
+        assert c.queue.is_empty()
+        c.close()
+    }
+}

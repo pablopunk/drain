@@ -12,7 +12,7 @@ priv fn mail(preview: str) -> drain.inbox.Mail {
 }
 
 test "the request asks one noul question per category, keyed by id, under ZDR" {
-    let body = request("openai/gpt-6-luna-decisions", cats().view_of(), mail("Order #48213\n is on its way."))
+    let body = request_at("openai/gpt-6-luna-decisions", cats().view_of(), mail("Order #48213\n is on its way."), 0)
     let want = "{\"model\":\"openai/gpt-6-luna-decisions\",\"state\":{\"from\":\"Parcelbox <shipping@parcelbox.example>\",\"subject\":\"Your \\\"order\\\"\",\"snippet\":\"Order #48213 is on its way.\"},\"questions\":{\"k1\":{\"type\":\"noul\",\"instructions\":\"Does this email belong to Receipts: order confirmations, invoices? $INSTRUCTIONS\"},\"k2\":{\"type\":\"noul\",\"instructions\":\"Does this email belong to Work? $INSTRUCTIONS\"}},\"provider\":{\"zdr\":true,\"data_collection\":\"deny\"}}"
     assert body == want
 }
@@ -21,7 +21,7 @@ test "only the start of the preview is sent" {
     let long = ""
     for _ in 0..50u64 { long.push("ábcde fghij ") }
     long.push("SECRET-TAIL")
-    let body = request("m", cats().view_of(), mail(long))
+    let body = request_at("m", cats().view_of(), mail(long), 0)
     assert !body.contains("SECRET-TAIL")
     let bytes = std.bytes.of_str(body)
     let cur = std.json.Cursor.new(bytes).field("state")?.field("snippet")?

@@ -44,7 +44,7 @@ pub enum Msg {
     ScrollTo(f32)
     /// `:` or Ctrl+K: the command palette, and what is typed and clicked in it.
     Palette, Query(str), PaletteAt(u64)
-    SearchOpen, SearchInput(str), SearchSubmit, SearchMore, SearchAt(u64)
+    SearchOpen, SearchInput(str), SearchSubmit, SearchMore, SearchAt(u64), SearchTab
     // The tabs; 0 is All, 1 is Later, then the categories.
     NextTab, PrevTab, TabAt(u64)
     /// `n`: take in the new mails, or try a failed sync again.
@@ -493,7 +493,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         attachment_action(mut s, msg)
         return
     }
-    if !s.help && (s.search.active || msg == .SearchOpen) && msg != .Help && msg != .Quit {
+    if !s.help && (s.search.active || msg == .SearchOpen || msg == .SearchTab) && msg != .Help && msg != .Quit {
         search_handle(mut s, msg, mut cmds)
         request_reader(mut s)
         return
@@ -826,9 +826,21 @@ priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
             if s.help {
                 v.text("box", "keys", strong)
             } else if s.search.active {
+                if !s.search.query.is_empty() {
+                    v.row("inbox", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: chip }) { mut v =>
+                        v.text("label", "Inbox", muted)
+                    }
+                    clickable(s, acts, mut v, .SearchTab)
+                }
                 v.text("box", "Search", strong)
             } else if s.screen == .Inbox {
                 v.text("box", "Inbox", strong)
+                if !s.search.query.is_empty() {
+                    v.row("search-tab", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: chip }) { mut v =>
+                        v.text("label", "Search", muted)
+                    }
+                    clickable(s, acts, mut v, .SearchTab)
+                }
                 v.space()
                 if picked > 0 {
                     v.text("picked", "$picked selected", accent)
@@ -962,7 +974,7 @@ priv fn tabs(s: State, acts: Vec<Action>, mut v: ui.View<Msg>) {
                 v.row("label", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
                     if i >= 2 { category_dot(s, mut v, s.ai.config.categories[i - 2].id) }
                     v.text("name", name, style)
-                    if n > 0 { v.text("count", "$n", quiet) }
+                    if i > 0 && n > 0 { v.text("count", "$n", quiet) }
                 }
                 drain.anim.underline(mut v, s, here)
             }

@@ -38,10 +38,11 @@ priv fn load_search(mut s: State, page: str) {
 pub fn search_received(mut s: State, query: str, page: str, move mails: Vec<drain.inbox.Mail>, next_page: str) {
     if !s.search.loading || query != s.search.query || page != s.search.page { return }
     for m in move mails {
-        let duplicate = false
-        for old in s.search.mails {
-            if old.gmail_id == m.gmail_id && old.id == m.id || !m.gmail_id.is_empty() && old.gmail_id == m.gmail_id { duplicate = true; break }
-        }
+        let duplicate = for old in s.search.mails {
+            let same = if m.gmail_id.is_empty() { old.gmail_id.is_empty() && old.id == m.id }
+                else { old.gmail_id == m.gmail_id }
+            if same { break true }
+        } else { false }
         if !duplicate { s.search.mails.push(m) }
     }
     s.search.loading = false
@@ -60,6 +61,11 @@ pub fn search_mail(s: State) -> Option<drain.inbox.Mail> {
 
 pub fn search_handle(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
+        .SearchTab => {
+            if s.search.query.is_empty() { s.search = Search {}; return }
+            s.search.active = !s.search.active
+            s.search.editing = false
+        }
         .SearchOpen => {
             s.search.active = true
             s.search.reading = false
@@ -95,6 +101,10 @@ pub fn search_handle(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.search.cursor + 1 < s.search.mails.len() { s.search.cursor += 1 }
         }
         .Up => { if s.search.cursor > 0 { s.search.cursor -= 1 } }
+        .ScrollBy(dy) => {
+            if dy > 0.0 && s.search.cursor + 1 < s.search.mails.len() { s.search.cursor += 1 }
+            if dy < 0.0 && s.search.cursor > 0 { s.search.cursor -= 1 }
+        }
         .Close => {
             if s.search.editing {
                 s.search.editing = false
@@ -132,6 +142,7 @@ pub fn draw_search(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
                 else if s.search.loading { "Searching Gmail…" }
                 else if !s.search.error.is_empty() { "Search failed: ${s.search.error}" }
                 else if s.search.mails.is_empty() { "No matching messages." }
+                else if s.search.mails.len() == 1 { "1 message" }
                 else { "${s.search.mails.len()} messages" }
             v.row("status", ui.Box { h: .Fixed(34.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
                 v.text_box("summary", status, .Fill, .Fixed(20.0), muted)
@@ -152,7 +163,7 @@ pub fn draw_search(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
                     clickable(s, acts, mut v, .SearchAt(i))
                 }
             }
-
+            on_pointer(s, acts, mut v, .Down, wheel)
         }
     }
 }

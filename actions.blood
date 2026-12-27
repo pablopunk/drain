@@ -346,6 +346,7 @@ priv fn search_entry() -> Action {
 priv fn screen_actions(s: State, mut out: Vec<Action>) {
     if s.search.active {
         out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "back", 1, "esc", "back"))
+        if !s.search.query.is_empty() { out.push(entry(.SearchTab, [ctrl('f')], "ctrl+f", "inbox", 3, "ctrl+f", "switch to inbox")) }
         if s.search.editing {
             out.push(entry(.SearchSubmit, [plain(ui.KeyIn.Enter)], "enter", "search", 1, "enter", "run Gmail search"))
         } else {
@@ -391,6 +392,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
             }, mut out)
             if s.reading { reader_entries(s, mut out) }
             out.push(search_entry())
+            if !s.search.query.is_empty() { out.push(entry(.SearchTab, [ctrl('f')], "ctrl+f", "search results", 3, "ctrl+f", "switch to search results")) }
         }
         .SignIn => out.push(entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""))
         .SigningIn => out.push(entry(.CancelSignIn, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""))

@@ -13,6 +13,10 @@ pub fn list_url() -> str {
 pub fn search_url(query: str, page_token: str) -> str {
     let url = "$API?maxResults=$PAGE_SIZE&q="
     std.enc.push_percent(mut url, query, .Component)
+    let lower = std.text.ascii_lower_str(query)
+    if lower.contains("in:anywhere") || lower.contains("in:spam") || lower.contains("in:trash") {
+        url.push("&includeSpamTrash=true")
+    }
     if !page_token.is_empty() {
         url.push("&pageToken=")
         std.enc.push_percent(mut url, page_token, .Component)

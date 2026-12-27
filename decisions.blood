@@ -45,15 +45,8 @@ priv fn question(cat: drain.categories.Category) -> str {
     "Does this email belong to $what? $INSTRUCTIONS"
 }
 
-/// The JSON body asking, for each of `categories`, whether one mail belongs to it: one yes/no
-/// question each, keyed by the category's id. It carries the preview and available metadata.
-/// Routing is restricted to zero data retention
-/// endpoints from providers that do not collect data.
-pub fn request(model: str, categories: [drain.categories.Category], mail: drain.inbox.Mail) -> str {
-    request_at(model, categories, mail, 0)
-}
-
-/// `now_ms` is used only for the request, never in the answer cache key.
+/// Asks one yes/no question per category using the preview and available metadata.
+/// The timestamp is for the request only. It stays out of the answer cache key.
 pub fn request_at(model: str, categories: [drain.categories.Category], mail: drain.inbox.Mail, now_ms: u64) -> str {
     let sender = if mail.address.is_empty() { mail.from.clone() } else { "${mail.from} <${mail.address}>" }
     let b = std.bytes.Bytes.new()
