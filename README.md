@@ -61,7 +61,7 @@ Tested on Omarchy x86_64; aarch64 uses the same local build workflow but has not
 Set `VERSION` and `package.blood` to the new stable version, commit and tag it, then create the release asset from that exact tag:
 
 ```sh
-git archive --format=tar.gz --output=drain-source.tar.gz v0.0.1
+git archive --format=tar.gz --output=drain-source.tar.gz v0.0.2
 ```
 
 Attach `drain-source.tar.gz` to the published GitHub release. The updater requires GitHub's SHA-256 asset digest, so verify that the published release exposes the digest before announcing it. Update the version in the command for subsequent releases.

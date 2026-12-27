@@ -78,7 +78,7 @@ class UpdaterTests(unittest.TestCase):
         (self.fakebin / 'blood').write_text('#!/bin/bash\nwhile (($#)); do if [[ "$1" == -o ]]; then shift; echo binary > "$1"; chmod +x "$1"; exit 0; fi; shift; done\nexit 1\n')
         subprocess.run(['bash', str(REPO / 'bin/install')], env=env, check=True, stdout=subprocess.DEVNULL)
         self.assertTrue(executable.read_text().startswith('#!/usr/bin/env python3'))
-        self.assertEqual((legacy / 'lib/drain/current/VERSION').read_text().strip(), 'v0.0.1')
+        self.assertEqual((legacy / 'lib/drain/current/VERSION').read_text().strip(), 'v0.0.2')
 
     def test_normal_launch_installs_in_background(self):
         data = archive()
