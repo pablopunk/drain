@@ -678,7 +678,15 @@ priv fn cells(w: f32, pt: f32) -> u64 {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    if s.ai.open() && !s.help && !s.palette {
+    let width = v.width()
+    v.stack("window", ui.Box { h: .Fill }) { mut v =>
+        draw_screen(s, mut v)
+        if s.palette { palette(s, actions(s), mut v, width) }
+    }
+}
+
+priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
+    if s.ai.open() && !s.help {
         drain.aiview.draw(s, mut v)
         return
     }
@@ -701,9 +709,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.row("head", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
             if !s.icon_small.is_none() { v.image("logo", ui.Size { w: 22.0, h: 22.0 }, s.icon_small) }
             v.text("name", "drain", accent)
-            if s.palette {
-                v.text("box", "commands", strong)
-            } else if s.help {
+            if s.help {
                 v.text("box", "keys", strong)
             } else if s.screen == .Inbox {
                 v.text("box", "Inbox", strong)
@@ -718,9 +724,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         v.rect("rule-top", ui.Box { h: .Fixed(1.0), style: rule })
         let body_h = vp.h - HEADER_H - FOOTER_H - 2.0
-        if s.palette {
-            palette(s, acts, mut v, body_h)
-        } else if s.help {
+        if s.help {
             help(s, mut v, body_h)
         } else if s.screen != .Inbox {
             welcome(s, acts, mut v, body_h)

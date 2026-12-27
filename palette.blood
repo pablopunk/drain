@@ -4,6 +4,9 @@ namespace drain
 
 pub const COMMAND_H: f32 = 28.0
 const SEARCH_H: f32 = 44.0
+const PANEL_MARGIN: f32 = 12.0
+const PANEL_W: f32 = 480.0
+const MAX_COMMAND_ROWS: u64 = 6
 
 /// One line of the palette.
 pub struct Command {
@@ -133,14 +136,31 @@ pub fn commands(s: State) -> Vec<Command> {
 
 /// How many lines the palette shows at once.
 pub fn command_rows(s: State) -> u64 {
-    std.num.max(((s.list_h - SEARCH_H) / COMMAND_H).to_u64(), 1)
+    let room = std.num.max(s.list_h - SEARCH_H - PANEL_MARGIN, 0.0)
+    std.num.min(std.num.max((room / COMMAND_H).to_u64(), 1), MAX_COMMAND_ROWS)
 }
 
 pub fn palette_field() -> ui.Id {
-    ui.key("root").child("palette").child("search").child("query")
+    ui.key("window").child("palette-anchor").child("palette-edge").child("palette").child("search").child("query")
 }
 
-pub fn palette(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
+pub fn palette(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, window_w: f32) {
+    let width = std.num.min(PANEL_W, std.num.max(window_w - 2.0 * PANEL_MARGIN, 1.0))
+    let rows = command_rows(s)
+    let list = commands(s)
+    let visible = std.num.min(rows, std.num.max(list.len(), 1))
+    let height = SEARCH_H + visible.to_f32() * COMMAND_H
+    v.col("palette-anchor", ui.Box { h: .Fill }) { mut v =>
+        v.space()
+        v.row("palette-edge", ui.Box { h: .Fixed(height), pad: ui.Insets.xy(PANEL_MARGIN, 0.0) }) { mut v =>
+            v.space()
+            command_panel(s, acts, mut v, list, rows, width, height)
+        }
+        v.spacer("footer-gap", .Fixed(1.0), .Fixed(FOOTER_H + PANEL_MARGIN))
+    }
+}
+
+priv fn command_panel(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, list: Vec<Command>, rows: u64, width: f32, height: f32) {
     let p = s.pal
     let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
     let text = v.style(ui.Style { color: .Some(p.text), font: mono })
@@ -150,11 +170,14 @@ pub fn palette(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
     let at_cursor = v.style(ui.Style { bg: .Some(p.selected()) })
     let hover = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.12)) })
     let input = v.style(ui.Style { color: .Some(p.text), bg: .Some(p.surface), border_w: 0.0, font: mono })
-    let list = commands(s)
-    let rows = command_rows(s)
+    let panel = v.style(ui.Style {
+        bg: .Some(p.bg), border: .Some(p.muted), border_w: 1.0, radius: s.radius,
+        overlay: true, clip_children: true
+    })
     let first = first_row(s.pick, rows)
-    let width = v.width()
-    v.col("palette", ui.Box { h: .Fixed(h) }) { mut v =>
+    let keys_w = width * 0.22
+    let place_w = width * 0.22
+    v.col("palette", ui.Box { w: .Fixed(width), h: .Fixed(height), style: panel }) { mut v =>
         v.row("search", ui.Box { h: .Fixed(SEARCH_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
             v.text("prompt", ":", accent)
             v.field("query", "search commands", s.query, ui.FieldSpec { h: .Fixed(28.0), style: input }, { move t: str => Msg.Query(t) })
@@ -167,10 +190,11 @@ pub fn palette(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
                 let c = list[i]
                 let here = i == s.pick
                 v.row_ix(i, ui.Box { h: .Fixed(COMMAND_H), align: .Center, gap: 14.0, pad: ui.Insets.xy(18.0, 0.0), style: if here { at_cursor } else { hover } }) { mut v =>
-                    let wide = std.num.max(((width - 420.0) / (TEXT_PT * 0.6)).to_u64(), 12)
+                    let wide = std.num.max((width - keys_w - place_w - 64.0) / (TEXT_PT * 0.6), 0.0).to_u64()
+                    let side = (keys_w / (TEXT_PT * 0.6)).to_u64()
                     v.text_box("title", fit(c.title, wide), .Fill, .Fixed(18.0), if c.can { text } else { faint })
-                    v.text_box("keys", fit(c.keys, 20), .Fixed(170.0), .Fixed(18.0), if c.can { accent } else { faint })
-                    v.text_box("place", if c.can { c.place.clone() } else { "in ${c.place}" }, .Fixed(170.0), .Fixed(18.0), if c.can { muted } else { faint })
+                    v.text_box("keys", fit(c.keys, side), .Fixed(keys_w), .Fixed(18.0), if c.can { accent } else { faint })
+                    v.text_box("place", fit(c.place, side), .Fixed(place_w), .Fixed(18.0), if c.can { muted } else { faint })
                 }
                 clickable(s, acts, mut v, .PaletteAt(i))
             }

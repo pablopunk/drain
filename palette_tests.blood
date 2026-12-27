@@ -80,3 +80,16 @@ test "every screen opens the palette" {
         assert s.palette
     }
 }
+
+test "the palette sits above the footer in the bottom right and keeps the inbox visible" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    open(mut w, mut s)
+    let window = ui.key("window")
+    let panel = window.child("palette-anchor").child("palette-edge").child("palette")
+    let .Some(r) = w.rect_of(panel) else { assert false; return }
+    assert r.w == 480.0 && r.x + r.w == 948.0
+    assert r.y + r.h == 720.0 - FOOTER_H - 12.0
+    assert r.h <= 212.0
+    assert w.rect_of(window.child("root").child("head")).is_some()
+}

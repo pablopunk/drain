@@ -340,7 +340,7 @@ test "clicking a tab opens it, and clicking a row in it takes that mail" {
     let s = sorted()
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let second = ui.key("root").child("tabs").index(1)
+    let second = ui.key("window").child("root").child("tabs").index(1)
     let .Some(r) = w.rect_of(second) else { assert false; return }
     click(mut w, mut s, r.x + 4.0, r.y + 4.0)
     assert s.tab == "Receipts"

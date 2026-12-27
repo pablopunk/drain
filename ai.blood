@@ -192,7 +192,7 @@ pub fn footer(ai: Ai) -> str {
 
 /// The id of an input in the edited row, to put the cursor in it.
 pub fn field_id(name: str) -> ui.Id {
-    ui.key("ai").child("list").child("edit").child(name)
+    ui.key("window").child("ai").child("list").child("edit").child(name)
 }
 
 /// What a key or field on an AI screen does.
