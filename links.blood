@@ -9,7 +9,7 @@ pub const MAX_RECTS: u64 = 500
 /// A longer address is not opened.
 pub const MAX_URL: u64 = 2048
 /// The helper's header is smaller than this even with every link at its longest.
-const MAX_HEADER: u64 = 600_000
+const MAX_HEADER: u64 = 1_100_000
 /// No picture is wider or taller than this, in the reader's CSS pixels.
 const MAX_AT: u64 = 20_000
 
@@ -36,7 +36,16 @@ pub struct Page {
     /// The picture, still base64.
     pub png: str
     pub links: Vec<Link>
+    /// The remote images the mail wants and wasn't given, which may be fetched if asked.
+    pub images: Vec<str> = []
+    /// How many are never fetched, and how many didn't load.
+    pub trackers: u64 = 0
+    pub failed: u64 = 0
 }
+
+/// The most images of one mail that are fetched, and the longest address of one.
+const MAX_IMAGES: u64 = 100
+const MAX_IMAGE_URL: u64 = 4096
 
 /// Whether `url` may be handed to the desktop's opener: a web or mail address in printable ASCII,
 /// with nothing before the host that could pass for it.
@@ -66,6 +75,9 @@ pub fn parse(out: str) -> Option<Page> {
     if end > MAX_HEADER { return .None }
     let links: Vec<Link> = []
     let rects: u64 = 0
+    let images: Vec<str> = []
+    let trackers: u64 = 0
+    let failed: u64 = 0
     let first = true
     let header = out[0..end].clone()
     for line in header.split("\n") {
@@ -83,12 +95,29 @@ pub fn parse(out: str) -> Option<Page> {
             rects += 1
             let at = links.len() - 1
             links[at].rects.push(r)
+        } else if line.starts_with("image ") {
+            let url = line[6..]
+            if !image_url(url) || images.len() == MAX_IMAGES { return .None }
+            images.push(url.clone())
+        } else if line.starts_with("trackers ") {
+            let .Some(n) = (try std.num.parse_u64(line[9..])).ok() else { return .None }
+            trackers = n
+        } else if line.starts_with("failed ") {
+            let .Some(n) = (try std.num.parse_u64(line[7..])).ok() else { return .None }
+            failed = n
         } else {
             return .None
         }
     }
     if first || links.len() > 0 && links[links.len() - 1].rects.is_empty() { return .None }
-    .Some(Page { png: out[end + 5..].clone(), links })
+    .Some(Page { png: out[end + 5..].clone(), links, images, trackers, failed })
+}
+
+/// A web address in printable ASCII, so that it is one line of the fetcher's input.
+priv fn image_url(url: str) -> bool {
+    if url.len() > MAX_IMAGE_URL || !(url.starts_with("https://") || url.starts_with("http://")) { return false }
+    for b in std.bytes.of_str(url) { if b < 0x21 || b > 0x7e { return false } }
+    true
 }
 
 priv fn rect(text: str) -> Option<Rect> {

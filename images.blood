@@ -1,0 +1,155 @@
+/// Remote and attached images of the open HTML mail. Remote ones stay blocked until the user
+/// asks, mail by mail, for as long as drain runs; nothing here is written to disk. The fetching
+/// itself, and the rules for what is never fetched, are in tools/drain-images.h.
+namespace drain.images
+
+/// Kept data of other mails is dropped past this; the choice to load is kept.
+const MAX_KEPT: u64 = 67_108_864
+
+pub struct Pictures {
+    /// The mails the user asked to see the images of.
+    pub allowed: Set<str> = Set.new()
+    /// By mail: each image's address (or `cid:` name) and what was had of it, a `data:` URI,
+    /// `tracker` or `failed`.
+    pub had: Map<str, Map<str, str>> = Map.new()
+    /// Changes whenever `had` does, so that the mail is drawn again.
+    pub rev: u64 = 0
+    /// The picture on screen: the mail it is of, the addresses it did without, and the counts.
+    pub mail: str = ""
+    pub wanted: Vec<str> = []
+    pub trackers: u64 = 0
+    pub failed: u64 = 0
+}
+
+/// Takes what the render of `mail` reported.
+pub fn drawn(mut p: Pictures, mail: str, move wanted: Vec<str>, trackers: u64, failed: u64) {
+    p.mail = mail.clone()
+    p.wanted = wanted
+    p.trackers = trackers
+    p.failed = failed
+}
+
+/// No picture, so nothing to say about one.
+pub fn cleared(mut p: Pictures) {
+    drawn(mut p, "", [], 0, 0)
+}
+
+/// Whether there is something to ask for.
+pub fn blocked(p: Pictures, mail: str) -> bool {
+    p.mail == mail && !p.wanted.is_empty() && !p.allowed.contains(mail.clone())
+}
+
+pub fn allow(mut p: Pictures, mail: str) {
+    if blocked(p, mail) { let _ = p.allowed.insert(mail.clone()) }
+}
+
+/// The addresses to fetch now: none unless the user asked for this mail's.
+pub fn to_fetch(p: Pictures, mail: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.mail != mail || !p.allowed.contains(mail.clone()) { return out }
+    for url in p.wanted { if !has(p, mail, url) { out.push(url.clone()) } }
+    out
+}
+
+pub fn has(p: Pictures, mail: str, key: str) -> bool {
+    if p.had.get_view(mail.clone()) is .Some(of) { of.contains(key.clone()) } else { false }
+}
+
+/// What the reader is given after the mail: `key<tab>value` lines.
+pub fn supplied(p: Pictures, mail: str) -> str {
+    let out = ""
+    if p.had.get_view(mail.clone()) is .Some(of) {
+        for key in of.keys_view() {
+            if of.get_view(key.clone()) is .Some(value) {
+                out.push(key)
+                out.push("\t")
+                out.push(value)
+                out.push("\n")
+            }
+        }
+    }
+    out
+}
+
+/// Keeps one image of `mail`.
+pub fn keep(mut p: Pictures, mail: str, key: str, value: str) {
+    let of: Map<str, str> = p.had.remove(mail.clone()) ?? Map.new()
+    of.insert(key.clone(), value.clone())
+    p.had.insert(mail.clone(), move of)
+    p.rev += 1
+    trim(mut p, mail)
+}
+
+/// Takes what the fetcher printed for `asked`. Whatever it left out has failed, so that nothing
+/// is asked for twice.
+pub fn fetched(mut p: Pictures, mail: str, asked: Vec<str>, out: str) {
+    for line in out.lines() {
+        let at = line.find("\t") catch { NotFound => continue }
+        let url = line[0..at].clone()
+        let value = line[at + 1..].clone()
+        if !asked.contains(url) { continue }
+        if value == "tracker" || value == "failed" || value.starts_with("data:image/") { keep(mut p, mail, url, value) }
+    }
+    for url in asked { if !has(p, mail, url) { keep(mut p, mail, url, "failed") } }
+}
+
+priv fn size(p: Pictures) -> u64 {
+    let n: u64 = 0
+    for mail in p.had.keys_view() {
+        if p.had.get_view(mail.clone()) is .Some(of) {
+            for key in of.keys_view() { if of.get_view(key.clone()) is .Some(value) { n += value.len() } }
+        }
+    }
+    n
+}
+
+priv fn trim(mut p: Pictures, keeping: str) {
+    while size(p) > MAX_KEPT {
+        let oldest = ""
+        for mail in p.had.keys_view() { if mail != keeping { oldest = mail.clone(); break } }
+        if oldest.is_empty() { return }
+        let _ = p.had.shift_remove(oldest)
+    }
+}
+
+/// The quiet line above the mail, or empty.
+pub fn note(p: Pictures, mail: str) -> str {
+    if p.mail != mail { return "" }
+    if blocked(p, mail) { return counted(p.wanted.len(), "image", "images", "blocked") }
+    // Until the picture with them in it is up.
+    if p.allowed.contains(mail.clone()) && !p.wanted.is_empty() { return "loading images…" }
+    let parts: Vec<str> = []
+    if p.allowed.contains(mail.clone()) {
+        if p.trackers > 0 { parts.push(counted(p.trackers, "tracker", "trackers", "skipped")) }
+        if p.failed > 0 { parts.push(counted(p.failed, "image", "images", "didn't load")) }
+    }
+    std.text.join(parts, ", ")
+}
+
+priv fn counted(n: u64, one: str, many: str, what: str) -> str {
+    let noun = if n == 1 { one } else { many }
+    "$n $noun $what"
+}
+
+/// An attached image as a `data:` URI, or `failed` when it isn't a PNG, JPEG, GIF or WebP by its
+/// content, or is too large. `data` is Gmail's base64url.
+pub fn attached(data: str) -> str {
+    let .Some(bytes) = drain.attachments.decode(data) else { return "failed" }
+    let kind = raster(bytes.view_of())
+    if kind.is_empty() || bytes.len() > 4_194_304 { return "failed" }
+    "data:image/$kind;base64,${std.enc.base64_str(bytes.view_of(), .Standard)}"
+}
+
+priv fn begins(b: [u8], at: u64, what: str) -> bool {
+    if b.len() < at + what.len() { return false }
+    for i in 0..what.len() { if b[at + i] != what.byte(i) { return false } }
+    true
+}
+
+priv fn raster(b: [u8]) -> str {
+    if b.len() > 8 && b[0] == 0x89 && begins(b, 1, "PNG") { return "png" }
+    if b.len() > 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff { return "jpeg" }
+    if begins(b, 0, "GIF87a") || begins(b, 0, "GIF89a") { return "gif" }
+    if begins(b, 0, "RIFF") && begins(b, 8, "WEBP") { return "webp" }
+    ""
+}

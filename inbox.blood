@@ -487,25 +487,6 @@ pub fn Inbox.saved(mut b: Inbox) {
     let _ = (try b.unsaved.remove(0)).is_ok()
 }
 
-/// The provider refused the oldest change: puts the list back as it was before it and forgets
-/// every change waiting. The cursor stays on its mail. Returns how many changes were dropped.
-pub fn Inbox.revert(mut b: Inbox) -> u64 {
-    let n = b.unsaved.len()
-    if n == 0 { return 0 }
-    let here: u64 = if b.current() is .Some(m) { m.id } else { 0 }
-    let oldest = b.unsaved.remove(0) catch { NotFound => return 0 }
-    b.unsaved.clear()
-    let Unsaved { change, before } = move oldest
-    let Snapshot { mails, history, archived } = move before
-    b.mails = mails
-    b.history = history
-    b.archived = archived
-    b.clear_selection()
-    for i in 0..b.mails.len() { if b.mails[i].id == here { b.cursor = i } }
-    b.clamp_cursor()
-    n
-}
-
 priv fn Inbox.clamp_cursor(mut b: Inbox) {
     if b.mails.is_empty() {
         b.cursor = 0

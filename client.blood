@@ -86,6 +86,7 @@ pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.
         .CancelSearch => search(mut c, .None)
         .ReadMessage(id) => urgent(mut c, .ReadMessage(id))
         .Attachment { id, part, open } => urgent(mut c, .Attachment { id, part, open })
+        .InlineImage { id, cid, part } => urgent(mut c, .InlineImage { id, cid, part })
     }
 }
 
@@ -201,7 +202,7 @@ priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, s
             c.looked = true
             let _ = (try c.queue.insert(0, .Labels)).is_ok()
         }
-        .Load | .Apply(_) | .Profile | .Labels | .ReadMessage(_) | .Search { .. } | .Attachment { .. } => begin_call(mut c)
+        .Load | .Apply(_) | .Profile | .Labels | .ReadMessage(_) | .Search { .. } | .Attachment { .. } | .InlineImage { .. } => begin_call(mut c)
         .CancelSignIn | .SignOut | .CancelSearch => pop(mut c)
     }
 }
@@ -225,6 +226,11 @@ priv fn fail_front(mut c: Client, why: str) {
     }
     if c.queue.get_view(0) is .Some(.Attachment { .. }) {
         c.events.push(.AttachmentNotice("Couldn't load attachment: $why"))
+        pop(mut c)
+        return
+    }
+    if c.queue.get_view(0) is .Some(.InlineImage { id, cid, .. }) {
+        c.events.push(.InlineImage { id: id.clone(), cid: cid.clone(), value: "failed" })
         pop(mut c)
         return
     }
@@ -528,6 +534,11 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock, std.sy
         pop(mut c)
         return
     }
+    if c.queue.get_view(0) is .Some(.InlineImage { id, cid, part }) && !part.data.is_empty() {
+        c.events.push(.InlineImage { id: id.clone(), cid: cid.clone(), value: drain.images.attached(part.data) })
+        pop(mut c)
+        return
+    }
     let .Some(app) = c.app else {
         need_sign_in(mut c, no_client(c.home))
         return
@@ -553,6 +564,9 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock, std.sy
         if !valid_id(id) { fail_front(mut c, "invalid message id"); return }
         curl(mut c, .ReadMessage, drain.curl.get(full_message_url(id), c.access))
     } else if c.queue.get_view(0) is .Some(.Attachment { id, part, .. }) {
+        if !valid_id(id) || !drain.attachments.valid_id(part.id) { fail_front(mut c, "invalid attachment id"); return }
+        curl(mut c, .ReadAttachment, drain.curl.get(attachment_url(id, part.id), c.access))
+    } else if c.queue.get_view(0) is .Some(.InlineImage { id, part, .. }) {
         if !valid_id(id) || !drain.attachments.valid_id(part.id) { fail_front(mut c, "invalid attachment id"); return }
         curl(mut c, .ReadAttachment, drain.curl.get(attachment_url(id, part.id), c.access))
     } else if c.queue.get_view(0) is .Some(.Profile) {
@@ -1029,6 +1043,12 @@ priv fn attachment_fetched(mut c: Client, done: drain.job.Done) needs { std.sys.
     if c.queue.get_view(0) is .Some(.Attachment { part, open, .. }) {
         match try attachment_data(r.body) {
             .Ok(data) => c.events.push(.AttachmentNotice(drain.attachments.deliver(c.home, part, data, open)))
+            .Err(_) => { fail_front(mut c, "unreadable reply from Gmail"); return }
+        }
+    }
+    if c.queue.get_view(0) is .Some(.InlineImage { id, cid, .. }) {
+        match try attachment_data(r.body) {
+            .Ok(data) => c.events.push(.InlineImage { id: id.clone(), cid: cid.clone(), value: drain.images.attached(data) })
             .Err(_) => { fail_front(mut c, "unreadable reply from Gmail"); return }
         }
     }

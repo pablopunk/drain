@@ -271,7 +271,7 @@ priv fn search_action(mut s: State, msg: Msg) {
             .Later => drain.mail.Action.Unlater
             .Unlater => drain.mail.Action.Later
         }
-        s.inbox.reconcile_search(inverse, step.ids.clone(), step.before.clone())
+        s.inbox.reconcile_search(inverse, step.ids, step.before)
         s.cache_stale = true
         s.inbox.enqueue(drain.mail.Change { action: inverse, ids: step.ids.clone() })
         s.note = "Undone"
@@ -309,7 +309,7 @@ priv fn search_action(mut s: State, msg: Msg) {
         }
     }
     if before.is_empty() { return }
-    s.inbox.reconcile_search(action, ids.clone(), before.clone())
+    s.inbox.reconcile_search(action, ids, before)
     s.cache_stale = true
     s.inbox.enqueue(drain.mail.Change { action, ids: ids.clone() })
     s.search.history.push(SearchStep { action, ids, before })

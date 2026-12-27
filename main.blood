@@ -244,6 +244,13 @@ pub fn main() -> u8 {
         let gmail = drain.gmail.Client.new(home)
         let html_job: Option<drain.job.Job> = .None
         let html_key = ""
+        // The same without the images' revision: a change of this alone drops the picture.
+        let html_base = ""
+        let html_mail = ""
+        // The fetch of one mail's remote images, after `i`.
+        let image_job: Option<drain.job.Job> = .None
+        let image_mail = ""
+        let image_asked: Vec<str> = []
         // Whether the pointer is a hand, over a link.
         let pointing = false
         let refresh_interval: u64 = 120_000_000_000
@@ -277,24 +284,31 @@ pub fn main() -> u8 {
             }
             if r.window(ui.app.MAIN) is .Some(info) { resized(mut state, info.h) }
             let html = if state.reader_message is .Some(m) { m.html.clone() } else { "" }
+            let mail = if html.is_empty() { "" } else if state.reader_message is .Some(m) { m.id.clone() } else { "" }
             let p = state.pal
             let scheme = if p.light { "light" } else { "dark" }
             let mode = if state.html_original { "original" } else { "theme" }
-            let key = if html.is_empty() { "" } else { "$mode|$scheme|${css_color(p.bg)}|${css_color(p.text)}|${css_color(p.accent)}|${css_color(p.muted)}|$html" }
+            let base = if html.is_empty() { "" } else { "$mode|$scheme|${css_color(p.bg)}|${css_color(p.text)}|${css_color(p.accent)}|${css_color(p.muted)}|$mail|$html" }
+            let key = if html.is_empty() { "" } else { "${state.pictures.rev}|$base" }
             if key != html_key {
                 html_key = key
-                let previous_image = state.html_image
-                if !previous_image.is_none() {
-                    let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(previous_image) }
+                if base != html_base {
+                    html_base = base
+                    html_mail = mail.clone()
+                    let previous_image = state.html_image
+                    if !previous_image.is_none() {
+                        let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(previous_image) }
+                    }
+                    state.html_image = ui.ImageId.none()
+                    drop_links(mut state)
+                    drain.images.cleared(mut state.pictures)
                 }
-                state.html_image = ui.ImageId.none()
-                drop_links(mut state)
                 stop_html(move std.mem.replace(mut html_job, .None))
                 if !html.is_empty() {
-                    let adjacent = if dir.is_empty() { "" } else { std.path.join(dir, "drain-html-reader") }
-                    let installed = std.path.join(home, ".local/bin/drain-html-reader")
-                    let helper = if !adjacent.is_empty() && (std.sys.Fs.exists(adjacent) ?? false) { adjacent } else if std.sys.Fs.exists(installed) ?? false { installed } else { "drain-html-reader" }
-                    match try drain.job.start(helper, [mode, scheme, css_color(p.bg), css_color(p.text), css_color(p.accent), css_color(p.muted)], html) {
+                    let helper = reader_path(dir, home)
+                    let given = drain.images.supplied(state.pictures, mail)
+                    let input = if given.is_empty() { html.clone() } else { "$html\0$given" }
+                    match try drain.job.start_with_limit(helper, [mode, scheme, css_color(p.bg), css_color(p.text), css_color(p.accent), css_color(p.muted)], input, MAX_RENDER) {
                         .Ok(job) => stop_html(move std.mem.replace(mut html_job, .Some(move job)))
                         .Err(_) => {}
                     }
@@ -308,16 +322,58 @@ pub fn main() -> u8 {
                     .None => stop_html(move std.mem.replace(mut html_job, .Some(move active)))
                     .Some(done) => {
                         active.kill()
+                        // A redraw with images that failed leaves the picture, with nothing more to say.
+                        if done.code != 0 { drain.images.cleared(mut state.pictures) }
                         if done.code == 0 && drain.links.parse(done.out) is .Some(page) {
                             if (try std.enc.base64_decode_vec(std.bytes.of_str(page.png), .Standard)) is .Ok(bytes) {
                                 if (try image.decode(bytes, image.Caps { max_pixels: 16000000 })) is .Ok(img) {
                                     let id = ui.ImageId.none()
                                     let _ = r.with_window(ui.app.MAIN) { mut w => id = w.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64()) }
+                                    let replaced = state.html_image
+                                    if !replaced.is_none() {
+                                        let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(replaced) }
+                                    }
+                                    drop_links(mut state)
                                     state.html_image = id
                                     state.html_height = 680.0 * img.h.to_f32() / img.w.to_f32()
                                     state.links = page.links.clone()
+                                    drain.images.drawn(mut state.pictures, html_mail, page.images.clone(), page.trackers, page.failed)
                                     r.invalidate_all()
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+            // Remote images are fetched only for a mail the user asked about.
+            let fetching = std.mem.replace(mut image_job, .None)
+            match move fetching {
+                .None => {
+                    let asked = drain.images.to_fetch(state.pictures, mail)
+                    if !asked.is_empty() {
+                        match try drain.job.start_with_limit(reader_path(dir, home), ["images"], std.text.join(asked, "\n"), MAX_RENDER) {
+                            .Ok(job) => {
+                                stop_html(move std.mem.replace(mut image_job, .Some(move job)))
+                                image_mail = mail.clone()
+                                image_asked = asked
+                            }
+                            .Err(_) => drain.images.fetched(mut state.pictures, mail, asked, "")
+                        }
+                        r.invalidate_all()
+                    }
+                }
+                .Some(active) => {
+                    // Left the mail: its images can be asked for again when it is next open.
+                    if image_mail != mail {
+                        active.kill()
+                    } else {
+                        match active.poll() {
+                            .None => stop_html(move std.mem.replace(mut image_job, .Some(move active)))
+                            .Some(done) => {
+                                active.kill()
+                                let out = if done.code == 0 { done.out.clone() } else { "" }
+                                drain.images.fetched(mut state.pictures, image_mail, image_asked, out)
+                                r.invalidate_all()
                             }
                         }
                     }
@@ -489,7 +545,7 @@ pub fn main() -> u8 {
             // and a little less often while AI requests or its sign-in are.
             let working = !offline && (gmail.busy() || !state.requests.is_empty() || (!state.demo && state.save_error.is_empty() && state.inbox.unsaved_count() > 0))
             let spinning = drain.anim.spinning(state)
-            r.set_idle_wait_ms(if state.anim.theme_at != 0 { 16 } else if !html_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() || state.update.checking || state.update.restart { 100 } else { 1000 })
+            r.set_idle_wait_ms(if state.anim.theme_at != 0 { 16 } else if !html_job.is_none() || !image_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() || state.update.checking || state.update.restart { 100 } else { 1000 })
             let now = generation(home)
             if now != seen {
                 seen = now
@@ -517,6 +573,7 @@ pub fn main() -> u8 {
         if lost > 0 { std.sys.Stdio.eprintln("drain: $lost changes were not saved to Gmail") }
         stop_html(move html_job)
         stop_child(move relaunching)
+        stop_html(move image_job)
         gmail.close()
         if r.open_error_count() > 0 { 2 } else { 0 }
     }
@@ -555,6 +612,16 @@ priv fn stop_child(move child: Option<std.sys.IoChild>) needs { std.sys.Process 
     }
 }
 
+
+/// The most the reader may print: a tall picture with photos in it, or a mail's images.
+const MAX_RENDER: u64 = 100_000_000
+
+/// The HTML reader: beside the program, else where it is installed, else found by name.
+priv fn reader_path(dir: str, home: str) -> str needs { std.sys.Fs } {
+    let adjacent = if dir.is_empty() { "" } else { std.path.join(dir, "drain-html-reader") }
+    let installed = std.path.join(home, ".local/bin/drain-html-reader")
+    if !adjacent.is_empty() && (std.sys.Fs.exists(adjacent) ?? false) { adjacent } else if std.sys.Fs.exists(installed) ?? false { installed } else { "drain-html-reader" }
+}
 
 priv fn stop_html(move job: Option<drain.job.Job>) needs { std.sys.Process } {
     match move job {

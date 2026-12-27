@@ -508,7 +508,17 @@ pub struct FullMessage {
     pub plain_ref: str = ""
     pub html_ref: str = ""
     pub has_plain: bool = false
+    /// The images the message carries, which its markup names as `cid:`.
+    pub inline: Vec<Inline> = []
 }
+
+/// One attached image the markup can show.
+pub struct Inline {
+    pub cid: str
+    pub part: drain.attachments.Part
+}
+
+const MAX_INLINE: u64 = 30
 
 priv struct Bodies { plain: str = "", html: str = "" }
 
@@ -555,6 +565,11 @@ priv fn read_parts(part: std.json.Cursor, mut bodies: Bodies, mut m: FullMessage
     if part.get_field("body")? is .Some(body) {
         let data = body.str_or("data", "")?
         let id = body.str_or("attachmentId", "")?
+        let cid = content_id(part)?
+        if mime.starts_with("image/") && !cid.is_empty() && (!id.is_empty() || !data.is_empty()) && m.inline.len() < MAX_INLINE {
+            let size = body.u64_or("size", 0)?
+            m.inline.push(Inline { cid, part: drain.attachments.Part { name: clean(filename), mime: mime.clone(), size, id: id.clone(), data: data.clone() } })
+        }
         if !filename.is_empty() && (!id.is_empty() || !data.is_empty()) {
             let size = body.u64_or("size", 0)?
             m.attachments.push(drain.attachments.Part { name: clean(filename), mime: mime.clone(), size, id, data })
@@ -575,6 +590,20 @@ priv fn read_parts(part: std.json.Cursor, mut bodies: Bodies, mut m: FullMessage
         let parts = found
         while parts.next_elem()? is .Some(child) { read_parts(child, mut bodies, mut m, depth + 1)? }
     }
+}
+
+/// A part's `Content-ID`, without its angle brackets, or empty.
+priv fn content_id(part: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(found) = part.get_field("headers")? else { return "" }
+    let headers = found
+    while headers.next_elem()? is .Some(h) {
+        if std.text.ascii_lower_str(h.str_or("name", "")?) == "content-id" {
+            let value = h.str_or("value", "")?.trim().replace("<", "").replace(">", "")
+            if value.len() > 512 || value.contains("\t") || value.contains("\n") { return "" }
+            return value
+        }
+    }
+    ""
 }
 
 /// Turn markup into readable text without rendering it or loading its resources.
