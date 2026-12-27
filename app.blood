@@ -1079,7 +1079,12 @@ priv fn reader(s: State, mut v: ui.View<Msg>, h: f32) {
             if !full.bcc.is_empty() { v.text_box("bcc", "Bcc: ${full.bcc}", .Fill, .Hug, muted) }
             if !full.reply_to.is_empty() { v.text_box("reply_to", "Reply-To: ${full.reply_to}", .Fill, .Hug, muted) }
             if !full.date.is_empty() { v.text_box("date", "Date: ${full.date}", .Fill, .Hug, muted) }
-            v.text_box("body", full.body, .Fill, .Hug, text)
+            if full.body.is_empty() {
+                v.text_box("body-status", if m.preview.is_empty() { "No readable message body." } else { "No readable message body. Gmail preview:" }, .Fill, .Hug, muted)
+                if !m.preview.is_empty() { v.text_box("body-preview", m.preview, .Fill, .Hug, text) }
+            } else {
+                v.text_box("body", full.body, .Fill, .Hug, text)
+            }
         } else if !s.reader_error.is_empty() {
             v.text_box("body", "Couldn't load message: ${s.reader_error}", .Fill, .Hug, text)
         } else {

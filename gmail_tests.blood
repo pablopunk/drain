@@ -148,3 +148,9 @@ test "HTML-only MIME is readable without scripts or resources" {
     let .Ok(m) = move m else { assert false; return }
     assert m.body == "Hi & bye\nNext"
 }
+
+test "padded HTML displays when the plain alternative is blank" {
+    let m = try parse_full_message(r#"{"id":"abc","payload":{"mimeType":"multipart/alternative","parts":[{"mimeType":"text/plain","body":{"data":"ICAg"}},{"mimeType":"text/html","body":{"data":"PGh0bWw-PGhlYWQ-PHRpdGxlPkhpZGRlbjwvdGl0bGU-PHN0eWxlPmJvZHl7fTwvc3R5bGU-PC9oZWFkPjwhLS0gPHN0eWxlPiAtLT48cCB0aXRsZT0iMSA-IDAiPldlZWtseSBkaWdlc3Q8L3A-PHA-NDIgdmlzaXRzPC9wPjwvaHRtbD4="}}]}}"#)
+    let .Ok(m) = move m else { assert false; return }
+    assert m.body == "Weekly digest\n42 visits"
+}
