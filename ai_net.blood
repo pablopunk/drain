@@ -300,8 +300,9 @@ priv fn connected(mut n: Net, mut ai: Ai, key: str) needs { std.sys.Fs, std.sys.
         .Failed => ai.key_warning = "The key could not be saved; you will have to sign in again next time."
     }
     if ai.screen == .Waiting {
-        ai.screen = if ai.config.categories.is_empty() { .Manage } else { .Closed }
+        ai.screen = if ai.config.categories.is_empty() { .List } else { .Closed }
         ai.cursor = 0
+        ai.wants_add = ai.config.categories.is_empty()
     }
 }
 
@@ -332,7 +333,7 @@ priv fn disconnect(mut n: Net, mut ai: Ai) needs { std.sys.Fs, std.sys.Process, 
 priv fn start(mut n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) needs { std.sys.Process, std.sys.Clock } {
     // Not while the categories are being edited: every change would ask about every mail again.
     if !ai.on() || n.halted || ai.config.categories.is_empty() { return }
-    if ai.screen == .Manage || ai.screen == .Edit { return }
+    if ai.screen == .List || ai.screen == .Edit { return }
     let now = std.sys.Clock.now()
     if now < n.wait_until { return }
     let busy: Set<str> = Set.new()

@@ -12,6 +12,12 @@ pub const TEXT_PT: f32 = 13.0
 pub const AVATAR: f32 = 24.0
 /// How far PageUp and PageDown move.
 pub const PAGE: i64 = 10
+/// The category tabs above the list.
+pub const TAB_H: f32 = 34.0
+/// The strip on the right of the list that holds the scrollbar.
+pub const SCROLLBAR_W: f32 = 10.0
+/// Rows kept between the cursor and the edge of the list, as Neovim's `scrolloff` does.
+pub const SCROLLOFF: f32 = 2.0
 
 @derive(Eq)
 pub enum Msg {
@@ -21,6 +27,22 @@ pub enum Msg {
     Open, Help, Close, Quit
     Ai(drain.ai.Msg)
     SignIn, CancelSignIn, SignOut, Reload
+    // The mouse. Rows are positions in the list.
+    OpenAt(u64), ToggleAt(u64), RangeTo(u64)
+    /// A press on a checkbox, and the drag from it over other rows.
+    PaintStart(u64), PaintTo(u64)
+    /// The wheel or trackpad, in points, down positive.
+    ScrollBy(f32)
+    ScrollTo(f32)
+    // The category tabs; 0 is All.
+    NextTab, PrevTab, TabAt(u64)
+}
+
+/// A drag over the checkboxes: where it began, what it sets, and the selection before it.
+pub struct Paint {
+    pub from: u64
+    pub on: bool
+    pub before: Vec<bool>
 }
 
 /// What fills the window. Only a real account leaves `.Inbox`.
@@ -67,6 +89,108 @@ pub struct State {
     pub saving: bool = false
     /// What the provider has been asked and not yet told.
     pub requests: Vec<drain.mail.Request> = []
+    /// How far the list is scrolled, in points.
+    pub scroll: f32 = 0.0
+    /// The height of the list, which the loop keeps up to date with the window.
+    pub list_h: f32 = 644.0
+    pub paint: Option<Paint> = .None
+    /// The category whose tab is open; empty for All.
+    pub tab: str = ""
+}
+
+/// Whether there are tabs to show: AI is on and the user has categories.
+pub fn tabbed(s: State) -> bool {
+    s.screen == .Inbox && s.ai.on() && !s.ai.config.categories.is_empty()
+}
+
+/// The open tab: 0 for All, then the categories in order.
+pub fn tab_index(s: State) -> u64 {
+    if !tabbed(s) || s.tab.is_empty() { return 0 }
+    if drain.categories.index_of(s.ai.config, s.tab) is .Some(i) { i + 1 } else { 0 }
+}
+
+/// The height left for the rows, under the tabs when there are any.
+pub fn view_h(s: State) -> f32 {
+    std.num.max(s.list_h - if tabbed(s) { TAB_H } else { 0.0 }, 0.0)
+}
+
+/// Hides what the open tab leaves out. Call it after anything that may change the mails, their
+/// categories or the tab. Returns whether what is on screen changed.
+pub fn refilter(mut s: State) -> bool {
+    if tab_index(s) == 0 { s.tab = "" }
+    let hidden: Vec<bool> = []
+    for m in s.inbox.mails {
+        let out = !s.tab.is_empty() && !(drain.ai.tag(s.ai, m) is .Some(name) && name == s.tab)
+        hidden.push(out)
+    }
+    let changed = s.inbox.filter(hidden)
+    if s.reading && s.inbox.current().is_none() { s.reading = false }
+    if changed { clamp_scroll(mut s) }
+    changed
+}
+
+/// Goes to tab `i`: a fresh list, with nothing selected.
+priv fn open_tab(mut s: State, i: u64) {
+    if !tabbed(s) || i > s.ai.config.categories.len() { return }
+    s.tab = if i == 0 { "" } else { s.ai.config.categories[i - 1].name.clone() }
+    s.reading = false
+    s.help = false
+    s.scroll = 0.0
+    s.inbox.clear_selection()
+    let _ = refilter(mut s)
+    s.inbox.top()
+}
+
+/// The furthest the list scrolls: its last row at the bottom of the window.
+pub fn scroll_max(rows: u64, h: f32) -> f32 {
+    std.num.max(rows.to_f32() * ROW_H - h, 0.0)
+}
+
+/// The window is `h` points tall.
+pub fn resized(mut s: State, h: f32) {
+    let list_h = std.num.max(h - HEADER_H - FOOTER_H - 2.0, 0.0)
+    if list_h != s.list_h {
+        s.list_h = list_h
+        reveal(mut s)
+    }
+}
+
+/// The space kept above and below the cursor: `SCROLLOFF` rows, or less in a short window.
+priv fn margin(h: f32) -> f32 {
+    let spare = std.f32.floor((std.num.max(h / ROW_H, 1.0) - 1.0) / 2.0)
+    std.num.min(SCROLLOFF, spare) * ROW_H
+}
+
+/// The keyboard moved the cursor: scrolls only once it nears an edge.
+priv fn reveal(mut s: State) {
+    let h = view_h(s)
+    let top = s.inbox.position(s.inbox.cursor).to_f32() * ROW_H
+    let pad = margin(h)
+    s.scroll = std.num.min(std.num.max(s.scroll, top + ROW_H + pad - h), top - pad)
+    clamp_scroll(mut s)
+}
+
+/// The list was scrolled: carries the cursor along so it stays on screen.
+priv fn follow(mut s: State) {
+    clamp_scroll(mut s)
+    let shown = s.inbox.visible()
+    let n = shown.len()
+    if n == 0 { return }
+    let h = view_h(s)
+    let pad = margin(h)
+    let max = scroll_max(n, h)
+    // At either end the cursor may go all the way to the first or last row.
+    let top = if s.scroll > 0.0 { s.scroll + pad } else { 0.0 }
+    let bottom = s.scroll + h - if s.scroll < max { pad } else { 0.0 }
+    let first = std.f32.ceil(top / ROW_H).to_u64()
+    let past = std.f32.floor(bottom / ROW_H).to_u64()
+    let last = if past > first { past - 1 } else { first }
+    let at = std.num.clamp(s.inbox.position(s.inbox.cursor), first, last)
+    s.inbox.cursor = shown[std.num.min(at, n - 1)]
+}
+
+priv fn clamp_scroll(mut s: State) {
+    s.scroll = std.num.min(std.num.max(s.scroll, 0.0), scroll_max(s.inbox.visible().len(), view_h(s)))
 }
 
 /// What to hand the provider now: the pending requests, then the oldest unconfirmed change.
@@ -81,6 +205,11 @@ pub fn outgoing(mut s: State) -> Vec<drain.mail.Request> {
 
 /// Puts what the provider reports on screen.
 pub fn apply_event(mut s: State, move ev: drain.mail.Event) {
+    take_event(mut s, move ev)
+    if refilter(mut s) { reveal(mut s) }
+}
+
+priv fn take_event(mut s: State, move ev: drain.mail.Event) {
     match move ev {
         .SignInNeeded(why) => {
             leave_inbox(mut s, .SignIn)
@@ -129,6 +258,9 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.more = false
     s.saving = false
     s.load_failed = false
+    s.scroll = 0.0
+    s.tab = ""
+    s.paint = .None
     s.ai.dismiss()
 }
 
@@ -137,6 +269,12 @@ priv fn count(n: u64, one: str) -> str {
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let _ = refilter(mut s)
+    handle(mut s, move msg, mut cmds)
+    if refilter(mut s) { reveal(mut s) }
+}
+
+priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Quit => cmds.quit()
         .SignIn => {
@@ -172,9 +310,98 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.help = false
                 s.reading = false
                 drain.ai.update(mut s.ai, mut s.inbox, m.clone(), mut cmds)
+                // Picking a category in the list opens its tab with all of it selected.
+                let picked = std.mem.take(mut s.ai.chosen)
+                if picked is .Some(i) {
+                    open_tab(mut s, i + 1)
+                    if drain.ai.select_category(s.ai, mut s.inbox, i) > 0 { reveal(mut s) }
+                }
             }
         }
-        _ => if s.screen == .Inbox { act(mut s, msg) }
+        .ScrollBy(dy) => {
+            s.scroll += dy
+            follow(mut s)
+        }
+        .ScrollTo(y) => {
+            s.scroll = y
+            follow(mut s)
+        }
+        // The pointer is already on the row, so these leave the list where it is.
+        .OpenAt(_) | .ToggleAt(_) | .RangeTo(_) | .PaintStart(_) | .PaintTo(_) => {
+            if s.screen == .Inbox { point(mut s, msg) }
+        }
+        .NextTab => {
+            if tabbed(s) { open_tab(mut s, (tab_index(s) + 1) % (s.ai.config.categories.len() + 1)) }
+        }
+        .PrevTab => {
+            if tabbed(s) {
+                let count = s.ai.config.categories.len() + 1
+                open_tab(mut s, (tab_index(s) + count - 1) % count)
+            }
+        }
+        .TabAt(i) => open_tab(mut s, i)
+        _ => if s.screen == .Inbox {
+            let before = (s.inbox.cursor, s.inbox.len())
+            act(mut s, msg)
+            if (s.inbox.cursor, s.inbox.len()) != before { reveal(mut s) }
+        }
+    }
+}
+
+/// What the pointer does to the rows.
+priv fn point(mut s: State, msg: Msg) {
+    let n = s.inbox.len()
+    match msg {
+        .OpenAt(i) => {
+            if i < n {
+                s.inbox.cursor = i
+                s.reading = true
+            }
+        }
+        .ToggleAt(i) => {
+            if i < n {
+                s.inbox.cursor = i
+                s.inbox.toggle()
+            }
+        }
+        .RangeTo(i) => {
+            if i < n {
+                for k in std.num.min(i, s.inbox.cursor)..std.num.max(i, s.inbox.cursor) + 1 {
+                    if !s.inbox.mails[k].hidden { s.inbox.mails[k].selected = true }
+                }
+                s.inbox.cursor = i
+            }
+        }
+        .PaintStart(i) => {
+            if i < n {
+                let before: Vec<bool> = []
+                for m in s.inbox.mails { before.push(m.selected) }
+                let from = s.inbox.position(i)
+                s.paint = .Some(Paint { from, on: !s.inbox.mails[i].selected, before })
+                paint_to(mut s, from)
+            }
+        }
+        .PaintTo(i) => paint_to(mut s, i)
+        _ => {}
+    }
+}
+
+/// Selects (or clears) from where the drag began to the row at position `to`, and puts back the
+/// rows it left.
+priv fn paint_to(mut s: State, to: u64) {
+    let n = s.inbox.len()
+    let shown = s.inbox.visible()
+    if shown.is_empty() { return }
+    let end = std.num.min(to, shown.len() - 1)
+    if s.paint is .Some(p) {
+        if p.before.len() != n || p.from >= shown.len() { return }
+        let lo = shown[std.num.min(p.from, end)]
+        let hi = shown[std.num.max(p.from, end)]
+        for k in 0..n {
+            let inside = k >= lo && k <= hi && !s.inbox.mails[k].hidden
+            s.inbox.mails[k].selected = if inside { p.on } else { p.before[k] }
+        }
+        s.inbox.cursor = shown[end]
     }
 }
 
@@ -221,7 +448,7 @@ priv fn act(mut s: State, msg: Msg) {
             if s.inbox.is_empty() && s.more {
                 reload(mut s)
             } else {
-                s.reading = !s.reading && !s.inbox.is_empty()
+                s.reading = !s.reading && s.inbox.current().is_some()
             }
         }
         .Help => s.help = !s.help
@@ -263,6 +490,11 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
             return
         }
         .Checking => return
+    }
+    if tabbed(s) {
+        v.key(ui.KeyIn.Tab, none, .NextTab)
+        v.key(ui.KeyIn.Tab, shift, .PrevTab)
+        for i in 0..9u64 { v.key(ui.KeyIn.Char { ch: '1' + i.to_u32() }, none, .TabAt(i)) }
     }
     v.key(ui.KeyIn.Char { ch: 'j' }, none, .Down)
     v.key(ui.KeyIn.Down, none, .Down)
@@ -357,7 +589,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             if s.screen == .Inbox {
                 v.text("box", "Inbox", strong)
                 v.space()
-                if picked > 0 { v.text("picked", "$picked selected", accent) }
+                if picked > 0 {
+                    v.text("picked", "$picked selected ✕", accent)
+                    v.on_click(.Close)
+                }
                 v.text("count", if s.more { "${s.inbox.len()}+ left" } else { "${s.inbox.len()} left" }, muted)
                 if s.inbox.archived > 0 { v.text("done", "${s.inbox.archived} archived", muted) }
             }
@@ -373,22 +608,22 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         } else if s.reading {
             reader(s, mut v, body_h)
         } else {
-            list(s, mut v, vp.w, body_h)
+            let tabs_h = if tabbed(s) { TAB_H } else { 0.0 }
+            if tabbed(s) { tabs(s, mut v) }
+            if s.inbox.visible().is_empty() {
+                nothing(s, mut v, body_h - tabs_h)
+            } else {
+                list(s, mut v, vp.w, body_h - tabs_h)
+            }
         }
         v.rect("rule-bottom", ui.Box { h: .Fixed(1.0), style: rule })
         v.row("foot", ui.Box { h: .Fixed(FOOTER_H), align: .Center, gap: 18.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-            let hints = if s.screen != .Inbox {
-                welcome_hints(s)
-            } else if picked > 0 {
-                "e archive $picked  r read/unread  x toggle  esc clear"
-            } else if s.reading {
-                "e archive  r read/unread  esc back"
-            } else {
-                "x select  J/K extend  s sender  e archive  ? keys"
-            }
+            let hints = footer_hints(s, picked)
             // What is left of the line beside the hints.
+            let wide: u64 = 0
+            for h in hints { wide += h.label.len() + 2 }
             let room = cells(vp.w - 54.0, TEXT_PT)
-            let room = if room > hints.len() { room - hints.len() } else { 0 }
+            let room = if room > wide { room - wide } else { 0 }
             let used: u64 = 0
             if !s.alert.is_empty() {
                 let alert = fit(s.alert, room)
@@ -398,20 +633,95 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 let note = "${s.note} · u undo"
                 used = note.len() + 3
                 v.text("note", note, text)
+                v.on_click(.Undo)
             }
             let ai_note = if s.screen == .Inbox { drain.ai.footer(s.ai) } else { "" }
             if !ai_note.is_empty() { v.text("ai", fit(ai_note, if room > used { room - used } else { 0 }), muted) }
             v.space()
-            v.text("hints", hints, muted)
+            hint_bar(s, mut v, hints)
+        }
+    }
+}
+
+/// All, then a tab for each category with how many mails are in it.
+priv fn tabs(s: State, mut v: ui.View<Msg>) {
+    let p = s.pal
+    let on = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
+    let off = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
+    let current = v.style(ui.Style { bg: .Some(p.selected()), radius: std.num.min(5.0, s.radius) })
+    let hover = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.12)), radius: std.num.min(5.0, s.radius) })
+    let counts = drain.ai.counts(s.ai, s.inbox)
+    let open = tab_index(s)
+    v.row("tabs", ui.Box { h: .Fixed(TAB_H), align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        for i in 0..counts.len() + 1 {
+            let label = if i == 0 { "All ${s.inbox.len()}" } else { "${fit(s.ai.config.categories[i - 1].name, 18)} ${counts[i - 1]}" }
+            v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 4.0), style: if i == open { current } else { hover } }) { mut v =>
+                v.text("label", label, if i == open { on } else { off })
+            }
+            v.on_click(.TabAt(i))
+        }
+    }
+}
+
+/// A tab with no mail in it.
+priv fn nothing(s: State, mut v: ui.View<Msg>, h: f32) {
+    let muted = v.style(ui.Style { color: .Some(s.pal.muted), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
+    v.col("nothing", ui.Box { h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
+        v.text("text", "nothing here", muted)
+    }
+}
+
+/// One entry of the footer: the key, what it does, and the message a click on it sends.
+pub struct Hint {
+    pub label: str
+    pub msg: Msg
+}
+
+pub fn hint(label: str, move msg: Msg) -> Hint { Hint { label: label.clone(), msg } }
+
+priv fn footer_hints(s: State, picked: u64) -> Vec<Hint> {
+    if s.screen != .Inbox { return welcome_hints(s) }
+    if s.help { return [hint("esc close", .Close), hint("q quit", .Quit)] }
+    if picked > 0 {
+        [hint("e archive $picked", .Archive), hint("r read/unread", .Read), hint("esc clear", .Close)]
+    } else if s.reading {
+        [hint("esc back", .Close), hint("e archive", .Archive), hint("r read/unread", .Read)]
+    } else {
+        [hint("ctrl+a all", .SelectAll), hint("s sender", .SelectSender), hint("e archive", .Archive), hint("? keys", .Help)]
+    }
+}
+
+/// The footer's entries as buttons.
+pub fn hint_bar(s: State, mut v: ui.View<Msg>, hints: Vec<Hint>) {
+    let muted = v.style(ui.Style { color: .Some(s.pal.muted), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
+    let chip = v.style(ui.Style { hover_bg: .Some(s.pal.selected()), radius: std.num.min(5.0, s.radius) })
+    v.row("hints", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        for i in 0..hints.len() {
+            v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: chip }) { mut v =>
+                v.text("label", hints[i].label.clone(), muted)
+            }
+            v.on_click(hints[i].msg.clone())
         }
     }
 }
 
 priv fn list(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     let p = s.pal
-    let rows = (h / ROW_H).to_u64()
-    let first = first_row(s.inbox.cursor, rows)
-    let end = std.num.min(first + rows, s.inbox.len())
+    let shown = s.inbox.visible()
+    let n = shown.len()
+    let max = scroll_max(n, h)
+    let scroll = std.num.min(std.num.max(s.scroll, 0.0), max)
+    let heights: Vec<i64> = []
+    let heads: Vec<bool> = []
+    for _ in 0..n {
+        heights.push(ui.engine.units(ROW_H))
+        heads.push(false)
+    }
+    let rows = ui.VList.from(n + 1, 0, heights, heads, h, ROW_H)
+    let _ = rows.scroll_to(ui.engine.units(scroll))
+    let at = rows.shown()
+    let list_w = w - SCROLLBAR_W
+    let hover = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.12)) })
     let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
     let bold = ui.Font.sized(TEXT_PT, FACE_MONO_BOLD)
     let text = v.style(ui.Style { color: .Some(p.text), font: mono })
@@ -427,38 +737,110 @@ priv fn list(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     let box_on = v.style(ui.Style { bg: .Some(p.accent), border_w: 1.5, border: .Some(p.accent), radius: mark_r })
     let letter = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.aligned(12.0, FACE_MONO_BOLD, .Center) })
     let tile = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.16)), radius: std.num.min(5.0, s.radius) })
-    let cols = cells(w - 80.0 - AVATAR - 14.0, TEXT_PT)
+    let cols = cells(list_w - 80.0 - AVATAR - 14.0, TEXT_PT)
     let tag_text = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(11.0, FACE_MONO_BOLD) })
-    v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        for i in first..end {
-            let m = s.inbox.mails[i]
-            let here = i == s.inbox.cursor
-            let row = if here && m.selected { chosen_cursor } else if here { at_cursor } else if m.selected { chosen } else { ui.StyleId.none() }
-            v.row_ix(m.id, ui.Box { h: .Fixed(ROW_H), style: row }) { mut v =>
-                v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: if here { bar } else { ui.StyleId.none() } })
-                v.col("check", ui.Box { w: .Fixed(40.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.rect("box", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: if m.selected { box_on } else { box_off } })
-                }
-                v.col("avatar", ui.Box { w: .Fixed(AVATAR + 14.0), h: .Fill, justify: .Center }) { mut v =>
-                    avatar(s, mut v, m, letter, tile)
-                }
-                v.col("mail", ui.Box { h: .Fill, gap: 3.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 18.0, bottom: 0.0, specified: true } }) { mut v =>
-                    v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                        v.text("from", fit(m.from, cols / 2), if m.unread { strong } else { text })
-                        v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: if m.unread { dot } else { ui.StyleId.none() } })
-                        v.space()
-                        if drain.ai.tag(s.ai, m) is .Some(name) {
-                            v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: tile }) { mut v =>
-                                v.text("category", fit(name, 18), tag_text)
-                            }
-                        }
-                        v.text("when", m.when, muted)
+    v.row("body", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.list("list", ui.Box { w: .Fixed(list_w), h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+            for row_at in at.first..at.end {
+                let i = shown[row_at]
+                let m = s.inbox.mails[i]
+                let here = i == s.inbox.cursor
+                let row = if here && m.selected { chosen_cursor } else if here { at_cursor } else if m.selected { chosen } else { hover }
+                v.row_ix(m.id, ui.Box { h: .Fixed(ROW_H), style: row }) { mut v =>
+                    v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: if here { bar } else { ui.StyleId.none() } })
+                    v.col("check", ui.Box { w: .Fixed(40.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.rect("box", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: if m.selected { box_on } else { box_off } })
                     }
-                    v.text("subject", fit(m.subject, cols), if m.unread { strong } else { text })
-                    v.text("preview", fit(m.preview, cols), muted)
+                    // Press to tick, drag to tick a run of rows.
+                    v.on_click(.ToggleAt(i))
+                    v.on_drag({ e => painted(i, row_at, e) })
+                    v.col("avatar", ui.Box { w: .Fixed(AVATAR + 14.0), h: .Fill, justify: .Center }) { mut v =>
+                        avatar(s, mut v, m, letter, tile)
+                    }
+                    v.col("mail", ui.Box { h: .Fill, gap: 3.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0, specified: true } }) { mut v =>
+                        v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                            v.text("from", fit(m.from, cols / 2), if m.unread { strong } else { text })
+                            v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: if m.unread { dot } else { ui.StyleId.none() } })
+                            v.space()
+                            if drain.ai.tag(s.ai, m) is .Some(name) {
+                                v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: tile }) { mut v =>
+                                    v.text("category", fit(name, 18), tag_text)
+                                }
+                            }
+                            v.text("when", m.when, muted)
+                        }
+                        v.text("subject", fit(m.subject, cols), if m.unread { strong } else { text })
+                        v.text("preview", fit(m.preview, cols), muted)
+                    }
                 }
+                v.on_click(.OpenAt(i))
+                v.on_input({ move e => row_input(i, e) })
             }
         }
+        scrollbar(s, mut v, h, max, scroll)
+    }
+    v.on_input({ move e => wheel(e) })
+}
+
+/// Shift-click extends from the cursor; Ctrl-click and right-click tick one row. A plain click
+/// passes on, to open the mail.
+priv fn row_input(i: u64, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { button, clicks } => match button {
+            .Right => .Send(.ToggleAt(i))
+            .Left => if e.mods.shift {
+                .Send(.RangeTo(i))
+            } else if e.mods.cmd {
+                .Send(.ToggleAt(i))
+            } else {
+                .Pass
+            }
+            _ => .Pass
+        }
+        // Only the innermost handler hears the wheel, so the rows pass it on themselves.
+        .Wheel { dx, dy, precise } => .Send(.ScrollBy(dy))
+        _ => .Pass
+    }
+}
+
+priv fn wheel(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Wheel { dx, dy, precise } => .Send(.ScrollBy(dy))
+        _ => .Pass
+    }
+}
+
+/// What a checkbox drag means: it began on mail `i`, at row `from` of the list.
+priv fn painted(i: u64, from: u64, e: ui.DragEvent) -> Option<Msg> {
+    match e.kind {
+        .Start => .Some(.PaintStart(i))
+        .Move => {
+            let rows = std.f32.floor((e.y - e.rect.y) / ROW_H)
+            let to = std.num.max(from.to_f32() + rows, 0.0)
+            .Some(.PaintTo(to.to_u64()))
+        }
+        _ => .None
+    }
+}
+
+/// A thumb showing where the list is; drag it, or press anywhere on its track.
+priv fn scrollbar(s: State, mut v: ui.View<Msg>, h: f32, max: f32, scroll: f32) {
+    let thumb = std.num.max(h * h / (h + max), 24.0)
+    let top = if max > 0.0 { (h - thumb) * scroll / max } else { 0.0 }
+    let style = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(s.pal.bg, s.pal.muted, 0.6)), radius: std.num.min(3.0, s.radius) })
+    v.col("scrollbar", ui.Box { w: .Fixed(SCROLLBAR_W), h: .Fixed(h), align: .Center }) { mut v =>
+        if max > 0.0 {
+            v.spacer("above", .Fixed(1.0), .Fixed(top))
+            v.rect("thumb", ui.Box { w: .Fixed(4.0), h: .Fixed(thumb), style })
+        }
+    }
+    if max > 0.0 {
+        v.on_drag({ e =>
+            match e.kind {
+                .Start | .Move => .Some(.ScrollTo((e.y - e.rect.y - thumb / 2.0) / std.num.max(h - thumb, 1.0) * max))
+                _ => .None
+            }
+        })
     }
 }
 
@@ -485,7 +867,7 @@ priv fn reader(s: State, mut v: ui.View<Msg>, h: f32) {
     let title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(18.0, FACE_MONO_BOLD) })
     let text = v.style(ui.Style { color: .Some(p.text), font: ui.Font { line_height: 21.0, ..mono } })
     let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
-    v.col("reader", ui.Box { h: .Fixed(h), gap: 12.0, max_w: 760.0, pad: ui.Insets.xy(40.0, 32.0) }) { mut v =>
+    v.scroll("reader", ui.Box { h: .Fixed(h), gap: 12.0, max_w: 760.0, pad: ui.Insets.xy(40.0, 32.0) }) { mut v =>
         v.text_box("subject", m.subject, .Fill, .Hug, title)
         v.row("meta", ui.Box { gap: 10.0 }) { mut v =>
             v.text("from", m.from, strong)
@@ -497,12 +879,13 @@ priv fn reader(s: State, mut v: ui.View<Msg>, h: f32) {
     }
 }
 
-priv fn welcome_hints(s: State) -> str {
+priv fn welcome_hints(s: State) -> Vec<Hint> {
+    let quit = hint("q quit", .Quit)
     match s.screen {
-        .SignIn => "enter sign in  q quit"
-        .SigningIn => "esc cancel  q quit"
-        .Loading => if s.load_failed { "enter try again  q quit" } else { "q quit" }
-        _ => "q quit"
+        .SignIn => [hint("enter sign in", .SignIn), quit]
+        .SigningIn => [hint("esc cancel", .CancelSignIn), quit]
+        .Loading => if s.load_failed { [hint("enter try again", .Reload), quit] } else { [quit] }
+        _ => [quit]
     }
 }
 
@@ -556,19 +939,23 @@ priv fn empty(s: State, mut v: ui.View<Msg>, h: f32) {
         }
         v.text("zero", if s.more { "Drained" } else { "Inbox zero" }, title)
         v.text("hint", if s.inbox.can_undo() { "u brings the last ones back" } else { "Nothing left to drain" }, muted)
-        if s.more { v.text("more", "Enter loads more from Gmail", muted) }
+        if s.inbox.can_undo() { v.on_click(.Undo) }
+        if s.more {
+            v.text("more", "Enter loads more from Gmail", muted)
+            v.on_click(.Open)
+        }
     }
 }
 
-const HELP_KEYS: [str; 16] = [
+const HELP_KEYS: [str; 17] = [
     "j k ↓ ↑", "g G", "PgDn PgUp", "x Space", "J K", "Shift ↓ ↑", "s", "Ctrl+A", "Esc",
-    "e y", "r", "u Ctrl+Z", "Enter", "?", "Esc", "q",
+    "e y", "r", "u Ctrl+Z", "Enter", "?", "Esc", "q", "Tab 1-9",
 ]
-const HELP_WHAT: [str; 16] = [
+const HELP_WHAT: [str; 17] = [
     "next, previous", "first, last", "ten down, ten up", "select, then next", "extend selection",
     "extend selection", "select everything from this sender", "select all", "clear selection",
     "archive selected (or this one)", "read / unread", "undo the last action", "open, close",
-    "these keys", "close", "quit",
+    "these keys", "close", "quit", "category tabs",
 ]
 
 priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
@@ -577,10 +964,11 @@ priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
     let title = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
     let text = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
     let keycap = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
-    v.col("help", ui.Box { h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
+    v.scroll("help", ui.Box { h: .Fixed(h) }) { mut v =>
+      v.col("center", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
         v.col("card", ui.Box { w: .Hug, gap: 8.0, style: card }) { mut v =>
             v.text("title", "Keys", title)
-            for i in 0..16u64 {
+            for i in 0..17u64 {
                 v.row_ix(i, ui.Box { gap: 16.0 }) { mut v =>
                     v.text_box("key", HELP_KEYS[i], .Fixed(110.0), .Hug, keycap)
                     v.text("what", HELP_WHAT[i], text)
@@ -599,5 +987,6 @@ priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
                 }
             }
         }
+      }
     }
 }

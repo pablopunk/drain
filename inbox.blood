@@ -16,6 +16,8 @@ pub struct Mail {
     pub unread: bool = true
     /// Marked for the next bulk action.
     pub selected: bool = false
+    /// Outside the tab on screen: the cursor, the selection and the actions pass over it.
+    pub hidden: bool = false
 }
 
 /// A mail taken out of the list, with the position it held before the action.
@@ -78,7 +80,48 @@ pub fn Inbox.is_empty(b: Inbox) -> bool { b.mails.is_empty() }
 
 pub fn Inbox.can_undo(b: Inbox) -> bool { !b.history.is_empty() }
 
-pub fn Inbox.current(b: Inbox) -> Option<view Mail> from { b } { b.mails.get_view(b.cursor) }
+pub fn Inbox.current(b: Inbox) -> Option<view Mail> from { b } {
+    if b.cursor < b.mails.len() && b.mails[b.cursor].hidden { return .None }
+    b.mails.get_view(b.cursor)
+}
+
+/// The mails on screen, as places in `mails`.
+pub fn Inbox.visible(b: Inbox) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..b.mails.len() { if !b.mails[i].hidden { out.push(i) } }
+    out
+}
+
+/// How many mails on screen come before place `at`.
+pub fn Inbox.position(b: Inbox, at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..std.num.min(at, b.mails.len()) { if !b.mails[i].hidden { n += 1 } }
+    n
+}
+
+/// Shows only the mails not marked in `hidden`, one entry a mail. A mail that leaves the screen
+/// leaves the selection, and a cursor left on one moves to the next on screen, else the one
+/// before. Returns whether anything changed.
+pub fn Inbox.filter(mut b: Inbox, hidden: Vec<bool>) -> bool {
+    if hidden.len() != b.mails.len() { return false }
+    let changed = false
+    for i in 0..b.mails.len() {
+        if b.mails[i].hidden != hidden[i] {
+            b.mails[i].hidden = hidden[i]
+            changed = true
+        }
+        if hidden[i] { b.mails[i].selected = false }
+    }
+    if b.cursor < b.mails.len() && b.mails[b.cursor].hidden {
+        let shown = b.visible()
+        if !shown.is_empty() {
+            let at = std.num.min(b.position(b.cursor), shown.len() - 1)
+            b.cursor = shown[at]
+            changed = true
+        }
+    }
+    changed
+}
 
 // Moving
 
@@ -86,21 +129,23 @@ pub fn Inbox.down(mut b: Inbox) { b.move_by(1) }
 
 pub fn Inbox.up(mut b: Inbox) { b.move_by(-1) }
 
-pub fn Inbox.top(mut b: Inbox) { b.cursor = 0 }
-
-pub fn Inbox.bottom(mut b: Inbox) {
-    b.cursor = if b.mails.is_empty() { 0 } else { b.mails.len() - 1 }
+pub fn Inbox.top(mut b: Inbox) {
+    let shown = b.visible()
+    if !shown.is_empty() { b.cursor = shown[0] }
 }
 
-/// Moves the cursor by `delta` rows, stopping at the first and last mail.
+pub fn Inbox.bottom(mut b: Inbox) {
+    let shown = b.visible()
+    if !shown.is_empty() { b.cursor = shown[shown.len() - 1] }
+}
+
+/// Moves the cursor by `delta` rows on screen, stopping at the first and last.
 pub fn Inbox.move_by(mut b: Inbox, delta: i64) {
-    if b.mails.is_empty() {
-        b.cursor = 0
-        return
-    }
-    let last = (b.mails.len() - 1).to_i64()
-    let next = std.num.clamp(b.cursor.to_i64() + delta, 0, last)
-    b.cursor = next.to_u64()
+    let shown = b.visible()
+    if shown.is_empty() { return }
+    let last = (shown.len() - 1).to_i64()
+    let here = std.num.min(b.position(b.cursor).to_i64(), last)
+    b.cursor = shown[std.num.clamp(here + delta, 0, last).to_u64()]
 }
 
 // Selecting
@@ -113,7 +158,8 @@ pub fn Inbox.selected_count(b: Inbox) -> u64 {
 
 /// Flips the mail under the cursor in or out of the selection.
 pub fn Inbox.toggle(mut b: Inbox) {
-    if b.cursor < b.mails.len() { b.mails[b.cursor].selected = !b.mails[b.cursor].selected }
+    if b.current().is_none() { return }
+    b.mails[b.cursor].selected = !b.mails[b.cursor].selected
 }
 
 /// Flips the mail under the cursor and moves on, so tapping one key marks a run of mails.
@@ -125,14 +171,14 @@ pub fn Inbox.toggle_and_down(mut b: Inbox) {
 /// Selects the mail under the cursor, moves by `delta`, and selects that one too: Shift with
 /// a movement key grows the selection the way it does in a file manager.
 pub fn Inbox.extend(mut b: Inbox, delta: i64) {
-    if b.mails.is_empty() { return }
+    if b.current().is_none() { return }
     b.mails[b.cursor].selected = true
     b.move_by(delta)
     b.mails[b.cursor].selected = true
 }
 
 pub fn Inbox.select_all(mut b: Inbox) {
-    for m in mut b.mails { m.selected = true }
+    for m in mut b.mails { if !m.hidden { m.selected = true } }
 }
 
 pub fn Inbox.clear_selection(mut b: Inbox) {
@@ -142,11 +188,11 @@ pub fn Inbox.clear_selection(mut b: Inbox) {
 /// Adds every mail from the sender under the cursor to the selection: the quick way to clear
 /// out a newsletter or a bot.
 pub fn Inbox.select_sender(mut b: Inbox) -> u64 {
-    let .Some(cur) = b.mails.get_view(b.cursor) else { return 0 }
+    let .Some(cur) = b.current() else { return 0 }
     let from = cur.from.clone()
     let n: u64 = 0
     for m in mut b.mails {
-        if m.from == from {
+        if m.from == from && !m.hidden {
             m.selected = true
             n += 1
         }
@@ -158,8 +204,8 @@ pub fn Inbox.select_sender(mut b: Inbox) -> u64 {
 /// selected. In ascending order.
 pub fn Inbox.targets(b: Inbox) -> Vec<u64> {
     let out: Vec<u64> = []
-    for i in 0..b.mails.len() { if b.mails[i].selected { out.push(i) } }
-    if out.is_empty() && b.cursor < b.mails.len() { out.push(b.cursor) }
+    for i in 0..b.mails.len() { if b.mails[i].selected && !b.mails[i].hidden { out.push(i) } }
+    if out.is_empty() && b.current().is_some() { out.push(b.cursor) }
     out
 }
 

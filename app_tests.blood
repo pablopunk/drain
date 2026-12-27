@@ -264,3 +264,98 @@ test "fit counts characters, not bytes" {
     assert fit("ma\u{f1}ana", 6) == "ma\u{f1}ana"
     assert fit("ma\u{f1}ana por la ma\u{f1}ana", 7) == "ma\u{f1}ana…"
 }
+
+// The mouse. The list starts under the 44-point header and its rule; rows are 66 points.
+
+priv fn row_y(i: u64) -> f32 { HEADER_H + 1.0 + i.to_f32() * ROW_H + ROW_H / 2.0 }
+
+priv fn feed(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, ev, draw) { mut st, move m, move c =>
+        let cmds = move c
+        on(mut st, move m, mut cmds)
+        move cmds
+    }
+}
+
+priv fn click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    feed(mut w, mut s, .Down { x, y })
+    feed(mut w, mut s, .Up { x, y })
+}
+
+test "clicking a row opens that mail" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    click(mut w, mut s, 400.0, row_y(3))
+    assert s.inbox.cursor == 3
+    assert s.reading
+    assert s.inbox.selected_count() == 0
+}
+
+test "clicking a checkbox ticks the row, and again unticks it" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    click(mut w, mut s, 23.0, row_y(2))
+    assert s.inbox.mails[2].selected
+    assert !s.reading
+    click(mut w, mut s, 23.0, row_y(2))
+    assert s.inbox.selected_count() == 0
+}
+
+test "dragging down the checkboxes ticks a run, and dragging back shrinks it" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    feed(mut w, mut s, .Down { x: 23.0, y: row_y(1) })
+    feed(mut w, mut s, .Move { x: 23.0, y: row_y(4) })
+    assert s.inbox.selected_count() == 4
+    feed(mut w, mut s, .Move { x: 23.0, y: row_y(2) })
+    assert s.inbox.selected_count() == 2
+    feed(mut w, mut s, .Up { x: 23.0, y: row_y(2) })
+    assert s.inbox.selected_count() == 2
+    assert !s.reading
+}
+
+test "the wheel carries the cursor along, and stops at both ends" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    feed(mut w, mut s, .Wheel { x: 400.0, y: 300.0, dy: 660.0 })
+    assert s.scroll == 660.0
+    // Ten rows are gone; the cursor sits two below the first one showing.
+    assert s.inbox.cursor == 12
+    feed(mut w, mut s, .Wheel { x: 400.0, y: 300.0, dy: 100000.0 })
+    assert s.scroll == scroll_max(30, s.list_h)
+    feed(mut w, mut s, .Wheel { x: 400.0, y: 300.0, dy: -100000.0 })
+    assert s.scroll == 0.0
+    assert s.inbox.cursor < 9
+}
+
+test "going back up moves the cursor before it moves the list" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    for _ in 0..20u64 { press(mut w, mut s, char('j'), ui.Mods {}) }
+    let there = s.scroll
+    assert there > 0.0
+    press(mut w, mut s, char('k'), ui.Mods {})
+    press(mut w, mut s, char('k'), ui.Mods {})
+    assert s.scroll == there
+    for _ in 0..18u64 { press(mut w, mut s, char('k'), ui.Mods {}) }
+    assert s.inbox.cursor == 0
+    assert s.scroll == 0.0
+}
+
+test "Shift-click selects from the cursor to the row" {
+    let s = State { inbox: drain.fake.inbox() }
+    s.inbox.cursor = 2
+    point(mut s, .RangeTo(5))
+    assert s.inbox.selected_count() == 4
+    assert s.inbox.cursor == 5
+}
+
+test "dragging the scrollbar to the bottom shows the last rows" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    feed(mut w, mut s, .Down { x: 955.0, y: 60.0 })
+    feed(mut w, mut s, .Move { x: 955.0, y: 719.0 })
+    assert s.scroll == scroll_max(30, s.list_h)
+}

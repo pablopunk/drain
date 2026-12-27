@@ -241,8 +241,8 @@ test "sign-in: the callback's code is exchanged with the matching verifier and t
 
         pump_until(mut n, mut ai, box) { a, _ => a.connected }
         assert ai.on()
-        // No categories yet, so it goes straight to the manager and sends nothing.
-        assert ai.screen == .Manage
+        // No categories yet, so it goes straight to the row to type one and sends nothing.
+        assert ai.screen == .List && ai.wants_add
         assert n.in_flight() == 0 && !n.busy()
         assert n.vault.load() == .Some("sk-or-v1-fromexchange")
         assert !ai.key_warning.is_empty()

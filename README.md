@@ -12,9 +12,11 @@ Prototype: your Gmail inbox (the newest 100), talked to directly with no server 
 
 `j` `k` move · `x` select · `J` `K` extend · `s` same sender · `Ctrl+A` all · `e` archive · `r` read · `u` undo · `Enter` open · `c` category · `?` all keys
 
+The mouse works too: click a mail to open it, click or drag its checkbox to select, Shift-click for a range, Ctrl- or right-click to tick one, scroll or drag the scrollbar, and click the words in the footer.
+
 ## AI categories (optional, off by default)
 
-Name your own categories (`C`), connect your own [OpenRouter](https://openrouter.ai) account (`c`), and drain tags each mail; `c` then selects a whole category so `e` archives it. It never archives by itself. While on, each mail's sender, subject and first 200 characters, plus your category names and descriptions, go from your computer to OpenRouter and the model's provider, with zero data retention requested. There is no drain server. Settings are in `~/.config/drain/categories.toml`.
+Name your own categories (`C`, a list you edit in place), connect your own [OpenRouter](https://openrouter.ai) account (`c`), and drain tags each mail; each category gets a tab above the list (`Tab`, `Shift+Tab` or `1`–`9`; selection and actions stay within it), and `c` selects a whole category so `e` archives it. It never archives by itself. While on, each mail's sender, subject and first 200 characters, plus your category names and descriptions, go from your computer to OpenRouter and the model's provider, with zero data retention requested. There is no drain server. Settings are in `~/.config/drain/categories.toml`.
 
 ## Gmail
 

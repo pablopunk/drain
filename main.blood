@@ -168,6 +168,7 @@ pub fn main() -> u8 {
                 icons_up = true
                 r.invalidate_all()
             }
+            if r.window(ui.app.MAIN) is .Some(info) { resized(mut state, info.h) }
             if !offline {
                 let before = state.screen
                 if exchange(mut state, mut gmail) {
@@ -201,7 +202,14 @@ pub fn main() -> u8 {
                 waiting = still
                 if added { r.invalidate_all() }
             }
-            if drain.ai.pump(mut net, mut state.ai, state.inbox) { r.invalidate_all() }
+            if drain.ai.pump(mut net, mut state.ai, state.inbox) {
+                let _ = refilter(mut state)
+                r.invalidate_all()
+            }
+            if state.ai.wants_add {
+                state.ai.wants_add = false
+                let _ = r.send(mut state, ui.app.MAIN, .Ai(.Add), { mut s, move m, mut c => on(mut s, move m, mut c) })
+            }
             // Wake often while Gmail work is under way (a request or a change to send counts),
             // and a little less often while AI requests or its sign-in are.
             let working = !offline && (gmail.busy() || !state.requests.is_empty() || state.inbox.unsaved_count() > 0)

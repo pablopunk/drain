@@ -11,24 +11,27 @@ pub enum Screen {
     Disclosure
     /// The browser is open and we are waiting for OpenRouter to call back.
     Waiting
-    /// Choose a category to select its mails.
-    Picker
-    Manage
-    /// The form to add or change one category.
+    /// The categories: choose one to select its mails, or change them where they are.
+    List
+    /// The same list with one row turned into two inputs.
     Edit
 }
 
 @derive(Eq)
 pub enum Msg {
-    /// `c`: choose a category, or the disclosure when AI isn't set up.
+    /// `c`: the categories, or the disclosure when AI isn't set up.
     Pick
-    /// `C`: the category manager.
+    /// `C`: the categories, even with AI off.
     Manage
     Back
     Up
     Down
     Choose
     Number(u64)
+    /// Clicks: on a row (the last one adds), and on its edit and delete marks.
+    Click(u64)
+    ChangeAt(u64)
+    RemoveAt(u64)
     Connect
     Disconnect
     Add
@@ -66,9 +69,13 @@ pub struct Ai {
     /// Whether there is an OpenRouter key. The key itself stays with the network side.
     pub connected: bool = false
     pub screen: Screen = Screen.Closed
-    /// The row under the cursor in the picker and the manager.
+    /// The row under the cursor in the list; one past the last category is the row that adds.
     pub cursor: u64 = 0
-    /// The form's fields, and the category being changed (none when adding one).
+    /// The category just picked in the list, for the window to open its tab.
+    pub chosen: Option<u64> = .None
+    /// Connected with no categories: the window puts up the row to type the first one.
+    pub wants_add: bool = false
+    /// What the inputs hold, and the category being changed (none when adding one).
     pub name: str = ""
     pub description: str = ""
     pub editing: Option<u64> = .None
@@ -179,15 +186,16 @@ pub fn footer(ai: Ai) -> str {
     ai.notice.clone()
 }
 
-/// The id of a field in the form, to put the cursor in it.
+/// The id of an input in the edited row, to put the cursor in it.
 pub fn field_id(name: str) -> ui.Id {
-    ui.key("ai").child("form").child(name)
+    ui.key("ai").child("list").child("edit").child(name)
 }
 
 /// What a key or field on an AI screen does.
 pub fn update(mut ai: Ai, mut inbox: drain.inbox.Inbox, move msg: Msg, mut cmds: ui.Cmds<drain.Msg>) {
     match msg {
         .Remove => {}
+        .RemoveAt(i) => { if i != ai.cursor { ai.confirm_remove = false } }
         _ => ai.confirm_remove = false
     }
     match msg {
@@ -201,19 +209,27 @@ pub fn update(mut ai: Ai, mut inbox: drain.inbox.Inbox, move msg: Msg, mut cmds:
         .Manage => {
             ai.notice = ""
             ai.cursor = 0
-            ai.screen = .Manage
+            ai.screen = .List
         }
         .Back => back(mut ai)
         .Up => { if ai.cursor > 0 { ai.cursor -= 1 } }
-        .Down => { if ai.cursor + 1 < ai.config.categories.len() { ai.cursor += 1 } }
-        .Choose => {
-            if ai.screen == .Picker {
-                choose(mut ai, mut inbox, ai.cursor)
-            } else if ai.screen == .Manage {
-                change(mut ai, mut cmds)
-            }
+        .Down => { if ai.cursor < ai.config.categories.len() { ai.cursor += 1 } }
+        .Choose => activate(mut ai, mut inbox, mut cmds)
+        .Number(i) => { if ai.screen == .List { choose(mut ai, mut inbox, i) } }
+        .Click(i) => {
+            ai.screen = .List
+            ai.cursor = i
+            activate(mut ai, mut inbox, mut cmds)
         }
-        .Number(i) => { if ai.screen == .Picker { choose(mut ai, mut inbox, i) } }
+        .ChangeAt(i) => {
+            ai.cursor = i
+            change(mut ai, mut cmds)
+        }
+        .RemoveAt(i) => {
+            ai.screen = .List
+            ai.cursor = i
+            remove(mut ai)
+        }
         .Connect => {
             ai.error = ""
             ai.notice = ""
@@ -239,28 +255,46 @@ pub fn update(mut ai: Ai, mut inbox: drain.inbox.Inbox, move msg: Msg, mut cmds:
                 ai.confirm_disconnect = true
             }
         }
-        .Add => {
-            ai.editing = .None
-            ai.name = ""
-            ai.description = ""
-            ai.form_error = ""
-            ai.screen = .Edit
-            cmds.focus(field_id("name"))
-        }
+        .Add => add(mut ai, mut cmds)
         .Change => change(mut ai, mut cmds)
-        .Remove => {
-            if ai.cursor >= ai.config.categories.len() { return }
-            if !ai.confirm_remove {
-                ai.confirm_remove = true
-                return
-            }
-            ai.confirm_remove = false
-            let _ = (try ai.config.categories.remove(ai.cursor)).is_ok()
-            if ai.cursor > 0 && ai.cursor >= ai.config.categories.len() { ai.cursor -= 1 }
-            changed(mut ai)
-        }
+        .Remove => remove(mut ai)
         .Save => save(mut ai)
     }
+}
+
+/// `Enter` or a click on the row under the cursor.
+priv fn activate(mut ai: Ai, mut inbox: drain.inbox.Inbox, mut cmds: ui.Cmds<drain.Msg>) {
+    if ai.screen != .List { return }
+    if ai.cursor >= ai.config.categories.len() {
+        add(mut ai, mut cmds)
+    } else if ai.on() {
+        choose(mut ai, mut inbox, ai.cursor)
+    } else {
+        change(mut ai, mut cmds)
+    }
+}
+
+priv fn add(mut ai: Ai, mut cmds: ui.Cmds<drain.Msg>) {
+    ai.cursor = ai.config.categories.len()
+    ai.editing = .None
+    ai.name = ""
+    ai.description = ""
+    ai.form_error = ""
+    ai.screen = .Edit
+    cmds.focus(field_id("name"))
+}
+
+/// Deletes the category under the cursor, on the second ask.
+priv fn remove(mut ai: Ai) {
+    if ai.cursor >= ai.config.categories.len() { return }
+    if !ai.confirm_remove {
+        ai.confirm_remove = true
+        return
+    }
+    ai.confirm_remove = false
+    let _ = (try ai.config.categories.remove(ai.cursor)).is_ok()
+    if ai.cursor > 0 && ai.cursor >= ai.config.categories.len() { ai.cursor -= 1 }
+    changed(mut ai)
 }
 
 priv fn pick(mut ai: Ai) {
@@ -274,12 +308,12 @@ priv fn pick(mut ai: Ai) {
         ai.todo.push(.Retry)
     }
     ai.cursor = 0
-    ai.screen = .Picker
+    ai.screen = .List
 }
 
 priv fn back(mut ai: Ai) {
     match ai.screen {
-        .Edit => ai.screen = .Manage
+        .Edit => ai.screen = .List
         .Waiting => {
             ai.todo.push(.Cancel)
             ai.screen = .Disclosure
@@ -292,6 +326,7 @@ priv fn choose(mut ai: Ai, mut inbox: drain.inbox.Inbox, i: u64) {
     if i >= ai.config.categories.len() { return }
     let n = select_category(ai, mut inbox, i)
     ai.screen = .Closed
+    ai.chosen = .Some(i)
     let name = ai.config.categories[i].name.clone()
     // With mails selected the header and footer already say what `e` will do.
     ai.notice = if n == 0 { "Nothing in $name" } else { "" }
@@ -311,12 +346,12 @@ priv fn save(mut ai: Ai) {
     if ai.screen != .Edit { return }
     let name = ai.name.trim()
     if name.is_empty() {
-        ai.form_error = "A category needs a name."
+        ai.form_error = "Needs a name"
         return
     }
     let same = drain.categories.index_of(ai.config, name)
     if same is .Some(j) && (ai.editing ?? std.u64.MAX) != j {
-        ai.form_error = "There is already a category with that name."
+        ai.form_error = "Name already used"
         return
     }
     let cat = drain.categories.Category { name: name.clone(), description: ai.description.trim() }
@@ -327,7 +362,7 @@ priv fn save(mut ai: Ai) {
         ai.config.categories.push(cat)
         ai.cursor = ai.config.categories.len() - 1
     }
-    ai.screen = .Manage
+    ai.screen = .List
     changed(mut ai)
 }
 

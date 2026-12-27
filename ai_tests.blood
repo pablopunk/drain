@@ -102,7 +102,7 @@ test "c then Enter selects a whole category, e archives it and u brings it back"
     let first = s.inbox.mails[1].id
     let second = s.inbox.mails[3].id
     press(mut w, mut s, char('c'), ui.Mods {})
-    assert s.ai.screen == .Picker
+    assert s.ai.screen == .List
     press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
     assert s.ai.screen == .Closed
     assert s.inbox.selected_count() == 2
@@ -118,11 +118,11 @@ test "c then Enter selects a whole category, e archives it and u brings it back"
     assert drain.ai.counts(s.ai, s.inbox) == [2, 1]
 }
 
-test "a number or j picks a category in the picker" {
+test "a number or j picks a category in the list" {
     let w = scene()
     let s = sorted()
     press(mut w, mut s, char('c'), ui.Mods {})
-    press(mut w, mut s, char('2'), ui.Mods {})
+    press(mut w, mut s, char('3'), ui.Mods {})
     assert s.inbox.selected_count() == 1
     assert s.inbox.cursor == 4
     s.inbox.clear_selection()
@@ -141,11 +141,11 @@ test "inbox keys do nothing behind an AI screen" {
     assert s.inbox.len() == 30 && s.inbox.selected_count() == 0
 }
 
-test "C opens the manager even with AI off, and adding a category is typed and saved" {
+test "C opens the list even with AI off, and adding a category is typed and saved" {
     let w = scene()
     let s = State { inbox: drain.fake.inbox() }
     press(mut w, mut s, char('C'), ui.Mods { shift: true })
-    assert s.ai.screen == .Manage
+    assert s.ai.screen == .List
     press(mut w, mut s, char('a'), ui.Mods {})
     assert s.ai.screen == .Edit
     let sh = ui.FakeShell {}
@@ -157,7 +157,7 @@ test "C opens the manager even with AI off, and adding a category is typed and s
     send(mut w, mut s, .Commit { text: "invoices" })
     assert s.ai.description == "invoices"
     send(mut w, mut s, .Key { key: ui.KeyIn.Enter })
-    assert s.ai.screen == .Manage
+    assert s.ai.screen == .List
     assert s.ai.config.categories.len() == 1
     assert s.ai.config.categories[0].name == "Receipts"
     assert s.ai.config.categories[0].description == "invoices"
@@ -165,7 +165,7 @@ test "C opens the manager even with AI off, and adding a category is typed and s
     assert !s.ai.config.enabled
 }
 
-test "the form refuses an empty or repeated name" {
+test "the edited row refuses an empty or repeated name" {
     let w = scene()
     let s = sorted()
     press(mut w, mut s, char('C'), ui.Mods { shift: true })
@@ -177,7 +177,7 @@ test "the form refuses an empty or repeated name" {
     assert s.ai.screen == .Edit
     assert s.ai.config.categories.len() == 2
     press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
-    assert s.ai.screen == .Manage
+    assert s.ai.screen == .List
 }
 
 test "renaming keeps the place and deleting takes two presses" {
@@ -185,7 +185,7 @@ test "renaming keeps the place and deleting takes two presses" {
     let s = sorted()
     press(mut w, mut s, char('C'), ui.Mods { shift: true })
     press(mut w, mut s, char('j'), ui.Mods {})
-    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    press(mut w, mut s, char('i'), ui.Mods {})
     assert s.ai.screen == .Edit && s.ai.name == "Work"
     s.ai.name = "Job"
     press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
@@ -252,7 +252,7 @@ test "losing the Google sign-in closes an open AI screen, and AI keys stay quiet
     let s = sorted()
     s.live = true
     press(mut w, mut s, char('c'), ui.Mods {})
-    assert s.ai.screen == .Picker
+    assert s.ai.screen == .List
     apply_event(mut s, .SignInNeeded("Your Google sign-in expired: sign in again"))
     assert !s.ai.open()
     press(mut w, mut s, char('c'), ui.Mods {})
@@ -262,4 +262,102 @@ test "losing the Google sign-in closes an open AI screen, and AI keys stay quiet
     apply_event(mut s, .SignInNeeded(""))
     assert !s.ai.open()
     assert s.ai.todo.contains(.Cancel)
+}
+
+test "the last row adds a category where it stands, by Enter or a click" {
+    let w = scene()
+    let s = sorted()
+    press(mut w, mut s, char('c'), ui.Mods {})
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.ai.screen == .Edit && s.ai.editing.is_none()
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    assert s.ai.screen == .List && s.ai.cursor == 2
+    // The third row: under the header, two categories down.
+    click(mut w, mut s, 300.0, 45.0 + 100.0)
+    assert s.ai.screen == .Edit
+}
+
+test "with categories, tabs filter the list: Tab cycles and numbers jump" {
+    let w = scene()
+    let s = sorted()
+    let tab = ui.KeyIn.Tab
+    assert tabbed(s) && tab_index(s) == 0
+    press(mut w, mut s, tab, ui.Mods {})
+    assert s.tab == "Receipts" && s.inbox.visible() == [1, 3]
+    assert s.inbox.cursor == 1
+    press(mut w, mut s, tab, ui.Mods {})
+    assert s.tab == "Work" && s.inbox.visible() == [4]
+    press(mut w, mut s, tab, ui.Mods {})
+    assert s.tab == "" && s.inbox.visible().len() == 30
+    press(mut w, mut s, tab, ui.Mods { shift: true })
+    assert s.tab == "Work"
+    press(mut w, mut s, char('2'), ui.Mods {})
+    assert s.tab == "Receipts"
+    press(mut w, mut s, char('9'), ui.Mods {})
+    assert s.tab == "Receipts"
+    press(mut w, mut s, char('1'), ui.Mods {})
+    assert s.tab == ""
+}
+
+test "moving, selecting and acting stay inside the open tab" {
+    let w = scene()
+    let s = sorted()
+    press(mut w, mut s, char('2'), ui.Mods {})
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, char('j'), ui.Mods {})
+    assert s.inbox.cursor == 3
+    press(mut w, mut s, char('k'), ui.Mods {})
+    assert s.inbox.cursor == 1
+    press(mut w, mut s, char('a'), ui.Mods { cmd: true })
+    assert s.inbox.selected_count() == 2
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.inbox.len() == 28
+    assert s.inbox.visible().is_empty() && s.inbox.current().is_none()
+    // Nothing on screen, so nothing to act on.
+    press(mut w, mut s, char('e'), ui.Mods {})
+    press(mut w, mut s, char('r'), ui.Mods {})
+    assert s.inbox.len() == 28
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert s.inbox.len() == 30 && s.inbox.visible() == [1, 3]
+}
+
+test "J and s only reach mails in the tab, and switching tabs drops the selection" {
+    let w = scene()
+    let s = sorted()
+    press(mut w, mut s, char('2'), ui.Mods {})
+    press(mut w, mut s, char('J'), ui.Mods { shift: true })
+    assert s.inbox.selected_count() == 2
+    press(mut w, mut s, char('3'), ui.Mods {})
+    assert s.inbox.selected_count() == 0
+    press(mut w, mut s, char('s'), ui.Mods {})
+    for m in s.inbox.mails { if m.selected { assert !m.hidden } }
+}
+
+test "clicking a tab opens it, and clicking a row in it takes that mail" {
+    let w = scene()
+    let s = sorted()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let second = ui.key("root").child("tabs").index(1)
+    let .Some(r) = w.rect_of(second) else { assert false; return }
+    click(mut w, mut s, r.x + 4.0, r.y + 4.0)
+    assert s.tab == "Receipts"
+    click(mut w, mut s, 23.0, row_y(1) + TAB_H)
+    assert s.inbox.mails[3].selected && s.inbox.selected_count() == 1
+}
+
+test "no tabs while AI is off or without categories, and Tab changes nothing" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    assert !tabbed(s)
+    press(mut w, mut s, ui.KeyIn.Tab, ui.Mods {})
+    press(mut w, mut s, char('2'), ui.Mods {})
+    assert s.tab == "" && s.inbox.visible().len() == 30
+    let t = sorted()
+    press(mut w, mut t, char('2'), ui.Mods {})
+    t.ai.config.enabled = false
+    press(mut w, mut t, char('j'), ui.Mods {})
+    assert t.tab == "" && t.inbox.visible().len() == 30
 }
