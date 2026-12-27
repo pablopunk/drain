@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="drain is a keyboard-first desktop client for Gmail.">
+<meta name="description" content="drain: keyboard first email. User-defined AI categories. Written in Blood, unbelievably fast and small.">
 <title>drain: keyboard-first email</title>
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="stylesheet" href="style.css">
@@ -12,10 +12,56 @@
 <main>
   <img class="icon" src="icon.svg" width="96" height="96" alt="">
   <h1>drain</h1>
-  <p>Keyboard-first desktop client for Gmail.</p>
-  <p><a href="https://github.com/pablopunk/drain#install">Install</a></p>
-  <img class="preview" src="screenshot.png" width="960" height="720" alt="drain showing a demo inbox">
+  <ul class="features">
+    <li>Keyboard first email.</li>
+    <li>User-defined AI categories.</li>
+    <li>Written in <a href="https://blood-lang.org">Blood</a>. Unbelievably fast and small.</li>
+  </ul>
+  <p class="typed" aria-hidden="true" hidden><span></span><i class="caret"></i></p>
+  <p class="cta"><a class="button" href="https://github.com/pablopunk/drain#install"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>Install</a></p>
+  <p class="platforms">Linux and macOS</p>
+  <img class="preview" src="demo.gif" width="960" height="720" alt="Animated demo of drain, a keyboard-first Gmail client: moving through a list of mail with sender favicons and AI category tags, selecting several rows and archiving them with undo, setting mail aside for Later, archiving a whole AI-preselected category, searching Gmail with results streaming in, and opening a themed HTML message with its links">
 </main>
 <footer><a href="https://github.com/pablopunk/drain">GitHub</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></footer>
+<script>
+// Types the feature lines one after another in a single line. The list stays for screen
+// readers and for anyone without JavaScript or with reduced motion.
+(() => {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const list = document.querySelector(".features");
+  const line = document.querySelector(".typed");
+  const out = line.querySelector("span");
+  const phrases = [...list.children].map(li => [...li.childNodes].map(n =>
+    ({ text: n.textContent, href: n.nodeName === "A" ? n.getAttribute("href") : null })));
+  const length = p => p.reduce((sum, part) => sum + part.text.length, 0);
+  const draw = (p, n) => {
+    out.textContent = "";
+    for (const part of p) {
+      if (n <= 0) break;
+      const text = part.text.slice(0, n);
+      n -= text.length;
+      if (part.href) {
+        const a = document.createElement("a");
+        a.href = part.href;
+        a.textContent = text;
+        a.tabIndex = -1;
+        out.append(a);
+      } else out.append(text);
+    }
+  };
+  list.classList.add("sr-only");
+  line.hidden = false;
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  (async () => {
+    for (let i = 0; ; i = (i + 1) % phrases.length) {
+      const p = phrases[i], total = length(p);
+      for (let n = 1; n <= total; n++) { draw(p, n); await wait(45); }
+      line.classList.add("idle"); await wait(2200); line.classList.remove("idle");
+      for (let n = total - 1; n >= 0; n--) { draw(p, n); await wait(22); }
+      await wait(350);
+    }
+  })();
+})();
+</script>
 </body>
 </html>

@@ -26,7 +26,7 @@ Name your own categories (`C`, a list you edit in place: `a` adds, `i` edits, `d
 
 ## Gmail
 
-Press `Enter` to sign in with Google in your browser; `Ctrl+Shift+O` signs out. `drain --fake` shows 30 made-up emails instead.
+Press `Enter` to sign in with Google in your browser; `Ctrl+Shift+O` signs out.
 
 Google hasn't verified drain yet, so it warns that "Google hasn't verified this app": choose **Advanced**, then **Go to drain**. Google also limits an unverified app to 100 users.
 
