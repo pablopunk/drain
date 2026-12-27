@@ -161,7 +161,6 @@ priv fn exchange(mut s: State, mut provider: drain.gmail.Client, path: str, mut 
             if (try drain.cache.save(path, drain.outbox.encode(updated))).is_ok() { entries = updated }
             else { ready = false; s.alert = "Could not save Gmail outbox" }
         }
-        if ev is .ApplyFailed(_) { ready = false }
         apply_event(mut s, move ev)
     }
     any
@@ -186,7 +185,7 @@ priv fn keep_cache(mut s: State, path: str) needs { std.sys.Fs, std.sys.Process 
 priv fn flush(mut s: State, mut provider: drain.gmail.Client, path: str, mut entries: Vec<drain.outbox.Entry>, mut ready: bool) -> u64 needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
     for _ in 0..1000u64 {
         let _ = exchange(mut s, mut provider, path, mut entries, mut ready)
-        if s.inbox.unsaved_count() == 0 && !provider.storing() { break }
+        if (s.inbox.unsaved_count() == 0 || !s.save_error.is_empty()) && !provider.storing() { break }
         std.sys.Clock.sleep(std.time.millis(10))
     }
     s.inbox.unsaved_count()
@@ -427,7 +426,7 @@ pub fn main() -> u8 {
             }
             // Wake often while Gmail work is under way (a request or a change to send counts),
             // and a little less often while AI requests or its sign-in are.
-            let working = !offline && (gmail.busy() || !state.requests.is_empty() || (!state.demo && state.inbox.unsaved_count() > 0))
+            let working = !offline && (gmail.busy() || !state.requests.is_empty() || (!state.demo && state.save_error.is_empty() && state.inbox.unsaved_count() > 0))
             let spinning = drain.anim.spinning(state)
             r.set_idle_wait_ms(if state.anim.theme_at != 0 { 16 } else if !html_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() { 100 } else { 1000 })
             let now = generation(home)

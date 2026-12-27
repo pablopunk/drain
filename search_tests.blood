@@ -72,3 +72,20 @@ test "search actions target changed Gmail IDs and undo only those flags" {
     assert s.search.mails[0].unread && !s.search.mails[1].unread
     assert s.search.query == "test" && s.search.cursor == 1
 }
+
+test "search mutations reconcile inbox and pending search results" {
+    let w = scene()
+    let mail = drain.inbox.Mail { id: 1, gmail_id: "one", from: "a", subject: "a", preview: "", when: "", unread: true }
+    let s = State { inbox: drain.inbox.Inbox.new([mail.clone()]), live: true }
+    s.search = Search { active: true, query: "test", mails: [mail.clone()] }
+    press(mut w, mut s, char('r'), ui.Mods {})
+    assert !s.inbox.mails[0].unread
+    s.search.mails = []
+    s.search.loading = true
+    search_received(mut s, "test", "", [mail.clone()], "")
+    assert !s.search.mails[0].unread
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.inbox.mails.is_empty()
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert s.inbox.mails.len() == 1 && !s.inbox.mails[0].unread
+}

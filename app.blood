@@ -431,6 +431,7 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.search = Search {}
     s.more = false
     s.saving = false
+    s.save_error = ""
     s.load_failed = false
     s.scroll = 0.0
     s.tab = ""

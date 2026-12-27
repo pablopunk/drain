@@ -44,7 +44,8 @@ priv fn load_search(mut s: State, page: str) {
 
 pub fn search_received(mut s: State, query: str, page: str, move mails: Vec<drain.inbox.Mail>, next_page: str) {
     if !s.search.loading || query != s.search.query || page != s.search.page { return }
-    for m in move mails {
+    for row in move mails {
+        let m = s.inbox.overlay_pending(move row)
         let duplicate = for old in s.search.mails {
             let same = if m.gmail_id.is_empty() { old.gmail_id.is_empty() && old.id == m.id }
                 else { old.gmail_id == m.gmail_id }
@@ -75,7 +76,7 @@ pub fn search_selected(s: Search) -> u64 {
 priv fn search_action(mut s: State, msg: Msg) {
     if msg == .Undo {
         let step = s.search.history.pop() catch { NotFound => return }
-        for old in step.before {
+        for old in step.before.clone() {
             for m in mut s.search.mails {
                 if (!old.gmail_id.is_empty() && m.gmail_id == old.gmail_id) || (old.gmail_id.is_empty() && m.id == old.id) {
                     m.in_inbox = old.in_inbox
@@ -92,6 +93,8 @@ priv fn search_action(mut s: State, msg: Msg) {
             .Later => drain.mail.Action.Unlater
             .Unlater => drain.mail.Action.Later
         }
+        s.inbox.reconcile_search(inverse, step.ids.clone(), step.before.clone())
+        s.cache_stale = true
         s.inbox.enqueue(drain.mail.Change { action: inverse, ids: step.ids.clone() })
         s.note = "Undone"
         return
@@ -128,6 +131,8 @@ priv fn search_action(mut s: State, msg: Msg) {
         }
     }
     if before.is_empty() { return }
+    s.inbox.reconcile_search(action, ids.clone(), before.clone())
+    s.cache_stale = true
     s.inbox.enqueue(drain.mail.Change { action, ids: ids.clone() })
     s.search.history.push(SearchStep { action, ids, before })
     s.note = "Changed search results"

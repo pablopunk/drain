@@ -416,7 +416,7 @@ pub fn Inbox.undo(mut b: Inbox) -> bool {
 // Saving
 //
 // Actions show at once. Each leaves a change for the provider, confirmed in order; if one is
-// refused, the list goes back to how it was before it, which also drops the ones made after it.
+// refused, it and the later changes remain queued until the user retries.
 
 /// The list as it is now, to go back to; empty for the made-up inbox, whose actions are never
 /// refused.
@@ -428,6 +428,38 @@ priv fn Inbox.snapshot(b: Inbox) -> Snapshot {
 priv fn Inbox.record(mut b: Inbox, action: drain.mail.Action, move ids: Vec<str>, move before: Snapshot) {
     if ids.is_empty() { return }
     b.unsaved.push(Unsaved { change: drain.mail.Change { action, ids }, before })
+}
+
+/// Reflect a search action in matching inbox and incoming rows.
+pub fn Inbox.reconcile_search(mut b: Inbox, action: drain.mail.Action, ids: Vec<str>, originals: Vec<Mail>) {
+    if action == .Unarchive {
+        for original in originals {
+            if !original.in_inbox || !ids.contains(original.gmail_id) || holds(b.mails, original.gmail_id) || holds(b.incoming, original.gmail_id) { continue }
+            let m = original.clone()
+            m.id = b.next_id
+            b.next_id += 1
+            b.mails.push(m)
+        }
+    }
+    for list in [0u64, 1u64] {
+        let rows = if list == 0 { std.mem.take(mut b.mails) } else { std.mem.take(mut b.incoming) }
+        let kept: Vec<Mail> = []
+        for m in move rows {
+            if ids.contains(m.gmail_id) {
+                if action == .Archive { continue }
+                match action {
+                    .MarkRead => m.unread = false
+                    .MarkUnread => m.unread = true
+                    .Later => m.later = true
+                    .Unlater => m.later = false
+                    _ => {}
+                }
+            }
+            kept.push(m)
+        }
+        if list == 0 { b.mails = move kept } else { b.incoming = move kept }
+    }
+    b.clamp_cursor()
 }
 
 /// Enqueue a change originating outside the inbox list.
@@ -519,6 +551,17 @@ priv fn pending(unsaved: Vec<Unsaved>, upto: u64, gmail_id: str) -> Pending {
         }
     }
     p
+}
+
+/// Keep search results consistent with changes still awaiting Gmail.
+pub fn Inbox.overlay_pending(b: Inbox, move row: Mail) -> Mail {
+    let m = move row
+    let p = pending(b.unsaved, b.unsaved.len(), m.gmail_id)
+    if p.archived { m.in_inbox = false }
+    if p.restored { m.in_inbox = true }
+    m.unread = p.unread ?? m.unread
+    m.later = p.later ?? m.later
+    m
 }
 
 /// `mails` as they should be now: each one as the provider has it, in its old place, without the

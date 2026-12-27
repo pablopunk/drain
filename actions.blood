@@ -380,6 +380,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
             }
             if s.search.reading { reader_entries(s, mut out) }
         }
+        if !s.save_error.is_empty() { out.push(entry(.RetrySave, [ctrl('s')], "ctrl+s", "retry save", 1, "ctrl+s", "retry saving changes")) }
         return
     }
     if s.ai.open() {
