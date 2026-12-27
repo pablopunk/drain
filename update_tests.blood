@@ -88,7 +88,7 @@ test "a change Gmail refuses calls the restart off" {
     let w = scene()
     press(mut w, mut s, ui.KeyIn.Char { ch: 'e' }, ui.Mods {})
     apply_event(mut s, .ApplyFailed("no network"))
-    assert !s.update.restart && s.alert == "Not saved, change reverted: no network"
+    assert !s.update.restart && s.save_error == "no network"
 }
 
 test "updates take no key and no room in the footer" {
