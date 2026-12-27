@@ -1,0 +1,89 @@
+/// How the tab bar stays on one line. When every tab fits it is roomy; then it tightens; then it
+/// shows the run of whole tabs that keeps the open one in sight, with a mark on each side that
+/// has more. Blood scrolls only up and down, so the bar moves a tab at a time. Widths are points.
+namespace drain.tabbar
+
+/// The line between Later and the categories.
+pub const DIVIDER_W: f32 = 1.0
+/// The `‹` or `›` that says there are more tabs that way.
+pub const MARK_W: f32 = 12.0
+/// Room left over so that rounding in the layout never squeezes a label.
+const SLACK: f32 = 2.0
+
+@derive(Copy)
+pub struct Spacing {
+    /// The bar's padding at each end.
+    pub edge: f32
+    /// Each tab's padding at each side.
+    pub pad: f32
+    /// Between one tab and the next.
+    pub gap: f32
+}
+
+pub fn spacing(tight: bool) -> Spacing {
+    if tight { Spacing { edge: 6.0, pad: 4.0, gap: 2.0 } } else { Spacing { edge: 12.0, pad: 8.0, gap: 4.0 } }
+}
+
+@derive(Copy, Eq)
+pub struct Fit {
+    pub tight: bool
+    /// The tabs shown: `first` up to, not including, `end`.
+    pub first: u64
+    pub end: u64
+}
+
+/// How wide the bar is with tabs `first..end` of the `labels`, whose widths leave out padding.
+pub fn width(labels: Vec<f32>, sp: Spacing, first: u64, end: u64) -> f32 {
+    let w = sp.edge * 2.0
+    let items: u64 = 0
+    for i in first..end {
+        // The divider goes before the first category, unless the bar starts there.
+        if i == 2 && first < 2 {
+            w += DIVIDER_W
+            items += 1
+        }
+        w += labels[i] + sp.pad * 2.0
+        items += 1
+    }
+    if first > 0 {
+        w += MARK_W
+        items += 1
+    }
+    if end < labels.len() {
+        w += MARK_W
+        items += 1
+    }
+    if items > 1 { w += sp.gap * (items - 1).to_f32() }
+    w
+}
+
+/// What a bar `w` wide shows with tab `open` open: the earliest run that holds it, so the bar
+/// only moves once the open tab would be out of sight.
+pub fn fit(labels: Vec<f32>, w: f32, open: u64) -> Fit {
+    let n = labels.len()
+    let room = w - SLACK
+    if width(labels, spacing(false), 0, n) <= room { return Fit { tight: false, first: 0, end: n } }
+    let sp = spacing(true)
+    let first: u64 = 0
+    while first < open && width(labels, sp, first, open + 1) > room { first += 1 }
+    let end = std.num.min(open + 1, n)
+    while end < n && width(labels, sp, first, end + 1) <= room { end += 1 }
+    Fit { tight: true, first, end }
+}
+
+/// The widest the open tab's label can be in a bar `w` wide, with a mark on each side.
+pub fn label_room(w: f32) -> f32 {
+    let sp = spacing(true)
+    std.num.max(w - SLACK - sp.edge * 2.0 - sp.pad * 2.0 - (MARK_W + sp.gap) * 2.0, 0.0)
+}
+
+/// How many of a line's optional parts fit in `room` points beside what is always there, most
+/// wanted first. Each takes its width and the gap before it.
+pub fn keep(widths: Vec<f32>, gap: f32, room: f32) -> u64 {
+    let used: f32 = SLACK
+    for i in 0..widths.len() {
+        used += widths[i] + gap
+        if used > room { return i }
+    }
+    widths.len()
+}

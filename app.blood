@@ -863,14 +863,28 @@ priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
                     clickable(s, acts, mut v, .SearchTab)
                 }
                 v.space()
-                if picked > 0 {
-                    v.text("picked", "$picked selected", accent)
-                    action_button(s, acts, mut v, "clear", .Close, chip, muted)
-                }
                 let n = left(s)
-                v.text("count", if s.more { "$n+ left" } else { "$n left" }, muted)
-                let _ = v.slide_text(0.0, drain.anim.tick(s, now), 0.0)
-                if s.inbox.archived > 0 { v.text("done", "${s.inbox.archived} archived", muted) }
+                let count = if s.more { "$n+ left" } else { "$n left" }
+                let done = "${s.inbox.archived} archived"
+                // A narrow header drops the archived count first, then the clear button.
+                let pad = header_pad(std.os.target())
+                let room = vp.w - pad.left - pad.right - v.measure_text("drain", bold) - v.measure_text("Inbox", bold) - 20.0
+                if !s.icon_small.is_none() { room -= 32.0 }
+                if !s.search.query.is_empty() { room -= v.measure_text("Search", mono) + 22.0 }
+                let parts: Vec<f32> = []
+                if picked > 0 { parts.push(v.measure_text("$picked selected", bold)) }
+                parts.push(v.measure_text(count, mono))
+                if picked > 0 { parts.push(v.measure_text("esc clear", mono) + 12.0) }
+                if s.inbox.archived > 0 { parts.push(v.measure_text(done, mono)) }
+                let kept = drain.tabbar.keep(parts, 10.0, room)
+                let at: u64 = if picked > 0 { 1 } else { 0 }
+                if picked > 0 && kept > 0 { v.text("picked", "$picked selected", accent) }
+                if picked > 0 && kept > 2 { action_button(s, acts, mut v, "clear", .Close, chip, muted) }
+                if kept > at {
+                    v.text("count", count, muted)
+                    let _ = v.slide_text(0.0, drain.anim.tick(s, now), 0.0)
+                }
+                if s.inbox.archived > 0 && kept == parts.len() { v.text("done", done, muted) }
             }
         }
         v.rect("rule-top", ui.Box { h: .Fixed(1.0), style: rule })
@@ -968,7 +982,11 @@ priv fn news(s: State, acts: Vec<Action>, mut v: ui.View<Msg>) {
     clickable(s, acts, mut v, .News)
 }
 
-/// All and Later, then a tab for each category, each with how many mails are in it.
+/// Between a tab's dot, name and count.
+const TAB_INNER: f32 = 6.0
+
+/// All and Later, then a tab for each category, each with how many mails are in it. Always one
+/// line: `drain.tabbar` says which tabs it holds.
 priv fn tabs(s: State, acts: Vec<Action>, mut v: ui.View<Msg>) {
     let p = s.pal
     let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
@@ -983,25 +1001,57 @@ priv fn tabs(s: State, acts: Vec<Action>, mut v: ui.View<Msg>) {
     let counts = drain.ai.counts(s.ai, s.inbox)
     let aside = s.inbox.len() - left(s)
     let open = tab_index(s)
-    v.row("tabs", ui.Box { h: .Fixed(TAB_H), align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        for i in 0..tab_count(s) {
-            if i == 2 { v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: divider }) }
+    let w = v.width()
+    let cell = v.measure_text("m", bold)
+    // Each tab's name, count and width without padding.
+    let names: Vec<str> = []
+    let ns: Vec<u64> = []
+    let labels: Vec<f32> = []
+    for i in 0..tab_count(s) {
+        let name = if i == 0 { "All" } else if i == 1 { "Later" } else { fit(s.ai.config.categories[i - 2].name, 18) }
+        let n = if i == 0 { 0 } else if i == 1 { aside } else { counts[i - 2] }
+        let tw = v.measure_text(name, bold)
+        if i >= 2 { tw += 6.0 + TAB_INNER }
+        if n > 0 { tw += v.measure_text("$n", mono) + TAB_INNER }
+        names.push(name)
+        ns.push(n)
+        labels.push(tw)
+    }
+    let at = drain.tabbar.fit(labels, w, open)
+    let sp = drain.tabbar.spacing(at.tight)
+    // In a very narrow window even the open tab's name gives way.
+    let room = drain.tabbar.label_room(w)
+    if labels[open] > room && cell > 0.0 {
+        let rest = labels[open] - v.measure_text(names[open], bold)
+        names[open] = fit(names[open], std.num.max((room - rest) / cell, 2.0).to_u64())
+    }
+    v.row("tabs", ui.Box { h: .Fixed(TAB_H), align: .Center, gap: sp.gap, pad: ui.Insets.xy(sp.edge, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if at.first > 0 { tab_mark(s, acts, mut v, "before", "‹", at.first - 1, quiet) }
+        for i in at.first..at.end {
+            if i == 2 && at.first < 2 { v.rect("divider", ui.Box { w: .Fixed(drain.tabbar.DIVIDER_W), h: .Fixed(16.0), style: divider }) }
             let here = i == open
-            let name = if i == 0 { "All" } else if i == 1 { "Later" } else { fit(s.ai.config.categories[i - 2].name, 18) }
-            let n = if i == 0 { left(s) } else if i == 1 { aside } else { counts[i - 2] }
             // The built-in views read as text, the user's categories quieter.
-            let style = if i < 2 { if here { view_on } else { view_off } } else if here { cat_on } else if n == 0 { quiet } else { cat_off }
-            v.col_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 3.0), style: hover }) { mut v =>
-                v.row("label", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            let style = if i < 2 { if here { view_on } else { view_off } } else if here { cat_on } else if i >= 2 && counts[i - 2] == 0 { quiet } else { cat_off }
+            v.col_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(sp.pad, 3.0), style: hover }) { mut v =>
+                v.row("label", ui.Box { w: .Hug, align: .Center, gap: TAB_INNER }) { mut v =>
                     if i >= 2 { category_dot(s, mut v, s.ai.config.categories[i - 2].id) }
-                    v.text("name", name, style)
-                    if i > 0 && n > 0 { v.text("count", "$n", quiet) }
+                    v.text("name", names[i], style)
+                    if ns[i] > 0 { v.text("count", "${ns[i]}", quiet) }
                 }
                 drain.anim.underline(mut v, s, here)
             }
             clickable(s, acts, mut v, .TabAt(i))
         }
+        if at.end < tab_count(s) { tab_mark(s, acts, mut v, "after", "›", at.end, quiet) }
     }
+}
+
+/// Says there are more tabs that way; a click opens the nearest one.
+priv fn tab_mark(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, key: str, mark: str, to: u64, style: ui.StyleId) {
+    v.col(key, ui.Box { w: .Fixed(drain.tabbar.MARK_W), align: .Center }) { mut v =>
+        v.text("mark", mark, style)
+    }
+    clickable(s, acts, mut v, .TabAt(to))
 }
 
 priv fn category_dot(s: State, mut v: ui.View<Msg>, id: str) {

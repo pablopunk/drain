@@ -1,0 +1,56 @@
+namespace drain.tabbar
+
+/// Eight tabs of 50 points each.
+priv fn eight() -> Vec<f32> {
+    let out: Vec<f32> = []
+    for _ in 0..8u64 { out.push(50.0) }
+    out
+}
+
+test "a bar with room for every tab is roomy" {
+    let l = eight()
+    let full = width(l, spacing(false), 0, 8)
+    // Edges, eight tabs with their padding, the divider and eight gaps.
+    assert full == 24.0 + 8.0 * 66.0 + 1.0 + 8.0 * 4.0
+    assert fit(l, full + 2.0, 0) == Fit { tight: false, first: 0, end: 8 }
+    assert fit(l, full + 2.0, 7) == Fit { tight: false, first: 0, end: 8 }
+}
+
+test "a bar a little short tightens and still shows every tab" {
+    let l = eight()
+    let full = width(l, spacing(false), 0, 8)
+    assert fit(l, full, 7) == Fit { tight: true, first: 0, end: 8 }
+}
+
+test "a narrow bar holds the open tab, first, middle or last" {
+    let l = eight()
+    for open in 0..8u64 {
+        let f = fit(l, 250.0, open)
+        assert f.tight && f.first <= open && open < f.end
+        assert width(l, spacing(true), f.first, f.end) <= 248.0
+    }
+    assert fit(l, 250.0, 0).first == 0
+    assert fit(l, 250.0, 0).end < 8
+    assert fit(l, 250.0, 7).first > 0
+    assert fit(l, 250.0, 7).end == 8
+}
+
+test "the bar stays put while the open tab is in sight" {
+    let l = eight()
+    let end = fit(l, 250.0, 0).end
+    for open in 0..end { assert fit(l, 250.0, open) == fit(l, 250.0, 0) }
+    assert fit(l, 250.0, end).first > 0
+}
+
+test "a bar narrower than one tab shows just the open one" {
+    assert fit(eight(), 40.0, 4) == Fit { tight: true, first: 4, end: 5 }
+    assert label_room(10.0) == 0.0
+}
+
+test "a line keeps its most wanted parts and drops the rest" {
+    assert keep([50.0, 40.0, 30.0], 10.0, 200.0) == 3
+    assert keep([50.0, 40.0, 30.0], 10.0, 120.0) == 2
+    // What comes after a part that doesn't fit is dropped too, however small.
+    assert keep([50.0, 90.0, 1.0], 10.0, 120.0) == 1
+    assert keep([50.0], 10.0, 0.0) == 0
+}
