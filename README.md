@@ -1,22 +1,12 @@
-<p align="center"><img src="assets/icon.svg" width="128" height="128" alt="drain icon" /></p>
+<p align="center"><img src="assets/icon.svg" width="96" height="96" alt="" /></p>
 
-# drain
+<h1 align="center">drain</h1>
 
-> Keyboard-first email
+<p align="center">Keyboard first email.<br>User-defined AI categories.<br>Written in <a href="https://blood-lang.org">Blood</a>. Unbelievably fast and small.</p>
 
-![drain](docs/fake-inbox.png)
+<p align="center"><a href="#install">Install</a></p>
 
-## Features
-
-- **Bulk everything**: select with `x`, archive with `e`, undo with `u`
-- **Instant**: opens on your cached inbox, syncs in the background
-- **Search**: `/` looks through all your Gmail history
-- **Later**: `l` sets a mail aside for 24 hours
-- **Your own AI categories**: optional, off by default, with your OpenRouter key
-- **No server**: talks straight to Gmail
-- **Omarchy native**: follows your theme live
-
-Press `?` for every key.
+<p align="center"><img src="site/demo.gif" width="960" alt="drain triaging an inbox: bulk archive, undo, Later, search, AI categories and a themed HTML mail" /></p>
 
 ## Install
 
@@ -26,6 +16,6 @@ Linux (x86_64, arm64) and macOS 15 or newer (Apple silicon). Not Windows yet.
 curl -fsSL https://raw.githubusercontent.com/pablopunk/drain/main/install.sh | sh
 ```
 
-Run `drain` and press `Enter` to [sign in with Google](docs/guide.md#gmail). Google opens in your browser and warns for now that the app is unverified.
+Run `drain` and press `Enter` to [sign in with Google](docs/guide.md#gmail). Google opens in your browser and warns for now that the app is unverified. Press `?` for every key.
 
-[Guide](docs/guide.md) · [Privacy](https://drain.pablopunk.com/privacy)
+<p align="center"><a href="https://drain.pablopunk.com">Website</a> · <a href="docs/guide.md">Guide</a> · <a href="https://drain.pablopunk.com/privacy">Privacy</a> · <a href="https://drain.pablopunk.com/terms">Terms</a></p>
