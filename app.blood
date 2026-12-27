@@ -12,6 +12,9 @@ pub const TEXT_PT: f32 = 13.0
 pub const AVATAR: f32 = 24.0
 /// How far PageUp and PageDown move.
 pub const PAGE: i64 = 10
+/// How far the list moves for each point the compositor reports: what GTK uses for touchpads,
+/// and about three rows' height for four wheel notches. Blood's Linux shell applies none.
+pub const SCROLL_SPEED: f32 = 2.5
 /// The category tabs above the list.
 pub const TAB_H: f32 = 34.0
 /// The strip on the right of the list that holds the scrollbar.
@@ -319,7 +322,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .ScrollBy(dy) => {
-            s.scroll += dy
+            s.scroll += dy * SCROLL_SPEED
             follow(mut s)
         }
         .ScrollTo(y) => {

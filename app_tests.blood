@@ -319,7 +319,7 @@ test "dragging down the checkboxes ticks a run, and dragging back shrinks it" {
 test "the wheel carries the cursor along, and stops at both ends" {
     let w = scene()
     let s = State { inbox: drain.fake.inbox() }
-    feed(mut w, mut s, .Wheel { x: 400.0, y: 300.0, dy: 660.0 })
+    feed(mut w, mut s, .Wheel { x: 400.0, y: 300.0, dy: 660.0 / SCROLL_SPEED })
     assert s.scroll == 660.0
     // Ten rows are gone; the cursor sits two below the first one showing.
     assert s.inbox.cursor == 12
