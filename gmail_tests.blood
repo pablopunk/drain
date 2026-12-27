@@ -181,5 +181,5 @@ test "to_me tells direct from copy from a list" {
 }
 
 test "inbox page tokens are encoded" {
-    assert list_page_url("a+b/=") == "$API?labelIds=INBOX&maxResults=100&pageToken=a%2Bb%2F%3D"
+    assert list_page_url("a+b/=") == "$API?labelIds=INBOX&maxResults=100&fields=messages/id,nextPageToken&pageToken=a%2Bb%2F%3D"
 }
