@@ -185,7 +185,10 @@ pub fn main() -> u8 {
                 icons_up = true
                 r.invalidate_all()
             }
-            if r.window(ui.app.MAIN) is .Some(info) { resized(mut state, info.h) }
+            if r.window(ui.app.MAIN) is .Some(info) {
+                state.win_w = info.w
+                resized(mut state, info.h)
+            }
             if !offline {
                 if exchange(mut state, mut gmail) { r.invalidate_all() }
                 // The list changed: senders not seen until now need their icons.

@@ -82,9 +82,9 @@ priv fn mail_actions(x: Inbox, mut out: Vec<Action>) {
         out.push(entry(.Down, [ch('j'), plain(ui.KeyIn.Down)], "j", if reading { "next" } else { "down" }, 4, "j k ↓ ↑", "next, previous"))
         out.push(entry(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", if reading { "previous" } else { "up" }, 4, "", ""))
         out.push(entry(.Open, [plain(ui.KeyIn.Enter)], "enter", if reading { "close" } else { "open" }, if reading { 0 } else { 1 }, "enter", "open, close"))
-        out.push(entry(.Toggle, [ch('x'), plain(ui.KeyIn.Space)], "x", "select", if reading { 0 } else { 1 }, "x space", "select, then next"))
-        out.push(entry(.SelectSender, [ch('s')], "s", "sender", if reading || x.picked > 0 { 0 } else { 5 }, "s", "select everything from this sender"))
-        out.push(entry(.SelectAll, [ctrl('a')], "ctrl+a", "all", if reading || x.picked > 0 { 0 } else { 6 }, "ctrl+a", "select all"))
+        out.push(entry(.Toggle, [ch('x'), plain(ui.KeyIn.Space)], "x", "select", if reading { 7 } else { 1 }, "x space", "select, then next"))
+        out.push(entry(.SelectSender, [ch('s')], "s", "sender", if reading || x.picked > 0 { 8 } else { 5 }, "s", "select everything from this sender"))
+        out.push(entry(.SelectAll, [ctrl('a')], "ctrl+a", "all", if reading || x.picked > 0 { 8 } else { 6 }, "ctrl+a", "select all"))
         out.push(entry(.Archive, [ch('e'), ch('y')], "e", if x.picked > 0 { "archive ${x.picked}" } else { "archive" }, 2, "e y", "archive selected (or this one)"))
         out.push(entry(.Read, [ch('r')], "r", "read/unread", 4, "r", "read / unread"))
     }
@@ -95,24 +95,24 @@ priv fn mail_actions(x: Inbox, mut out: Vec<Action>) {
         out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "clear", 0, "esc", "clear selection, close"))
     }
     if !empty {
-        out.push(entry(.ExtendDown, [shifted(ui.KeyIn.Char { ch: 'J' }), ch('J'), shifted(ui.KeyIn.Down)], "J", "extend down", 0, "J K shift+↓↑", "extend selection"))
-        out.push(entry(.ExtendUp, [shifted(ui.KeyIn.Char { ch: 'K' }), ch('K'), shifted(ui.KeyIn.Up)], "K", "extend up", 0, "", ""))
-        out.push(entry(.Top, [ch('g'), plain(ui.KeyIn.Home)], "g", "first", 0, "g G home end", "first, last"))
-        out.push(entry(.Bottom, [shifted(ui.KeyIn.Char { ch: 'G' }), ch('G'), plain(ui.KeyIn.End)], "G", "last", 0, "", ""))
-        out.push(entry(.PageDown, [plain(ui.KeyIn.PageDown), ctrl('d')], "pgdn", "ten down", 0, "pgdn pgup", "ten down, ten up"))
-        out.push(entry(.PageUp, [plain(ui.KeyIn.PageUp), ctrl('u')], "pgup", "ten up", 0, "ctrl+d ctrl+u", "ten down, ten up"))
+        out.push(entry(.ExtendDown, [shifted(ui.KeyIn.Char { ch: 'J' }), ch('J'), shifted(ui.KeyIn.Down)], "J", "extend ↓", 7, "J K shift+↓↑", "extend selection"))
+        out.push(entry(.ExtendUp, [shifted(ui.KeyIn.Char { ch: 'K' }), ch('K'), shifted(ui.KeyIn.Up)], "K", "extend ↑", 7, "", ""))
+        out.push(entry(.Top, [ch('g'), plain(ui.KeyIn.Home)], "g", "first", 9, "g G home end", "first, last"))
+        out.push(entry(.Bottom, [shifted(ui.KeyIn.Char { ch: 'G' }), ch('G'), plain(ui.KeyIn.End)], "G", "last", 9, "", ""))
+        out.push(entry(.PageDown, [plain(ui.KeyIn.PageDown), ctrl('d')], "pgdn", "page ↓", 10, "pgdn pgup", "ten down, ten up"))
+        out.push(entry(.PageUp, [plain(ui.KeyIn.PageUp), ctrl('u')], "pgup", "page ↑", 10, "ctrl+d ctrl+u", "ten down, ten up"))
     }
     if !x.tabs.is_empty() {
         let count = x.tabs.len() + 1
         out.push(entry(.NextTab, [plain(ui.KeyIn.Tab)], "tab", "next tab", 3, "tab shift+tab", "next, previous tab"))
-        out.push(entry(.PrevTab, [shifted(ui.KeyIn.Tab)], "shift+tab", "previous tab", 0, "", ""))
+        out.push(entry(.PrevTab, [shifted(ui.KeyIn.Tab)], "shift+tab", "prev tab", 9, "", ""))
         for i in 0..std.num.min(count, 9) {
             let name = if i == 0 { "All" } else { x.tabs[i - 1].clone() }
             out.push(entry(.TabAt(i), [ch('1' + i.to_u32())], "${i + 1}", name, 0, if i == 0 { "1-9" } else { "" }, "open that tab"))
         }
     }
     out.push(ai(.Pick, [ch('c')], "c", "categories", 3, "c", "select a category (AI)"))
-    out.push(ai(.Manage, upper('C'), "C", "manage categories", 0, "C", "categories, even with AI off"))
+    out.push(ai(.Manage, upper('C'), "C", "manage", 9, "C", "categories, even with AI off"))
     out.push(entry(.Help, upper('?'), "?", "keys", 1, "?", "these keys"))
 }
 
@@ -194,6 +194,11 @@ pub fn actions(s: State) -> Vec<Action> {
         .Inbox => {
             if s.help {
                 out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "close", 1, "", ""))
+                // Side by side it all fits; as one column it may need scrolling.
+                if s.win_w < HELP_WIDE {
+                    out.push(entry(.Down, [ch('j'), plain(ui.KeyIn.Down)], "j", "scroll down", 2, "", ""))
+                    out.push(entry(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", "scroll up", 2, "", ""))
+                }
                 out.push(entry(.Help, upper('?'), "?", "close", 0, "", ""))
             } else {
                 let tabs: Vec<str> = []
@@ -289,33 +294,53 @@ pub fn action_button(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, key: str,
     clickable(s, acts, mut v, move msg)
 }
 
-/// The footer's entries: those that want to be there, dropping the least wanted until the rest
-/// fit in `cells` characters.
-pub fn footer(acts: Vec<Action>, cells: u64) -> Vec<u64> {
+/// The footer's two lines, as indexes into the actions.
+pub struct Footer {
+    pub top: Vec<u64>
+    pub bottom: Vec<u64>
+    /// Something didn't fit, so the help entry says there is more.
+    pub more: bool
+}
+
+/// Fits the actions that want a place on two lines of `first` and `second` cells, in order,
+/// dropping the least wanted until they do.
+pub fn footer(acts: Vec<Action>, first: u64, second: u64) -> Footer {
     let shown: Vec<u64> = []
     for i in 0..acts.len() { if acts[i].rank > 0 { shown.push(i) } }
+    let more = false
     loop {
-        let wide: u64 = 0
-        for i in shown { wide += acts[i].cap.len() + acts[i].what.len() + 3 }
-        if wide <= cells || shown.len() <= 1 { break }
+        let top: Vec<u64> = []
+        let bottom: Vec<u64> = []
+        let above: u64 = 0
+        let below: u64 = 0
+        for i in shown {
+            let w = acts[i].cap.len() + acts[i].what.len() + 3
+            if bottom.is_empty() && above + w <= first {
+                above += w
+                top.push(i)
+            } else {
+                below += w
+                bottom.push(i)
+            }
+        }
+        if below <= second || shown.len() <= 1 { break Footer { top, bottom, more } }
         let worst: u64 = 0
         for k in 1..shown.len() {
             if acts[shown[k]].rank >= acts[shown[worst]].rank { worst = k }
         }
         let _ = (try shown.remove(worst)).is_ok()
+        more = true
     }
-    shown
 }
 
-/// Draws the footer's entries as buttons.
-pub fn footer_bar(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, cells: u64) {
+/// Draws one line of the footer's entries as buttons.
+pub fn footer_bar(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, key: str, entries: Vec<u64>, more: bool) {
     let muted = v.style(ui.Style { color: .Some(s.pal.muted), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
     let chip = v.style(ui.Style { hover_bg: .Some(s.pal.selected()), radius: std.num.min(5.0, s.radius) })
-    let shown = footer(acts, cells)
-    v.row("hints", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-        for i in shown {
-            v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: chip }) { mut v =>
-                v.text("label", acts[i].text(), muted)
+    v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        for i in entries {
+            v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 2.0), style: chip }) { mut v =>
+                v.text("label", if more && acts[i].msg == .Help { "${acts[i].cap} more" } else { acts[i].text() }, muted)
             }
             clickable(s, acts, mut v, acts[i].msg.clone())
         }

@@ -73,18 +73,25 @@ pub fn draw(s: drain.State, mut v: ui.View<drain.Msg>) {
             }
         }
         v.rect("rule-bottom", ui.Box { h: .Fixed(1.0), style: rule })
-        v.row("foot", ui.Box { h: .Fixed(drain.FOOTER_H), align: .Center, gap: 18.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-            let note = if s.ai.screen == .Edit && !s.ai.form_error.is_empty() {
-                s.ai.form_error.clone()
-            } else if !s.ai.key_warning.is_empty() {
-                s.ai.key_warning.clone()
-            } else {
-                drain.ai.footer(s.ai)
+        let note = if s.ai.screen == .Edit && !s.ai.form_error.is_empty() {
+            s.ai.form_error.clone()
+        } else if !s.ai.key_warning.is_empty() {
+            s.ai.key_warning.clone()
+        } else {
+            drain.ai.footer(s.ai)
+        }
+        let line = drain.footer_cells(vp.w)
+        let entries = drain.footer(acts, drain.key_cells(line, note.len()), line)
+        v.col("foot", ui.Box { h: .Fixed(drain.FOOTER_H), justify: .Center, gap: 2.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            v.row("first", ui.Box { align: .Center, gap: 18.0 }) { mut v =>
+                if !note.is_empty() { v.text("note", note, l.accent) }
+                v.space()
+                drain.footer_bar(s, acts, mut v, "hints", entries.top, entries.more)
             }
-            let hint_cells = drain.key_cells(drain.footer_cells(vp.w), note.len())
-            if !note.is_empty() { v.text("note", note, l.accent) }
-            v.space()
-            drain.footer_bar(s, acts, mut v, hint_cells)
+            v.row("second", ui.Box { align: .Center }) { mut v =>
+                v.space()
+                drain.footer_bar(s, acts, mut v, "hints", entries.bottom, entries.more)
+            }
         }
     }
 }
@@ -129,7 +136,7 @@ priv fn row_box(style: ui.StyleId) -> ui.Box { ui.Box { h: .Fixed(CATEGORY_H), a
 /// How many cells a category's description gets on its one line, beside its number, name and
 /// count, and on the cursor row the two buttons.
 priv fn room(width: f32, here: bool) -> u64 {
-    let w = width - if here { 540.0 } else { 370.0 }
+    let w = width - if here { 660.0 } else { 370.0 }
     if w <= 0.0 { 0 } else { (w / (drain.TEXT_PT * 0.6)).to_u64() }
 }
 
@@ -140,11 +147,13 @@ priv fn lead(mut v: ui.View<drain.Msg>, l: Looks, here: bool, mark: str) {
 }
 
 /// The row being typed in, standing where its category is.
-priv fn editor(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks) {
+priv fn editor(s: drain.State, acts: Vec<drain.Action>, mut v: ui.View<drain.Msg>, l: Looks) {
     v.row("edit", row_box(l.at_cursor)) { mut v =>
         lead(mut v, l, true, "")
         v.field("name", "name", s.ai.name, ui.FieldSpec { w: .Fixed(200.0), h: .Fixed(28.0), style: l.input }, { move t: str => drain.Msg.Ai(.Name(t)) })
         v.field("about", "what goes in it (optional)", s.ai.description, ui.FieldSpec { h: .Fixed(28.0), style: l.input }, { move t: str => drain.Msg.Ai(.Description(t)) })
+        drain.action_button(s, acts, mut v, "save", .Ai(.Save), l.chip, l.muted)
+        drain.action_button(s, acts, mut v, "cancel", .Ai(.Back), l.chip, l.muted)
     }
 }
 
@@ -162,7 +171,7 @@ priv fn categories(s: drain.State, acts: Vec<drain.Action>, mut v: ui.View<drain
             let here = i == s.ai.cursor
             let style = if here { l.at_cursor } else { l.hover }
             if editing && here && (adding || i < n) {
-                editor(s, mut v, l)
+                editor(s, acts, mut v, l)
             } else if i == n {
                 v.row_ix(i, row_box(style)) { mut v =>
                     lead(mut v, l, here, "+")
@@ -177,6 +186,7 @@ priv fn categories(s: drain.State, acts: Vec<drain.Action>, mut v: ui.View<drain
                     let about = drain.fit(cat.description.replace("\n", " "), room(width, here))
                     v.text_box("about", about, .Fill, .Fixed(18.0), l.muted)
                     if here {
+                        drain.action_button(s, acts, mut v, "choose", .Ai(.Choose), l.chip, l.muted)
                         drain.action_button(s, acts, mut v, "change", .Ai(.ChangeAt(i)), l.chip, l.muted)
                         drain.action_button(s, acts, mut v, "remove", .Ai(.RemoveAt(i)), l.chip, l.muted)
                     }

@@ -6,7 +6,10 @@ pub const FACE_MONO_BOLD: u8 = ui.FACE_USER
 
 pub const ROW_H: f32 = 66.0
 pub const HEADER_H: f32 = 44.0
-pub const FOOTER_H: f32 = 30.0
+/// Two lines, so that nearly every key that works can be on screen.
+pub const FOOTER_H: f32 = 52.0
+/// From this width the help screen has two columns.
+pub const HELP_WIDE: f32 = 860.0
 pub const TEXT_PT: f32 = 13.0
 /// The favicon or monogram beside each sender.
 pub const AVATAR: f32 = 24.0
@@ -72,6 +75,10 @@ pub struct State {
     /// The mail under the cursor fills the window instead of the list.
     pub reading: bool = false
     pub help: bool = false
+    /// The first help row shown, when the list is one column too tall for the window.
+    pub help_top: u64 = 0
+    /// The window's width, which the loop keeps up to date.
+    pub win_w: f32 = 960.0
     /// What the last action did, shown in the footer with the undo hint.
     pub note: str = ""
     /// The Crimson Mail app icon, uploaded once the window is open; none until then.
@@ -484,8 +491,8 @@ priv fn reload(mut s: State) {
 /// The keys that work on the list.
 priv fn act(mut s: State, msg: Msg) {
     match msg {
-        .Down => s.inbox.down()
-        .Up => s.inbox.up()
+        .Down => if s.help { s.help_top += 1 } else { s.inbox.down() }
+        .Up => if s.help { s.help_top = if s.help_top > 0 { s.help_top - 1 } else { 0 } } else { s.inbox.up() }
         .Top => s.inbox.top()
         .Bottom => s.inbox.bottom()
         .PageDown => s.inbox.move_by(PAGE)
@@ -537,7 +544,10 @@ priv fn act(mut s: State, msg: Msg) {
                 s.reading = !s.reading && s.inbox.current().is_some()
             }
         }
-        .Help => s.help = !s.help
+        .Help => {
+            s.help = !s.help
+            s.help_top = 0
+        }
         .Close => {
             if s.help {
                 s.help = false
@@ -591,7 +601,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let vp = ui.Size { w: v.width(), h: v.height() }
     let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
     let bold = ui.Font.sized(TEXT_PT, FACE_MONO_BOLD)
-    let text = v.style(ui.Style { color: .Some(p.text), font: mono })
     let strong = v.style(ui.Style { color: .Some(p.text), font: bold })
     let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
     let accent = v.style(ui.Style { color: .Some(p.accent), font: bold })
@@ -639,23 +648,35 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         v.rect("rule-bottom", ui.Box { h: .Fixed(1.0), style: rule })
-        v.row("foot", ui.Box { h: .Fixed(FOOTER_H), align: .Center, gap: 18.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-            let line = cells(vp.w - 54.0, TEXT_PT)
-            let note = if !s.alert.is_empty() {
-                s.alert.clone()
-            } else if s.screen == .Inbox && s.inbox.can_undo() && !s.note.is_empty() {
-                s.note.clone()
-            } else if s.screen == .Inbox && s.syncing {
-                "syncing…"
-            } else {
-                ""
-            }
-            // The keys give way to the messages, but only so far.
-            let ai_note = if s.screen == .Inbox { drain.ai.footer(s.ai) } else { "" }
-            let hint_cells = key_cells(line, note.len() + ai_note.len())
-            let wide: u64 = 0
-            for i in footer(acts, hint_cells) { wide += acts[i].cap.len() + acts[i].what.len() + 3 }
-            let room = if line > wide { line - wide } else { 0 }
+        footer_area(s, acts, mut v, vp.w)
+    }
+}
+
+/// The two footer lines: what just happened on the left, and the keys that work here.
+priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
+    let p = s.pal
+    let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
+    let text = v.style(ui.Style { color: .Some(p.text), font: mono })
+    let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
+    let accent = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
+    let line = footer_cells(w)
+    let note = if !s.alert.is_empty() {
+        s.alert.clone()
+    } else if s.screen == .Inbox && s.inbox.can_undo() && !s.note.is_empty() {
+        s.note.clone()
+    } else if s.screen == .Inbox && s.syncing {
+        "syncing…"
+    } else {
+        ""
+    }
+    let ai_note = if s.screen == .Inbox { drain.ai.footer(s.ai) } else { "" }
+    // The keys give way to the messages, but only so far.
+    let entries = footer(acts, key_cells(line, note.len() + ai_note.len()), line)
+    let wide: u64 = 0
+    for i in entries.top { wide += acts[i].cap.len() + acts[i].what.len() + 3 }
+    let room = if line > wide { line - wide } else { 0 }
+    v.col("foot", ui.Box { h: .Fixed(FOOTER_H), justify: .Center, gap: 2.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+        v.row("first", ui.Box { align: .Center, gap: 18.0 }) { mut v =>
             let used: u64 = 0
             if !note.is_empty() {
                 let note = fit(note, room)
@@ -664,7 +685,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
             if !ai_note.is_empty() { v.text("ai", fit(ai_note, if room > used { room - used } else { 0 }), muted) }
             v.space()
-            footer_bar(s, acts, mut v, hint_cells)
+            footer_bar(s, acts, mut v, "hints", entries.top, entries.more)
+        }
+        v.row("second", ui.Box { align: .Center }) { mut v =>
+            v.space()
+            footer_bar(s, acts, mut v, "hints", entries.bottom, entries.more)
         }
     }
 }
@@ -755,6 +780,7 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
     let letter = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.aligned(12.0, FACE_MONO_BOLD, .Center) })
     let tile = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.16)), radius: std.num.min(5.0, s.radius) })
     let cols = cells(list_w - 80.0 - AVATAR - 14.0, TEXT_PT)
+    let chip = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.3)), radius: std.num.min(5.0, s.radius) })
     let tag_text = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(11.0, FACE_MONO_BOLD) })
     v.row("body", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         v.list("list", ui.Box { w: .Fixed(list_w), h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
@@ -779,6 +805,10 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                             v.text("from", fit(m.from, cols / 2), if m.unread { strong } else { text })
                             v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: if m.unread { dot } else { ui.StyleId.none() } })
                             v.space()
+                            if here {
+                                let taken = std.num.min(m.from.len(), cols / 2) + m.when.len() + 26
+                                row_actions(s, acts, mut v, if cols > taken { cols - taken } else { 0 }, chip, muted)
+                            }
                             if drain.ai.tag(s.ai, m) is .Some(name) {
                                 v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: tile }) { mut v =>
                                     v.text("category", fit(name, 18), tag_text)
@@ -797,6 +827,21 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
         scrollbar(s, acts, mut v, h, max, scroll)
     }
     on_pointer(s, acts, mut v, .ScrollBy(0.0), { move e => wheel(e) })
+}
+
+/// What can be done with the mail under the cursor, written on its row: as many as fit in
+/// `room` cells.
+priv fn row_actions(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, room: u64, chip: ui.StyleId, text: ui.StyleId) {
+    let used: u64 = 0
+    for msg in [Msg.Open, Msg.Toggle, Msg.Archive, Msg.Read] {
+        let .Some(i) = find(acts, msg) else { continue }
+        used += acts[i].cap.len() + acts[i].what.len() + 3
+        if used > room { break }
+        v.row(acts[i].cap.clone(), ui.Box { w: .Hug, pad: ui.Insets.xy(4.0, 0.0), style: chip }) { mut v =>
+            v.text("label", acts[i].text(), text)
+        }
+        clickable(s, acts, mut v, msg.clone())
+    }
 }
 
 /// Shift-click extends from the cursor; Ctrl-click and right-click tick one row. A plain click
@@ -957,28 +1002,26 @@ priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
     let text = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
     let keycap = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
     let (mail, categories) = catalog(s.live)
-    // Side by side the whole list fits without scrolling, which only the wheel can do.
-    let wide = v.width() >= 860.0
     v.scroll("help", ui.Box { h: .Fixed(h) }) { mut v =>
       v.col("center", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
         v.col("card", ui.Box { w: .Hug, style: card }) { mut v =>
-            if wide {
+            if v.width() >= HELP_WIDE {
                 v.row("columns", ui.Box { w: .Hug, gap: 40.0 }) { mut v =>
                     v.col("mail", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
                         v.text("title", "Keys", title)
-                        help_rows(mut v, mail, 0, keycap, text)
+                        let _ = help_rows(mut v, mail, 0, 0, keycap, text)
                     }
                     v.col("categories", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
                         v.text("title", "In categories", title)
-                        help_rows(mut v, categories, 100, keycap, text)
+                        let _ = help_rows(mut v, categories, 100, 0, keycap, text)
                     }
                 }
             } else {
                 v.col("one", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
                     v.text("title", "Keys", title)
-                    help_rows(mut v, mail, 0, keycap, text)
+                    let past = help_rows(mut v, mail, 0, s.help_top, keycap, text)
                     v.text("more", "In categories", title)
-                    help_rows(mut v, categories, 100, keycap, text)
+                    let _ = help_rows(mut v, categories, 100, past, keycap, text)
                 }
             }
         }
@@ -986,12 +1029,19 @@ priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
     }
 }
 
-priv fn help_rows(mut v: ui.View<Msg>, acts: Vec<Action>, first: u64, keycap: ui.StyleId, text: ui.StyleId) {
+/// Draws the rows after the first `skip`, and returns how many of those are still to skip.
+priv fn help_rows(mut v: ui.View<Msg>, acts: Vec<Action>, first: u64, skip: u64, keycap: ui.StyleId, text: ui.StyleId) -> u64 {
+    let left = skip
     for i in 0..acts.len() {
         if acts[i].doc.is_empty() { continue }
+        if left > 0 {
+            left -= 1
+            continue
+        }
         v.row_ix(first + i, ui.Box { gap: 16.0 }) { mut v =>
             v.text_box("key", acts[i].doc.clone(), .Fixed(116.0), .Hug, keycap)
             v.text("what", acts[i].long.clone(), text)
         }
     }
+    left
 }

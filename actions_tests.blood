@@ -103,7 +103,7 @@ test "every clickable thing has a key, and the screen shows it" {
             assert !acts[at].cap.is_empty()
             assert !acts[at].keys.is_empty() || acts[at].msg == .Ai(.NextField)
             // Rows carry no label of their own, so their key has to be in the footer.
-            if unlabelled(msg) { assert footer(acts, 90).contains(at) }
+            if unlabelled(msg) { assert listed(acts, 114).contains(at) }
         }
     }
 }
@@ -123,7 +123,7 @@ test "every key in every footer sends its action" {
     for i in 0..SCREENS {
         let acts = actions(screen(i))
         // Wide enough for all of them, then whatever a narrow window keeps is among these.
-        for at in footer(acts, 1000) {
+        for at in listed(acts, 1000) {
             for c in acts[at].keys {
                 let p = Probe { s: screen(i) }
                 let w = scene()
@@ -136,18 +136,80 @@ test "every key in every footer sends its action" {
     }
 }
 
+/// What the footer of a window `line` cells wide shows.
+priv fn listed(acts: Vec<Action>, line: u64) -> Vec<u64> {
+    let f = footer(acts, line, line)
+    let out = f.top.clone()
+    for i in f.bottom { out.push(i) }
+    out
+}
+
 test "every screen has a footer" {
     for i in 0..SCREENS {
         // Looking for a saved sign-in is the one screen with nothing to do but quit.
-        assert !footer(actions(screen(i)), 90).is_empty()
+        assert !listed(actions(screen(i)), 114).is_empty()
     }
 }
 
-test "the footer drops the least wanted keys when the window is narrow" {
+test "no key is hidden: the footer, the tabs or the rows show each one" {
+    for i in 0..SCREENS {
+        for a in actions(screen(i)) {
+            if a.rank > 0 { continue }
+            let elsewhere = match a.msg {
+                // Numbered on the tabs and the category rows.
+                .TabAt(_) => true
+                .Ai(m) => match m {
+                    .Number(_) => true
+                    _ => false
+                }
+                // A second key for what `esc` does there, and `esc` with nothing to clear.
+                .Open | .Help | .Close => true
+                _ => false
+            }
+            assert elsewhere
+        }
+    }
+}
+
+test "a usual window has room for nearly every key, and a narrow one says there is more" {
     let acts = actions(screen(0))
-    let narrow = footer(acts, 50)
-    assert narrow.len() < footer(acts, 200).len()
-    for msg in [Msg.Open, Msg.Toggle, Msg.Help] { assert narrow.contains(find(acts, msg) ?? 999) }
+    let usual = listed(acts, 114)
+    for msg in [Msg.Open, Msg.Toggle, Msg.SelectSender, Msg.SelectAll, Msg.Archive, Msg.Read, Msg.ExtendDown, Msg.Help, Msg.Quit, Msg.Ai(.Pick)] {
+        assert usual.contains(find(acts, msg) ?? 999)
+    }
+    let narrow = footer(acts, 40, 40)
+    assert narrow.more
+    assert narrow.top.contains(find(acts, .Open) ?? 999)
+    assert listed(acts, 40).contains(find(acts, .Help) ?? 999)
+    // The categories never lose one.
+    for i in [6u64, 7, 8] { assert !footer(actions(screen(i)), 60, 60).more }
+}
+
+test "the focused row writes its own actions" {
+    let w = scene()
+    for msg in [Msg.Open, Msg.Toggle, Msg.Archive, Msg.Read] {
+        let p = Probe { s: State { inbox: drain.fake.inbox() } }
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
+        // Only the first row, under the header.
+        for x in 0..480u64 {
+            for y in 0..6u64 {
+                let .Some(pick) = w.pick(.Control, x.to_f32() * 2.0, HEADER_H + 8.0 + y.to_f32() * 4.0) else { continue }
+                w.dispatch_pick_with(mut p, pick, probe_draw, { mut st, move m, move c => record(mut st, move m, move c) })
+            }
+        }
+        assert p.got.contains(msg)
+    }
+}
+
+test "a narrow help screen scrolls with j and k" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox(), win_w: 500.0 }
+    press(mut w, mut s, char('?'), ui.Mods {})
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, char('k'), ui.Mods {})
+    assert s.help && s.help_top == 1 && s.inbox.cursor == 0
 }
 
 test "categories work without a mouse: i edits, dd deletes, a adds" {
