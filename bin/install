@@ -9,13 +9,18 @@ icons="assets/crimson-mail"
 legacy_sizes=(16 24 32 48 64 128 256 512)
 
 if [[ "${1:-}" == "--uninstall" ]]; then
-  rm -f "$prefix/bin/drain" "$prefix/share/applications/drain.desktop" "$prefix/share/icons/hicolor/scalable/apps/drain.svg"
+  rm -f "$prefix/bin/drain" "$prefix/bin/drain-html-reader" "$prefix/share/applications/drain.desktop" "$prefix/share/icons/hicolor/scalable/apps/drain.svg"
   for s in "${legacy_sizes[@]}"; do rm -f "$prefix/share/icons/hicolor/${s}x${s}/apps/drain.png"; done
   echo "drain removed from $prefix"
   exit 0
 fi
 
+pkg-config --exists webkitgtk-6.0 || { echo "webkitgtk-6.0 development files are required" >&2; exit 1; }
+tmp_reader=$(mktemp)
+trap 'rm -f "$tmp_reader"' EXIT
+${CC:-cc} -std=c11 -Wall -Wextra -Werror tools/drain-html-reader.c -o "$tmp_reader" $(pkg-config --cflags --libs webkitgtk-6.0)
 blood build -o drain
+install -Dm755 "$tmp_reader" "$prefix/bin/drain-html-reader"
 install -Dm755 drain "$prefix/bin/drain"
 for s in "${legacy_sizes[@]}"; do rm -f "$prefix/share/icons/hicolor/${s}x${s}/apps/drain.png"; done
 install -Dm644 "$icons/source/tile.svg" "$prefix/share/icons/hicolor/scalable/apps/drain.svg"

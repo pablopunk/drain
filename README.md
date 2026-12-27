@@ -34,7 +34,7 @@ Short, and never in the way of the keyboard: see [docs/animation.md](docs/animat
 
 ## Install
 
-Needs Blood 0.0.24, `wgpu-native` (AUR), `curl` and `secret-tool` (libsecret).
+Needs Blood 0.0.24, `wgpu-native` (AUR), `curl`, `secret-tool` (libsecret), a C compiler, `pkg-config`, and the WebKitGTK 6.0 development files (GTK 4).
 
 ```sh
 bin/install
