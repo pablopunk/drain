@@ -86,7 +86,7 @@ test "a sync that could not fetch everything removes nothing" {
     assert ids(s) == "abc"
 }
 
-test "an archive still on its way stays archived, undoes, and reverts onto the synced list" {
+test "a failed archive stays queued and undo restores it on the synced list" {
     let w = scene()
     let s = cached()
     press(mut w, mut s, char('e'), ui.Mods {})
@@ -95,9 +95,8 @@ test "an archive still on its way stays archived, undoes, and reverts onto the s
     apply_event(mut s, .Loaded { mails: listing(["a", "b"]), more: false })
     assert ids(s) == "b" && s.inbox.incoming.is_empty()
     apply_event(mut s, .ApplyFailed("no"))
-    assert ids(s) == "ab"
-    press(mut w, mut s, char('e'), ui.Mods {})
-    apply_event(mut s, .Loaded { mails: listing(["a", "b"]), more: false })
+    assert ids(s) == "b" && s.inbox.unsaved_count() == 1
+    assert outgoing(mut s).is_empty()
     press(mut w, mut s, char('u'), ui.Mods {})
     assert ids(s) == "ab"
 }

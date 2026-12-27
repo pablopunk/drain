@@ -12,7 +12,7 @@ Drain opens on your last inbox right away and syncs in the background every two 
 
 Press `:`, `Ctrl+K`, or `Cmd+K` to open the command palette, and `?` for the keys that work where you are. Inside text fields, use the modified shortcuts.
 
-Press `/` to search Gmail history with Gmail query syntax. Enter opens a result, `n` loads another page, and `Ctrl+F` switches between the inbox and the results. Search results are read-only.
+Press `/` to search Gmail history with Gmail query syntax. Enter opens a result, `n` loads another page, and `Ctrl+F` switches between the inbox and the results. Use `x` to select results and `Ctrl+A` to select all loaded results. Archive with `e`, toggle read status with `r`, set aside with `l`, and undo with `u`. If a Gmail write fails, press `Ctrl+S` to retry the queued changes.
 
 Drain shows formatted HTML inside the message reader when available, with plain text as a fallback. Press `h` to toggle between Drain’s colors and the email’s original colors. The renderer blocks scripts and remote resources. Use `a` to choose an attachment, `o` to open a supported file with the system viewer, or `d` to save it to Downloads.
 

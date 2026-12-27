@@ -128,8 +128,8 @@ test "scheduled Later is persisted only after confirmation and due mail is resto
     s.inbox.resurface(["a1", "not-loaded"])
     assert s.inbox.next_change() is .Some(c) && c.action == .Unlater && c.ids == ["a1", "not-loaded"]
     apply_event(mut s, .ApplyFailed("offline"))
-    assert s.followups.len() == 1 && s.inbox.mails[0].later
-    s.inbox.resurface(["a1"])
+    assert s.followups.len() == 1 && !s.inbox.mails[0].later
+    assert s.inbox.unsaved_count() == 1 && outgoing(mut s).is_empty()
     apply_event(mut s, .Applied)
     assert s.followups.is_empty() && !s.inbox.mails[0].later
 }
