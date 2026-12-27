@@ -1,0 +1,35 @@
+/// The cache file, against a temporary directory. Every mail is made up.
+namespace drain.cache
+
+priv fn mail(id: str) -> drain.inbox.Mail {
+    drain.inbox.Mail { id: 9, gmail_id: id.clone(), from: "Ada", address: "ada@example.org", subject: "Lunch \"today\"", preview: "one\ntwo", when: "x", sent_ms: 1798362000000, unread: false }
+}
+
+test "what is written reads back, with times worded for now" {
+    let text = encode([mail("a1")], true)
+    let now = std.time.Timestamp { ns: 1798365600000000000 }
+    let .Some(saved) = decode(text, now, 0) else { assert false; return }
+    assert saved.more && saved.mails.len() == 1
+    let m = saved.mails[0]
+    assert m.gmail_id == "a1" && m.subject == "Lunch \"today\"" && m.preview == "one\ntwo"
+    assert !m.unread && m.sent_ms == 1798362000000
+    assert m.when == "09:00"
+    assert decode("not json", now, 0).is_none()
+}
+
+test "the file is private, replaced whole, and can be removed" {
+    provide { std.sys.Host } {
+        let dir = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "drain-cache-test-${std.sys.Clock.now()}")
+        let file = drain.cache.path("", dir)
+        save(file, encode([mail("a1")], false))?
+        save(file, encode([mail("b2")], false))?
+        assert std.sys.Fs.stat(file)?.mode & 511 == 384
+        assert std.sys.Fs.stat(std.path.parent(file)?)?.mode & 511 == 448
+        assert !std.sys.Fs.exists("$file.new")?
+        let .Some(saved) = load(file) else { assert false; return }
+        assert saved.mails[0].gmail_id == "b2"
+        remove(file)
+        assert load(file).is_none()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}

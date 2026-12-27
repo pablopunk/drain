@@ -103,6 +103,19 @@ priv fn exchange(mut s: State, mut provider: drain.gmail.Client) -> bool needs {
     any
 }
 
+/// Brings the cache file up to date with the window: rewritten after a change, deleted on
+/// sign-out.
+priv fn keep_cache(mut s: State, path: str) needs { std.sys.Fs, std.sys.Process } {
+    if s.cache_forget {
+        drain.cache.remove(path)
+    } else if s.cache_stale && s.screen == .Inbox {
+        // A cache that can't be written only means a slower start next time.
+        let _ = (try drain.cache.save(path, drain.cache.encode(s.inbox.known(), s.more))).is_ok()
+    }
+    s.cache_forget = false
+    s.cache_stale = false
+}
+
 /// Waits, when the window closes, for the changes still on their way and for a sign-in being saved
 /// or forgotten, for at most ten seconds. Returns how many changes were not saved.
 priv fn flush(mut s: State, mut provider: drain.gmail.Client) -> u64 needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
@@ -128,6 +141,7 @@ pub fn main() -> u8 {
         let offline = fake()
         let none: Vec<drain.inbox.Mail> = []
         let state = State { inbox: if offline { drain.fake.inbox() } else { drain.inbox.Inbox.new(move none) }, pal: read_palette(home), radius: rounding() }
+        let cache = drain.cache.path(home, std.sys.Env.var("XDG_CACHE_HOME") ?? "")
         let net = drain.ai.Net.system(home)
         defer drain.ai.Net.close(move net)
         drain.ai.load(mut net, mut state.ai)
@@ -135,6 +149,8 @@ pub fn main() -> u8 {
             state.live = true
             state.screen = .Checking
             state.requests.push(.Start)
+            // The last-known inbox goes up with the first frame; the sync follows.
+            if drain.cache.load(cache) is .Some(saved) { show_cached(mut state, saved) }
         }
         let seen = generation(home)
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -146,6 +162,7 @@ pub fn main() -> u8 {
         let icons_up = false
         let favicons = favicon_dir(home)
         let waiting = want_favicons(favicons, state.inbox, state.favicons)
+        let asked = favicon_sites(state.inbox)
         // Stop looking for favicons that never arrive after a minute.
         let favicons_until = std.sys.Clock.now() + 60_000_000_000
         let gmail = drain.gmail.Client.new(home)
@@ -170,14 +187,19 @@ pub fn main() -> u8 {
             }
             if r.window(ui.app.MAIN) is .Some(info) { resized(mut state, info.h) }
             if !offline {
-                let before = state.screen
-                if exchange(mut state, mut gmail) {
-                    r.invalidate_all()
-                    if state.screen == .Inbox && before != .Inbox {
+                if exchange(mut state, mut gmail) { r.invalidate_all() }
+                // The list changed: senders not seen until now need their icons.
+                if state.cache_stale {
+                    let sites = favicon_sites(state.inbox)
+                    let unseen = false
+                    for site in sites { if !asked.contains(site) { unseen = true } }
+                    if unseen {
+                        asked = sites
                         waiting = want_favicons(favicons, state.inbox, state.favicons)
                         favicons_until = std.sys.Clock.now() + 60_000_000_000
                     }
                 }
+                keep_cache(mut state, cache)
             }
             if icons_up && !waiting.is_empty() && std.sys.Clock.now() < favicons_until {
                 let still: Vec<str> = []
@@ -222,6 +244,7 @@ pub fn main() -> u8 {
             }
         }
         let lost = if offline { 0 } else { flush(mut state, mut gmail) }
+        if !offline { keep_cache(mut state, cache) }
         if lost > 0 { std.sys.Stdio.eprintln("drain: $lost changes were not saved to Gmail") }
         gmail.close()
         if r.open_error_count() > 0 { 2 } else { 0 }

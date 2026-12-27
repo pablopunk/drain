@@ -13,6 +13,8 @@ pub struct Mail {
     pub preview: str
     /// Already formatted for the list ("09:41", "Tue", "3 Dec").
     pub when: str
+    /// When the provider received it, in milliseconds since 1970; 0 in the made-up inbox.
+    pub sent_ms: u64 = 0
     pub unread: bool = true
     /// Marked for the next bulk action.
     pub selected: bool = false
@@ -64,14 +66,21 @@ pub struct Inbox {
     priv unsaved: Vec<Unsaved> = []
     /// The mails came from a provider, so actions have to be saved there.
     priv remote: bool = false
+    /// Mails a sync found that are not in the list yet, newest first.
+    pub incoming: Vec<Mail> = []
+    priv next_id: u64 = 1
 }
 
 /// Unread mails go first; each group keeps its incoming order.
 pub fn Inbox.new(move mails: Vec<Mail>) -> Inbox {
     mails.sort_by_key { m => if m.unread { 0u8 } else { 1u8 } }
     let remote = false
-    for m in mails { if !m.gmail_id.is_empty() { remote = true } }
-    Inbox { mails, remote }
+    let next_id: u64 = 1
+    for m in mails {
+        if !m.gmail_id.is_empty() { remote = true }
+        if m.id >= next_id { next_id = m.id + 1 }
+    }
+    Inbox { mails, remote, next_id }
 }
 
 pub fn Inbox.len(b: Inbox) -> u64 { b.mails.len() }
@@ -275,6 +284,11 @@ pub fn Inbox.undo(mut b: Inbox) -> bool {
             // Positions were recorded top-down before removal, so inserting in that order puts
             // every mail back where it was.
             for t in move taken {
+                // A sync may have brought it back already, after it was unarchived elsewhere.
+                if !t.mail.gmail_id.is_empty() && (holds(b.mails, t.mail.gmail_id) || holds(b.incoming, t.mail.gmail_id)) {
+                    b.archived -= 1
+                    continue
+                }
                 if !t.mail.gmail_id.is_empty() { ids.push(t.mail.gmail_id.clone()) }
                 let at = std.num.min(t.at, b.mails.len())
                 if first.is_none() { first = .Some(at) }
@@ -354,3 +368,124 @@ priv fn Inbox.clamp_cursor(mut b: Inbox) {
         b.cursor = b.mails.len() - 1
     }
 }
+
+// Syncing
+//
+// The provider's list is the truth, except for what drain has done and not yet had confirmed.
+
+priv fn holds(mails: Vec<Mail>, gmail_id: str) -> bool {
+    for m in mails { if m.gmail_id == gmail_id { return true } }
+    false
+}
+
+/// What the first `upto` unconfirmed changes do to one message.
+@derive(Copy)
+priv struct Pending {
+    archived: bool = false
+    restored: bool = false
+    unread: Option<bool> = .None
+}
+
+priv fn names(ids: Vec<str>, gmail_id: str) -> bool {
+    for id in ids { if id == gmail_id { return true } }
+    false
+}
+
+priv fn pending(unsaved: Vec<Unsaved>, upto: u64, gmail_id: str) -> Pending {
+    let p = Pending {}
+    for i in 0..std.num.min(upto, unsaved.len()) {
+        if !names(unsaved[i].change.ids, gmail_id) { continue }
+        match unsaved[i].change.action {
+            .Archive => { p.archived = true; p.restored = false }
+            .Unarchive => { p.archived = false; p.restored = true }
+            .MarkRead => p.unread = .Some(false)
+            .MarkUnread => p.unread = .Some(true)
+        }
+    }
+    p
+}
+
+/// `mails` as they should be now: each one as the provider has it, in its old place, without the
+/// ones that left. A partial list removes nothing.
+priv fn refreshed(mails: Vec<Mail>, fresh: Vec<Mail>, unsaved: Vec<Unsaved>, upto: u64, partial: bool) -> Vec<Mail> {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..fresh.len() { at.insert(fresh[i].gmail_id.clone(), i) }
+    let out: Vec<Mail> = []
+    for old in mails {
+        let p = pending(unsaved, upto, old.gmail_id)
+        if p.archived { continue }
+        let m = old.clone()
+        if at.get_view(old.gmail_id) is .Some(i) {
+            m = fresh[i].clone()
+            m.id = old.id
+            m.selected = old.selected
+            m.hidden = old.hidden
+            m.unread = p.unread ?? m.unread
+        } else if !partial && !p.restored {
+            continue
+        }
+        out.push(m)
+    }
+    out
+}
+
+/// Takes in a newer list from the provider. Changes made elsewhere apply at once; mails not seen
+/// before wait in `incoming`. The cursor stays on its mail.
+pub fn Inbox.sync(mut b: Inbox, fresh: Vec<Mail>, partial: bool) {
+    let here: u64 = if b.cursor < b.mails.len() { b.mails[b.cursor].id } else { 0 }
+    let all = b.unsaved.len()
+    let next = refreshed(b.mails, fresh, b.unsaved, all, partial)
+    // Going back after a refused change must not undo the sync either.
+    for i in 0..all {
+        let before = refreshed(b.unsaved[i].before.mails, fresh, b.unsaved, i, partial)
+        b.unsaved[i].before.mails = before
+    }
+    b.mails = next
+    let incoming: Vec<Mail> = []
+    for m in fresh {
+        if !holds(b.mails, m.gmail_id) && !pending(b.unsaved, all, m.gmail_id).archived { incoming.push(m.clone()) }
+    }
+    b.incoming = incoming
+    if !fresh.is_empty() { b.remote = true }
+    let found = false
+    for i in 0..b.mails.len() {
+        if b.mails[i].id == here {
+            b.cursor = i
+            found = true
+        }
+    }
+    if !found { b.clamp_cursor() }
+}
+
+/// Puts the waiting mails into the list, unread ones first, each group newest first. The cursor
+/// stays on its mail. Returns how many came in.
+pub fn Inbox.accept(mut b: Inbox) -> u64 {
+    let n = b.incoming.len()
+    if n == 0 { return 0 }
+    let here: u64 = if b.cursor < b.mails.len() { b.mails[b.cursor].id } else { 0 }
+    let new = std.mem.take(mut b.incoming)
+    for m in mut new {
+        m.id = b.next_id
+        b.next_id += 1
+    }
+    for i in 0..b.unsaved.len() {
+        let before = joined(new, b.unsaved[i].before.mails)
+        b.unsaved[i].before.mails = before
+    }
+    b.mails = joined(new, b.mails)
+    for i in 0..b.mails.len() { if b.mails[i].id == here { b.cursor = i } }
+    n
+}
+
+/// `new` ahead of `old` within the unread mails and within the read ones.
+priv fn joined(new: Vec<Mail>, old: Vec<Mail>) -> Vec<Mail> {
+    let out: Vec<Mail> = []
+    for m in new { if m.unread { out.push(m.clone()) } }
+    for m in old { if m.unread { out.push(m.clone()) } }
+    for m in new { if !m.unread { out.push(m.clone()) } }
+    for m in old { if !m.unread { out.push(m.clone()) } }
+    out
+}
+
+/// Everything known to be in the inbox, to be saved.
+pub fn Inbox.known(b: Inbox) -> Vec<Mail> { joined(b.incoming, b.mails) }

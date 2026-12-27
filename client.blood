@@ -524,7 +524,10 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
         fail_front(mut c, if !why.is_empty() { why } else { drain.curl.failure(done.code) })
         return
     }
-    if failed > 0 { c.events.push(.Warning("$failed messages couldn't be loaded")) }
+    if failed > 0 {
+        c.events.push(.Warning("$failed messages couldn't be loaded"))
+        c.events.push(.Incomplete)
+    }
     c.events.push(.Loaded { mails, more: c.more })
     pop(mut c)
 }

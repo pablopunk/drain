@@ -42,6 +42,8 @@ pub enum Event {
     SignInNeeded(str)
     SignedIn
     Progress(str)
+    /// Some messages could not be fetched, so the `Loaded` that follows is not the whole list.
+    Incomplete
     Loaded { mails: Vec<drain.inbox.Mail>, more: bool }
     LoadFailed(str)
     /// The oldest `Apply` not yet answered went through.

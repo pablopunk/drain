@@ -15,6 +15,8 @@ pub const PAGE: i64 = 10
 /// How far the list moves for each point the compositor reports: what GTK uses for touchpads,
 /// and about three rows' height for four wheel notches. Blood's Linux shell applies none.
 pub const SCROLL_SPEED: f32 = 2.5
+/// The row above the list that offers the mails a sync found.
+pub const NEW_H: f32 = 28.0
 /// The category tabs above the list.
 pub const TAB_H: f32 = 34.0
 /// The strip on the right of the list that holds the scrollbar.
@@ -39,6 +41,8 @@ pub enum Msg {
     ScrollTo(f32)
     // The category tabs; 0 is All.
     NextTab, PrevTab, TabAt(u64)
+    /// `n`: take in the new mails, or try a failed sync again.
+    News
 }
 
 /// A drag over the checkboxes: where it began, what it sets, and the selection before it.
@@ -99,6 +103,27 @@ pub struct State {
     pub paint: Option<Paint> = .None
     /// The category whose tab is open; empty for All.
     pub tab: str = ""
+    /// The list came from the cache or an earlier load, and a newer one is being fetched.
+    pub syncing: bool = false
+    pub sync_failed: bool = false
+    /// The list being fetched is missing some messages.
+    pub partial: bool = false
+    /// The cache no longer matches the list; the loop writes it.
+    pub cache_stale: bool = false
+    /// Signed out: the loop deletes the cache.
+    pub cache_forget: bool = false
+}
+
+/// Whether the row above the list has something to say.
+pub fn has_news(s: State) -> bool { !s.inbox.incoming.is_empty() || s.sync_failed }
+
+/// Opens on the cached inbox, with no loading screen, while the sync runs.
+pub fn show_cached(mut s: State, move saved: drain.cache.Saved) {
+    let drain.cache.Saved { mails, more } = move saved
+    s.inbox = drain.inbox.Inbox.new(move mails)
+    s.more = more
+    s.screen = .Inbox
+    s.syncing = true
 }
 
 /// Whether there are tabs to show: AI is on and the user has categories.
@@ -114,7 +139,8 @@ pub fn tab_index(s: State) -> u64 {
 
 /// The height left for the rows, under the tabs when there are any.
 pub fn view_h(s: State) -> f32 {
-    std.num.max(s.list_h - if tabbed(s) { TAB_H } else { 0.0 }, 0.0)
+    let used = if tabbed(s) { TAB_H } else { 0.0 } + if has_news(s) { NEW_H } else { 0.0 }
+    std.num.max(s.list_h - used, 0.0)
 }
 
 /// Hides what the open tab leaves out. Call it after anything that may change the mails, their
@@ -216,19 +242,39 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
     match move ev {
         .SignInNeeded(why) => {
             leave_inbox(mut s, .SignIn)
+            s.cache_forget = true
             s.alert = why
         }
         .SignedIn => {
-            s.screen = .Loading
-            s.status = "Loading inbox…"
+            // With the cached inbox on screen there is nothing to wait for.
+            if s.screen != .Inbox {
+                s.screen = .Loading
+                s.status = "Loading inbox…"
+            }
         }
+        .Incomplete => s.partial = true
         .Progress(text) => s.status = text
         .Loaded { mails, more } => {
-            leave_inbox(mut s, .Inbox)
-            s.inbox = drain.inbox.Inbox.new(move mails)
+            if s.screen == .Inbox {
+                take_sync(mut s, move mails)
+            } else {
+                leave_inbox(mut s, .Inbox)
+                s.inbox = drain.inbox.Inbox.new(move mails)
+            }
             s.more = more
+            s.syncing = false
+            s.sync_failed = false
+            s.partial = false
+            s.cache_stale = true
         }
         .LoadFailed(why) => {
+            if s.screen == .Inbox {
+                s.syncing = false
+                s.sync_failed = true
+                s.partial = false
+                s.alert = "Couldn't sync: $why"
+                return
+            }
             s.screen = .Loading
             s.load_failed = true
             s.status = ""
@@ -243,10 +289,23 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             s.saving = false
             s.note = ""
             if s.inbox.is_empty() { s.reading = false }
+            s.cache_stale = true
             s.alert = if n > 1 { "Not saved, ${count(n, "change")} reverted: $why" } else { "Not saved, change reverted: $why" }
         }
         .Warning(text) => s.alert = text
     }
+}
+
+/// A newer list over the one on screen: the cursor stays on its mail, and on its line.
+priv fn take_sync(mut s: State, move mails: Vec<drain.inbox.Mail>) {
+    let open: u64 = if s.inbox.current() is .Some(m) { m.id } else { 0 }
+    let line = s.inbox.position(s.inbox.cursor).to_f32() * ROW_H - s.scroll
+    s.inbox.sync(mails, s.partial)
+    s.paint = .None
+    let now: u64 = if s.inbox.current() is .Some(m) { m.id } else { 0 }
+    if now != open { s.reading = false }
+    s.scroll = s.inbox.position(s.inbox.cursor).to_f32() * ROW_H - line
+    clamp_scroll(mut s)
 }
 
 /// Drops the loaded mail and shows `screen`.
@@ -264,6 +323,9 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.scroll = 0.0
     s.tab = ""
     s.paint = .None
+    s.syncing = false
+    s.sync_failed = false
+    s.partial = false
     s.ai.dismiss()
 }
 
@@ -302,6 +364,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 return
             }
             leave_inbox(mut s, .SignIn)
+            s.cache_forget = true
             s.alert = ""
             s.requests.push(.SignOut)
         }
@@ -432,20 +495,40 @@ priv fn act(mut s: State, msg: Msg) {
         .ExtendUp => s.inbox.extend(-1)
         .SelectAll => s.inbox.select_all()
         .SelectSender => { let _ = s.inbox.select_sender() }
+        .News => {
+            if !s.inbox.incoming.is_empty() {
+                let _ = s.inbox.accept()
+                s.cache_stale = true
+                // Tabs hide what is not sorted yet, and the reader would hide the arrivals.
+                s.reading = false
+                let _ = refilter(mut s)
+                reveal(mut s)
+            } else if s.sync_failed {
+                s.sync_failed = false
+                s.syncing = true
+                s.alert = ""
+                s.requests.push(.Load)
+            }
+        }
         .Archive => {
             s.alert = ""
             let n = s.inbox.archive()
+            if n > 0 { s.cache_stale = true }
             if n > 0 { s.note = "Archived ${count(n, "mail")}" }
             if s.inbox.is_empty() { s.reading = false }
         }
         .Read => {
             s.alert = ""
             let n = s.inbox.toggle_read()
+            if n > 0 { s.cache_stale = true }
             if n > 0 { s.note = "Changed ${count(n, "mail")}" }
         }
         .Undo => {
             s.alert = ""
-            if s.inbox.undo() { s.note = "Undone" }
+            if s.inbox.undo() {
+                s.note = "Undone"
+                s.cache_stale = true
+            }
         }
         .Open => {
             if s.inbox.is_empty() && s.more {
@@ -525,6 +608,7 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'e' }, none, .Archive)
     v.key(ui.KeyIn.Char { ch: 'y' }, none, .Archive)
     v.key(ui.KeyIn.Char { ch: 'r' }, none, .Read)
+    v.key(ui.KeyIn.Char { ch: 'n' }, none, .News)
     v.key(ui.KeyIn.Char { ch: 'u' }, none, .Undo)
     v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, .Undo)
     v.key(ui.KeyIn.Enter, none, .Open)
@@ -607,12 +691,14 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         } else if s.help {
             help(s, mut v, body_h)
         } else if s.inbox.is_empty() {
-            empty(s, mut v, body_h)
+            if has_news(s) { news(s, mut v) }
+            empty(s, mut v, body_h - if has_news(s) { NEW_H } else { 0.0 })
         } else if s.reading {
             reader(s, mut v, body_h)
         } else {
-            let tabs_h = if tabbed(s) { TAB_H } else { 0.0 }
+            let tabs_h = if tabbed(s) { TAB_H } else { 0.0 } + if has_news(s) { NEW_H } else { 0.0 }
             if tabbed(s) { tabs(s, mut v) }
+            if has_news(s) { news(s, mut v) }
             if s.inbox.visible().is_empty() {
                 nothing(s, mut v, body_h - tabs_h)
             } else {
@@ -637,6 +723,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 used = note.len() + 3
                 v.text("note", note, text)
                 v.on_click(.Undo)
+            } else if s.screen == .Inbox && s.syncing {
+                used = 11
+                v.text("note", "syncing…", muted)
             }
             let ai_note = if s.screen == .Inbox { drain.ai.footer(s.ai) } else { "" }
             if !ai_note.is_empty() { v.text("ai", fit(ai_note, if room > used { room - used } else { 0 }), muted) }
@@ -644,6 +733,18 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             hint_bar(s, mut v, hints)
         }
     }
+}
+
+/// The row at the top of the list: the mails waiting to come in, or a sync to try again.
+priv fn news(s: State, mut v: ui.View<Msg>) {
+    let p = s.pal
+    let text = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
+    let row = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.12)), hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.24)) })
+    let n = s.inbox.incoming.len()
+    v.row("news", ui.Box { h: .Fixed(NEW_H), align: .Center, justify: .Center, style: row }) { mut v =>
+        v.text("text", if n > 0 { "↑ $n new — press n" } else { "sync failed — press n" }, text)
+    }
+    v.on_click(.News)
 }
 
 /// All, then a tab for each category with how many mails are in it.
@@ -950,15 +1051,15 @@ priv fn empty(s: State, mut v: ui.View<Msg>, h: f32) {
     }
 }
 
-const HELP_KEYS: [str; 17] = [
+const HELP_KEYS: [str; 18] = [
     "j k ↓ ↑", "g G", "PgDn PgUp", "x Space", "J K", "Shift ↓ ↑", "s", "Ctrl+A", "Esc",
-    "e y", "r", "u Ctrl+Z", "Enter", "?", "Esc", "q", "Tab 1-9",
+    "e y", "r", "u Ctrl+Z", "Enter", "?", "Esc", "q", "Tab 1-9", "n",
 ]
-const HELP_WHAT: [str; 17] = [
+const HELP_WHAT: [str; 18] = [
     "next, previous", "first, last", "ten down, ten up", "select, then next", "extend selection",
     "extend selection", "select everything from this sender", "select all", "clear selection",
     "archive selected (or this one)", "read / unread", "undo the last action", "open, close",
-    "these keys", "close", "quit", "category tabs",
+    "these keys", "close", "quit", "category tabs", "show new mail",
 ]
 
 priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
@@ -971,7 +1072,7 @@ priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
       v.col("center", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
         v.col("card", ui.Box { w: .Hug, gap: 8.0, style: card }) { mut v =>
             v.text("title", "Keys", title)
-            for i in 0..17u64 {
+            for i in 0..18u64 {
                 v.row_ix(i, ui.Box { gap: 16.0 }) { mut v =>
                     v.text_box("key", HELP_KEYS[i], .Fixed(110.0), .Hug, keycap)
                     v.text("what", HELP_WHAT[i], text)

@@ -355,6 +355,7 @@ pub fn to_mail(m: Message, id: u64, now: std.time.Timestamp, now_offset: i64, se
         subject: if subject.is_empty() { "(no subject)" } else { subject }
         preview: clean(unescape(m.snippet))
         when: when_label(std.time.at_offset(sent, sent_offset), std.time.at_offset(now, now_offset))
+        sent_ms: m.sent_ms
         unread: m.unread
     }
 }

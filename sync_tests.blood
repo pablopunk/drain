@@ -1,0 +1,127 @@
+/// Syncing over a cached inbox, through drain's real `draw`, `on` and `apply_event`. Every mail
+/// is made up.
+namespace drain
+
+priv fn remote(id: str, unread: bool) -> drain.inbox.Mail {
+    drain.inbox.Mail { id: 1, gmail_id: id.clone(), from: "P", subject: id.clone(), preview: "B", when: "09:00", unread }
+}
+
+/// Mails as a load would number them.
+priv fn listing(ids: [str]) -> Vec<drain.inbox.Mail> {
+    let out: Vec<drain.inbox.Mail> = []
+    for i in 0..ids.len {
+        let m = remote(ids[i], true)
+        m.id = i + 1
+        out.push(m)
+    }
+    out
+}
+
+/// A window opened on a cache of three mails.
+priv fn cached() -> State {
+    let s = State { inbox: drain.fake.inbox(), live: true, screen: .Checking }
+    show_cached(mut s, drain.cache.Saved { mails: listing(["a", "b", "c"]), more: false })
+    s
+}
+
+priv fn ids(s: State) -> str {
+    let out = ""
+    for m in s.inbox.mails { out.push(m.gmail_id) }
+    out
+}
+
+test "a cached inbox shows at once, and signing in or loading never hides it" {
+    let s = cached()
+    assert s.screen == .Inbox && s.syncing && ids(s) == "abc"
+    apply_event(mut s, .SignedIn)
+    apply_event(mut s, .Progress("Loading 1 of 3…"))
+    assert s.screen == .Inbox && ids(s) == "abc"
+    apply_event(mut s, .LoadFailed("offline"))
+    assert s.screen == .Inbox && ids(s) == "abc" && s.sync_failed && !s.syncing
+    let w = scene()
+    press(mut w, mut s, char('n'), ui.Mods {})
+    assert s.syncing && !s.sync_failed
+    assert s.requests.len() == 1 && s.requests[0] is .Load
+}
+
+test "new mails wait in a row until n, then join with the cursor on the same mail" {
+    let w = scene()
+    let s = cached()
+    press(mut w, mut s, char('j'), ui.Mods {})
+    apply_event(mut s, .Loaded { mails: listing(["x", "y", "a", "b", "c"]), more: false })
+    assert ids(s) == "abc" && s.inbox.incoming.len() == 2 && has_news(s)
+    assert s.inbox.mails[s.inbox.cursor].gmail_id == "b"
+    assert s.cache_stale
+    press(mut w, mut s, char('n'), ui.Mods {})
+    assert ids(s) == "xyabc" && !has_news(s)
+    assert s.inbox.mails[s.inbox.cursor].gmail_id == "b"
+    // Every row keeps its own number.
+    for i in 0..5u64 { for k in 0..5u64 { assert i == k || s.inbox.mails[i].id != s.inbox.mails[k].id } }
+}
+
+test "clicking the new-mail row takes them in" {
+    let w = scene()
+    let s = cached()
+    apply_event(mut s, .Loaded { mails: listing(["x", "a", "b", "c"]), more: false })
+    click(mut w, mut s, 400.0, HEADER_H + 1.0 + NEW_H / 2.0)
+    assert ids(s) == "xabc"
+}
+
+test "what changed elsewhere applies quietly and leaves the cursor on a mail" {
+    let w = scene()
+    let s = cached()
+    press(mut w, mut s, char('G'), ui.Mods { shift: true })
+    let read = listing(["a", "b"])
+    read[0].unread = false
+    apply_event(mut s, .Loaded { mails: read, more: false })
+    assert ids(s) == "ab" && !s.inbox.mails[0].unread
+    assert s.inbox.cursor == 1
+}
+
+test "a sync that could not fetch everything removes nothing" {
+    let s = cached()
+    apply_event(mut s, .Incomplete)
+    apply_event(mut s, .Loaded { mails: listing(["a"]), more: false })
+    assert ids(s) == "abc"
+}
+
+test "an archive still on its way stays archived, undoes, and reverts onto the synced list" {
+    let w = scene()
+    let s = cached()
+    press(mut w, mut s, char('e'), ui.Mods {})
+    let _ = outgoing(mut s)
+    // The list was made before Gmail heard of the archive: "a" is still in it, and "c" is gone.
+    apply_event(mut s, .Loaded { mails: listing(["a", "b"]), more: false })
+    assert ids(s) == "b" && s.inbox.incoming.is_empty()
+    apply_event(mut s, .ApplyFailed("no"))
+    assert ids(s) == "ab"
+    press(mut w, mut s, char('e'), ui.Mods {})
+    apply_event(mut s, .Loaded { mails: listing(["a", "b"]), more: false })
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert ids(s) == "ab"
+}
+
+test "undo does not double a mail a sync already brought back" {
+    let w = scene()
+    let s = cached()
+    press(mut w, mut s, char('e'), ui.Mods {})
+    let _ = outgoing(mut s)
+    apply_event(mut s, .Applied)
+    apply_event(mut s, .Loaded { mails: listing(["a", "b", "c"]), more: false })
+    press(mut w, mut s, char('n'), ui.Mods {})
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert ids(s) == "abc"
+}
+
+test "what is saved holds the archive and the waiting mails, and sign-out forgets it" {
+    let w = scene()
+    let s = cached()
+    apply_event(mut s, .Loaded { mails: listing(["x", "a", "b", "c"]), more: false })
+    press(mut w, mut s, char('e'), ui.Mods {})
+    let saved = drain.cache.encode(s.inbox.known(), s.more)
+    let .Some(back) = drain.cache.decode(saved, std.time.Timestamp { ns: 0 }, 0) else { assert false; return }
+    assert back.mails.len() == 3 && back.mails[0].gmail_id == "x"
+    apply_event(mut s, .Applied)
+    press(mut w, mut s, char('O'), ui.Mods { cmd: true, shift: true })
+    assert s.screen == .SignIn && s.cache_forget
+}

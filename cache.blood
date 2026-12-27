@@ -1,0 +1,97 @@
+/// The last-known Gmail inbox on disk, so the window opens with mail in it. Only what the list
+/// shows is kept; the file is readable by its owner alone and removed on sign-out.
+namespace drain.cache
+
+pub fn path(home: str, xdg_cache: str) -> str {
+    let base = if xdg_cache.is_empty() { std.path.join(home, ".cache") } else { xdg_cache.clone() }
+    std.path.join(base, "drain/inbox.json")
+}
+
+@derive(std.Json)
+priv struct Row {
+    gmail_id: str
+    from: str
+    address: str
+    subject: str
+    preview: str
+    sent_ms: u64
+    unread: bool
+}
+
+@derive(std.Json)
+priv struct File {
+    more: bool
+    mails: Vec<Row>
+}
+
+pub struct Saved {
+    pub mails: Vec<drain.inbox.Mail>
+    pub more: bool
+}
+
+pub fn encode(mails: Vec<drain.inbox.Mail>, more: bool) -> str {
+    let file = File { more, mails: [] }
+    for m in mails {
+        if m.gmail_id.is_empty() { continue }
+        file.mails.push(Row {
+            gmail_id: m.gmail_id.clone()
+            from: m.from.clone()
+            address: m.address.clone()
+            subject: m.subject.clone()
+            preview: m.preview.clone()
+            sent_ms: m.sent_ms
+            unread: m.unread
+        })
+    }
+    std.json.encode(file)
+}
+
+/// The saved inbox, with its times worded for `now`; none when the text is not one.
+pub fn decode(text: str, now: std.time.Timestamp, offset: i64) -> Option<Saved> {
+    let file = std.json.decode<File>(text) catch { std.json.Bad { .. } => return .None }
+    let mails: Vec<drain.inbox.Mail> = []
+    for row in file.mails {
+        if !drain.gmail.valid_id(row.gmail_id) { continue }
+        let sent = std.time.Timestamp { ns: std.num.min(row.sent_ms, 9_000_000_000_000).to_i64() * 1_000_000 }
+        mails.push(drain.inbox.Mail {
+            id: mails.len() + 1
+            gmail_id: row.gmail_id.clone()
+            from: row.from.clone()
+            address: row.address.clone()
+            subject: row.subject.clone()
+            preview: row.preview.clone()
+            when: drain.gmail.when_label(std.time.at_offset(sent, offset), std.time.at_offset(now, offset))
+            sent_ms: row.sent_ms
+            unread: row.unread
+        })
+    }
+    .Some(Saved { mails, more: file.more })
+}
+
+pub fn load(path: str) -> Option<Saved> needs { std.sys.Fs, std.sys.Clock } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    if text.is_empty() { return .None }
+    let now = std.sys.Clock.wall()
+    decode(text, now, std.sys.Clock.zone_offset(now) ?? 0)
+}
+
+/// Writes `text` over the cache: a new file of mode 600 beside it, then a rename, in a
+/// directory of mode 700.
+pub fn save(path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) catch { NotFound => "." }
+    std.sys.Fs.make_dir_all(dir)?
+    // The favicons may have made the directory first, open to others.
+    let chmod = std.sys.command("chmod")
+    std.sys.arg(mut chmod, "700")
+    std.sys.arg(mut chmod, dir)
+    let _ = (try std.sys.Process.run(chmod)).ok()
+    let next = "$path.new"
+    drain.keyring.write_private(next, text)?
+    std.sys.Fs.rename(next, path)?
+}
+
+pub fn remove(path: str) needs { std.sys.Fs } {
+    // Gone already is as good as removed.
+    let _ = (try std.sys.Fs.remove(path)).is_ok()
+    let _ = (try std.sys.Fs.remove("$path.new")).is_ok()
+}
