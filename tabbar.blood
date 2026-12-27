@@ -3,8 +3,6 @@
 /// has more. Blood scrolls only up and down, so the bar moves a tab at a time. Widths are points.
 namespace drain.tabbar
 
-/// The line between Later and the categories.
-pub const DIVIDER_W: f32 = 1.0
 /// The `‹` or `›` that says there are more tabs that way.
 pub const MARK_W: f32 = 12.0
 /// Room left over so that rounding in the layout never squeezes a label.
@@ -20,8 +18,9 @@ pub struct Spacing {
     pub gap: f32
 }
 
+/// Either way the first word lines up with the header above it.
 pub fn spacing(tight: bool) -> Spacing {
-    if tight { Spacing { edge: 6.0, pad: 4.0, gap: 2.0 } } else { Spacing { edge: 12.0, pad: 8.0, gap: 4.0 } }
+    if tight { Spacing { edge: 11.0, pad: 7.0, gap: 0.0 } } else { Spacing { edge: 9.0, pad: 9.0, gap: 4.0 } }
 }
 
 @derive(Copy, Eq)
@@ -37,11 +36,6 @@ pub fn width(labels: Vec<f32>, sp: Spacing, first: u64, end: u64) -> f32 {
     let w = sp.edge * 2.0
     let items: u64 = 0
     for i in first..end {
-        // The divider goes before the first category, unless the bar starts there.
-        if i == 2 && first < 2 {
-            w += DIVIDER_W
-            items += 1
-        }
         w += labels[i] + sp.pad * 2.0
         items += 1
     }
