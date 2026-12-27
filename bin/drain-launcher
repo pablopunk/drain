@@ -87,7 +87,10 @@ def update(prefix):
                 raise ValueError('source archive lacks bin/install')
             env = os.environ.copy()
             env.update(PREFIX=str(prefix), DRAIN_INSTALL_VERSION=tag, DRAIN_UPDATE_LOCKED='1')
-            subprocess.run(['bash', str(installer)], cwd=source, env=env, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                subprocess.run(['bash', str(installer)], cwd=source, env=env, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=1800)
+            except subprocess.CalledProcessError as exc:
+                raise RuntimeError('source build failed: ' + (exc.stdout or '')[-8000:]) from exc
 
 
 def main():
