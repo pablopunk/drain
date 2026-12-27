@@ -109,30 +109,6 @@ priv fn program_dir() -> str needs { std.sys.Process } {
     std.path.parent(exe) ?? ""
 }
 
-/// Where an installed build keeps its updater: beside the program on Linux, in the app's
-/// `Resources` on macOS. A build run from the checkout has none, so it never updates itself.
-pub fn updater_path(dir: str, os: std.os.Os) -> str {
-    if dir.is_empty() { return "" }
-    if os is .MacOs {
-        let contents = std.path.parent(dir) catch { NotFound => return "" }
-        std.path.join(contents, "Resources/drain-update.sh")
-    } else {
-        std.path.join(dir, "drain-update.sh")
-    }
-}
-
-/// Looks for a newer release in the background and installs it for the next launch. The shell
-/// detaches the updater, so it outlives the window.
-priv fn start_update(script: str) needs { std.sys.Process, std.sys.Fs } {
-    if script.is_empty() || !(std.sys.Fs.exists(script) ?? false) { return }
-    let cmd = std.sys.command("sh")
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, "sh \"$$0\" --update </dev/null >/dev/null 2>&1 &")
-    std.sys.arg(mut cmd, script)
-    // Without it this launch just doesn't check.
-    let _ = (try std.sys.Process.run(cmd)).ok()
-}
-
 /// Sends the provider what the window asked for and shows what it answers. Returns whether
 /// anything came back.
 priv fn exchange(mut s: State, mut provider: drain.gmail.Client) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
@@ -186,7 +162,13 @@ pub fn main() -> u8 {
         let home = std.sys.Env.var("HOME") ?? ""
         let offline = fake()
         let dir = program_dir()
-        if !offline { start_update(updater_path(dir, std.os.target())) }
+        let cache_dir = std.path.join(std.sys.Env.var("XDG_CACHE_HOME") ?? std.path.join(home, ".cache"), "drain")
+        let watch = drain.update.Watch {
+            script: drain.update.updater_path(dir, std.os.target())
+            version: drain.update.version_path(dir, std.os.target())
+            cache: cache_dir
+        }
+        if !offline { watch.start() }
         let none: Vec<drain.inbox.Mail> = []
         let state = State { inbox: if offline { drain.fake.inbox() } else { drain.inbox.Inbox.new(move none) }, pal: read_palette(home), radius: rounding() }
         if offline { state.demo = true; state.labels = drain.fake.labels() }
@@ -227,6 +209,9 @@ pub fn main() -> u8 {
         let pointing = false
         let refresh_interval: u64 = 120_000_000_000
         let refresh_at = std.sys.Clock.now() + refresh_interval
+        let relaunching: Option<std.sys.IoChild> = .None
+        let restart_by: u64 = 0
+        let up_by: u64 = 0
         while r.next(
             mut state,
             { _, mut sh => sh.window(ui.app.MAIN, "drain", 960.0, 720.0) },
@@ -346,6 +331,57 @@ pub fn main() -> u8 {
                     }
                 }
             }
+            if !offline && watch.tick(mut state.update, drain.buildinfo.VERSION) { r.invalidate_all() }
+            // A restart waits, without blocking, for what quitting would wait for, and leaves
+            // only once the new drain is up.
+            if !state.update.restart {
+                restart_by = 0
+                // Called off with the new drain already starting: it goes, this window stays.
+                stop_child(move std.mem.replace(mut relaunching, .None))
+            } else if relaunching.is_none() {
+                let now = std.sys.Clock.now()
+                if restart_by == 0 { restart_by = now + 10_000_000_000 }
+                if state.inbox.unsaved_count() == 0 && state.requests.is_empty() && !gmail.storing() {
+                    let args: Vec<str> = []
+                    for a in std.os.args() { if a == "--fake" { args.push(a.clone()) } }
+                    match try drain.update.relaunch(drain.update.program_path(dir, std.os.target()), args) {
+                        .Ok(child) => {
+                            stop_child(move std.mem.replace(mut relaunching, .Some(move child)))
+                            up_by = now + 1_000_000_000
+                        }
+                        .Err(_) => restart_failed(mut state, "Couldn't restart drain")
+                    }
+                } else if now >= restart_by {
+                    restart_failed(mut state, "Couldn't restart: changes are still saving")
+                }
+                r.invalidate_all()
+            } else if std.sys.Clock.now() >= up_by {
+                let up = false
+                match move std.mem.replace(mut relaunching, .None) {
+                    .None => {}
+                    .Some(child) => match try child.try_wait() {
+                        .Ok(exit) => {
+                            if exit.is_none() {
+                                up = true
+                                match move child.detach() {
+                                    .Ok(_) => {}
+                                    // Only Windows can refuse; the new drain stays up either way.
+                                    .Err(failed) => {
+                                        let std.sys.IoDetachError { child: kept, .. } = move failed
+                                        kept.abort()
+                                    }
+                                }
+                            } else {
+                                child.abort()
+                            }
+                        }
+                        .Err(_) => child.abort()
+                    }
+                }
+                if up { break }
+                restart_failed(mut state, "Couldn't restart drain")
+                r.invalidate_all()
+            }
             if icons_up && !waiting.is_empty() && std.sys.Clock.now() < favicons_until {
                 let still: Vec<str> = []
                 let added = false
@@ -385,7 +421,7 @@ pub fn main() -> u8 {
             // and a little less often while AI requests or its sign-in are.
             let working = !offline && (gmail.busy() || !state.requests.is_empty() || state.inbox.unsaved_count() > 0)
             let spinning = drain.anim.spinning(state)
-            r.set_idle_wait_ms(if state.anim.theme_at != 0 { 16 } else if !html_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() { 100 } else { 1000 })
+            r.set_idle_wait_ms(if state.anim.theme_at != 0 { 16 } else if !html_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() || state.update.checking || state.update.restart { 100 } else { 1000 })
             let now = generation(home)
             if now != seen {
                 seen = now
@@ -405,6 +441,7 @@ pub fn main() -> u8 {
         if !offline { keep_cache(mut state, cache) }
         if lost > 0 { std.sys.Stdio.eprintln("drain: $lost changes were not saved to Gmail") }
         stop_html(move html_job)
+        stop_child(move relaunching)
         gmail.close()
         if r.open_error_count() > 0 { 2 } else { 0 }
     }
@@ -427,6 +464,22 @@ priv fn scroll_reader(mut r: ui.app.Runner<ui.app.Main, Msg>, mut state: State, 
     }
     r.invalidate_all()
 }
+
+
+priv fn restart_failed(mut s: State, why: str) {
+    s.update.restart = false
+    s.alert = ""
+    s.update.said = why.clone()
+}
+
+
+priv fn stop_child(move child: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    match move child {
+        .Some(running) => running.abort()
+        .None => {}
+    }
+}
+
 
 priv fn stop_html(move job: Option<drain.job.Job>) needs { std.sys.Process } {
     match move job {

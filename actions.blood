@@ -230,6 +230,14 @@ priv fn sign_out() -> Action {
 
 priv fn quit(rank: u64) -> Action { entry(.Quit, [ch('q')], "q", "quit", rank, "q", "quit") }
 
+/// Updates have no key of their own: the palette runs them.
+priv fn check_update() -> Action { entry(.CheckUpdate, [], ":", "check for updates", 0, "", "") }
+
+priv fn update_entries(s: State, mut out: Vec<Action>) {
+    if !s.update.ready.is_empty() { out.push(entry(.Restart, [], ":", "restart drain", 0, "", "")) }
+    out.push(check_update())
+}
+
 /// `:` anywhere, and Ctrl+K even where `:` is a character.
 priv fn palette_entry(typing: bool) -> Action {
     let keys: Vec<Chord> = [ctrl('k'), Chord { key: ui.KeyIn.Char { ch: 'k' }, mods: ui.Mods { ctrl: true } }]
@@ -287,7 +295,7 @@ pub fn catalog(live: bool) -> Vec<Listed> {
         add(mut out, [entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""), entry(.CancelSignIn, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""), entry(.Reload, [plain(ui.KeyIn.Enter)], "enter", "try again", 1, "", "")], "Sign-in")
         add(mut out, [sign_out()], "Account")
     }
-    add(mut out, [quit(0), entry(.Help, upper('?'), "?", "help", 1, "", "")], "Anywhere")
+    add(mut out, [check_update(), quit(0), entry(.Help, upper('?'), "?", "help", 1, "", "")], "Anywhere")
     out
 }
 
@@ -383,6 +391,7 @@ priv fn search_entry() -> Action {
 priv fn screen_actions(s: State, mut out: Vec<Action>) {
     if s.search.active {
         out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "back", 1, "esc", "back"))
+        update_entries(s, mut out)
         if !s.search.query.is_empty() { out.push(entry(.SearchTab, [ctrl('f')], "ctrl+f", "inbox", 3, "ctrl+f", "switch to inbox")) }
         if s.search.editing {
             out.push(entry(.SearchSubmit, [plain(ui.KeyIn.Enter)], "enter", "search", 1, "enter", "run Gmail search"))
@@ -439,6 +448,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
     }
     out.push(quit(if s.screen != .Inbox { 1 } else { 7 }))
     if s.live && s.screen != .SignIn { out.push(sign_out()) }
+    update_entries(s, mut out)
 }
 
 /// The keyboard's version of what a pointer message does: the same thing at the cursor.

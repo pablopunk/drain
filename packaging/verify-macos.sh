@@ -62,8 +62,31 @@ for _ in $(seq 60); do
   [ "$(cat "$app/Contents/Resources/VERSION")" != v99.0.0 ] || break
   sleep 1
 done
-screencapture -x "$dist/macos-arm64-sign-in.png"
-kill "$drain" "$server2" 2>/dev/null || true
 [ "$(cat "$app/Contents/Resources/VERSION")" = v99.0.0 ] || {
   echo "drain did not update itself"; cat "$work/home/.cache/drain/update.log" "$work/drain2.log" "$work/server2.log"; exit 1; }
 echo "updated to v99.0.0"
+
+echo "== restart into the installed version"
+# The window reads the installed version every few seconds.
+sleep 8
+screencapture -x "$dist/macos-arm64-sign-in.png"
+running() { pgrep -f 'drain\.app/Contents/MacOS/drain$' || true; }
+echo "running: $(running)"
+if osascript -e 'tell application "System Events" to set frontmost of (first process whose unix id is '"$drain"') to true' \
+  -e 'delay 1' -e 'tell application "System Events" to keystroke ":"' -e 'delay 1' \
+  -e 'tell application "System Events" to keystroke "restart"' -e 'delay 1' \
+  -e 'tell application "System Events" to key code 36'; then
+  sleep 8
+  screencapture -x "$dist/macos-arm64-restarted.png"
+  now=$(running)
+  echo "running: $now"
+  if kill -0 "$drain" 2>/dev/null || [ -z "$now" ]; then
+    echo "drain did not restart"; cat "$work/drain2.log"; exit 1
+  fi
+  echo "restarted: process $drain is gone, $now runs $app"
+  kill $now
+else
+  echo "could not send keys; the restart was not checked"
+  kill "$drain"
+fi
+kill "$server2" 2>/dev/null || true

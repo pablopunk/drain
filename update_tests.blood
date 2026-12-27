@@ -1,0 +1,101 @@
+namespace drain
+
+/// Types `query` into the palette and runs the first line.
+priv fn run(mut s: State, query: str) {
+    let w = scene()
+    press(mut w, mut s, ui.KeyIn.Char { ch: ':' }, ui.Mods { shift: true })
+    s.query = query.clone()
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+}
+
+test "the status file is read strictly" {
+    assert drain.update.parse("downloading v0.0.4\n") == .Some(.Downloading("v0.0.4"))
+    assert drain.update.parse("installing v0.0.4\n") == .Some(.Installing("v0.0.4"))
+    assert drain.update.parse("installed v10.0.0\n") == .Some(.Installed("v10.0.0"))
+    assert drain.update.parse("off\n") == .Some(.Off)
+    assert drain.update.parse("busy\n") == .Some(.Busy)
+    assert drain.update.parse("failed checksum\n") == .Some(.Failed("checksum"))
+    for bad in ["", "off", "installed v0.0.4", "installed 0.0.4\n", "installed v0.04\n", "installed v0.0.4 x\n", "failed because\n", "Downloading drain v0.0.4...\n", "off\nbusy\n"] {
+        assert drain.update.parse(bad).is_none()
+    }
+}
+
+test "versions compare by their numbers" {
+    assert drain.update.newer("v0.0.10", "v0.0.9")
+    assert drain.update.newer("v1.0.0", "v0.9.9")
+    assert !drain.update.newer("v0.0.3", "v0.0.3")
+    assert !drain.update.newer("v0.0.2", "v0.0.3")
+    assert !drain.update.newer("", "v0.0.3")
+    assert !drain.update.newer("v01.0.0", "v0.0.3")
+}
+
+test "a restart starts what is installed, not the release that is running" {
+    let dir = "/h/.local/lib/drain/releases/v0.0.3-abc"
+    assert drain.update.program_path(dir, .Linux) == "/h/.local/lib/drain/current/drain"
+    assert drain.update.version_path(dir, .Linux) == "/h/.local/lib/drain/current/VERSION"
+    let app = "/h/Applications/drain.app/Contents/MacOS"
+    assert drain.update.program_path(app, .MacOs) == "$app/drain"
+    assert drain.update.version_path(app, .MacOs) == "/h/Applications/drain.app/Contents/Resources/VERSION"
+    for build in ["", "/home/me/drain"] {
+        assert drain.update.program_path(build, .Linux).is_empty()
+        assert drain.update.version_path(build, .Linux).is_empty()
+    }
+}
+
+test "each result of a check is said, and only a newer version is ready" {
+    let u = drain.update.Update { checking: true }
+    assert !drain.update.take(mut u, .Downloading("v0.0.4"), "v0.0.3")
+    assert u.said == "Downloading drain v0.0.4…"
+    assert !drain.update.take(mut u, .Installing("v0.0.4"), "v0.0.3")
+    assert drain.update.take(mut u, .Installed("v0.0.3"), "v0.0.3")
+    assert u.said == "drain is up to date (v0.0.3)" && u.ready.is_empty()
+    assert drain.update.take(mut u, .Installed("v0.0.4"), "v0.0.3")
+    assert u.said == "drain v0.0.4 is ready, restart to use it" && u.ready == "v0.0.4"
+    assert drain.update.take(mut u, .Failed("offline"), "v0.0.3")
+    assert u.said == "Update failed: can't reach GitHub"
+    assert drain.update.take(mut u, .Off, "v0.0.3")
+    assert u.said == "Updates are off"
+    assert drain.update.take(mut u, .Busy, "v0.0.3")
+    assert u.said == "An update is already running"
+}
+
+test "the palette checks for updates, and the demo stays off the network" {
+    let s = State { inbox: drain.fake.inbox() }
+    run(mut s, "check for updates")
+    assert !s.palette && s.update.asked && s.update.said == "Checking for updates…"
+    let demo = State { inbox: drain.fake.inbox(), demo: true }
+    run(mut demo, "check for updates")
+    assert !demo.update.asked && demo.update.said == "Updates are off in the demo"
+}
+
+test "restart is offered once a new version is installed, and only then asked for" {
+    let s = State { inbox: drain.fake.inbox() }
+    assert find(context(s), .Restart).is_none()
+    assert find(context(s), .CheckUpdate).is_some()
+    run(mut s, "restart drain")
+    assert !s.update.restart
+    s.palette = false
+    s.update.ready = "v0.0.4"
+    // A second install would delete the release that is running, so no more checks.
+    run(mut s, "check for updates")
+    assert !s.update.asked && s.update.said == "drain v0.0.4 is ready, restart to use it"
+    run(mut s, "restart drain")
+    assert s.update.restart && s.update.said == "Restarting…"
+}
+
+test "a change Gmail refuses calls the restart off" {
+    let s = State { inbox: drain.fake.inbox(), update: drain.update.Update { ready: "v0.0.4", restart: true } }
+    let w = scene()
+    press(mut w, mut s, ui.KeyIn.Char { ch: 'e' }, ui.Mods {})
+    apply_event(mut s, .ApplyFailed("no network"))
+    assert !s.update.restart && s.alert == "Not saved, change reverted: no network"
+}
+
+test "updates take no key and no room in the footer" {
+    let s = State { inbox: drain.fake.inbox(), update: drain.update.Update { ready: "v0.0.4" } }
+    let acts = actions(s)
+    for msg in [Msg.CheckUpdate, Msg.Restart] {
+        let at = find(acts, msg) ?? 999
+        assert acts[at].keys.is_empty() && !footer(acts, 1000).contains(at)
+    }
+}

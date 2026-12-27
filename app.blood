@@ -59,6 +59,7 @@ pub enum Msg {
     NextTab, PrevTab, TabAt(u64)
     /// `n`: take in the new mails, or try a failed sync again.
     News
+    CheckUpdate, Restart
 }
 
 /// A drag over the checkboxes: where it began, what it sets, and the selection before it.
@@ -156,6 +157,7 @@ pub struct State {
     pub cache_stale: bool = false
     /// Signed out: the loop deletes the cache.
     pub cache_forget: bool = false
+    pub update: drain.update.Update = drain.update.Update {}
     /// What is moving on screen.
     pub anim: drain.anim.Anim = drain.anim.Anim {}
 }
@@ -376,6 +378,8 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             s.saving = false
         }
         .ApplyFailed(why) => {
+            // Restarting would hide that the change was lost.
+            if s.update.restart { s.update.restart = false; s.update.said = "" }
             let n = s.inbox.revert()
             s.saving = false
             s.note = ""
@@ -521,6 +525,16 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     close_hints(mut s)
     if msg == .Palette {
         open_palette(mut s, mut cmds)
+        return
+    }
+    if msg == .CheckUpdate {
+        s.alert = ""
+        drain.update.ask(mut s.update, s.demo)
+        return
+    }
+    if msg == .Restart {
+        s.alert = ""
+        drain.update.ask_restart(mut s.update)
         return
     }
     if msg == .RefreshInbox {
@@ -1017,10 +1031,14 @@ priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
     let accent = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
     let line = footer_cells(w)
     let target = link_target(s)
+    // What was just asked about an update; the user's asking cleared any older alert.
+    let said = s.alert.is_empty() && !s.update.said.is_empty()
     let note = if !target.is_empty() {
         target.clone()
     } else if !s.alert.is_empty() {
         s.alert.clone()
+    } else if said {
+        s.update.said.clone()
     } else if s.screen == .Inbox && s.inbox.can_undo() && !s.note.is_empty() {
         s.note.clone()
     } else if s.screen == .Inbox && s.syncing {
@@ -1028,10 +1046,12 @@ priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
     } else {
         ""
     }
+    // An installed update is noted quietly until the restart.
+    let ready = if !said && target.is_empty() && !s.update.ready.is_empty() { "${s.update.ready} ready · : restart" } else { "" }
     let ai_note = if s.screen == .Inbox { drain.ai.footer(s.ai) } else { "" }
     // The keys give way to the messages, but only so far.
     // Where a link goes matters more than the keys, which give it all the room it needs.
-    let hint_cells = if target.is_empty() { key_cells(line, note.len() + ai_note.len()) }
+    let hint_cells = if target.is_empty() { key_cells(line, note.len() + ready.len() + ai_note.len()) }
         else { std.num.max(line.saturating_sub(note.len() + 5), 12) }
     let wide: u64 = 0
     for i in footer(acts, hint_cells) { wide += acts[i].cap.len() + acts[i].what.len() + 3 }
@@ -1039,10 +1059,17 @@ priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
     v.row("foot", ui.Box { h: .Fixed(FOOTER_H), align: .Center, gap: 18.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
         let used: u64 = 0
         if !note.is_empty() {
+            // Spare cells for the multi-byte `…` and `·`, so the restart hint stays whole.
+            let held = if ready.is_empty() { 0 } else { ready.len() + 5 }
             // A little short of the room: an address that wraps would hide its end.
-            let note = if target.is_empty() { fit(note, room) } else { drain.links.shown(note, room.saturating_sub(3)) }
+            let note = if target.is_empty() { fit(note, room.saturating_sub(held)) } else { drain.links.shown(note, room.saturating_sub(3)) }
             used = note.len() + 3
-            v.text("note", note, if !target.is_empty() { text } else if !s.alert.is_empty() { accent } else if s.syncing { muted } else { text })
+            v.text("note", note, if !target.is_empty() { text } else if !s.alert.is_empty() { accent } else if s.syncing && !said { muted } else { text })
+        }
+        if !ready.is_empty() {
+            let ready = fit(ready, room.saturating_sub(used))
+            used += ready.len() + 3
+            v.text("update", ready, muted)
         }
         if !ai_note.is_empty() && target.is_empty() { v.text("ai", fit(ai_note, if room > used { room - used } else { 0 }), muted) }
         v.space()

@@ -11,6 +11,7 @@
 #   --version vX.Y.Z  install that release
 #   --uninstall       remove drain; settings and cache stay
 #   --update          install a newer release, if there is one (run by drain itself)
+#   --status FILE     with --update, keep FILE saying how it goes, for drain to show
 #   --from DIR        install a package built by bin/package
 set -eu
 
@@ -23,21 +24,31 @@ tmp=""
 stage=""
 lockdir=""
 log=""
+status_file=""
+reason=other
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'drain: %s\n' "$*" >&2; }
 die() { warn "$*"; exit 1; }
 
+# One line for drain to read, never half written.
+report() {
+  [ -n "$status_file" ] || return 0
+  mkdir -p "$(dirname "$status_file")"
+  printf '%s\n' "$*" >"$status_file.$$" && mv -f "$status_file.$$" "$status_file"
+}
+
 cleanup() {
   status=$?
+  [ "$status" = 0 ] || report "failed $reason"
   [ -z "$tmp" ] || rm -rf "$tmp"
   [ -z "$stage" ] || rm -rf "$stage"
   [ -z "$lockdir" ] || rm -rf "$lockdir"
   # A background update leaves its output behind only when it failed.
-  if [ -n "$log" ] && [ -f "$log.new" ]; then
-    if [ "$status" = 0 ]; then rm -f "$log.new" "$log"; else
-      { echo "Update failed:"; cat "$log.new"; } >"$log"
-      rm -f "$log.new"
+  if [ -n "$log" ] && [ -f "$log.$$" ]; then
+    if [ "$status" = 0 ]; then rm -f "$log.$$" "$log"; else
+      { echo "Update failed:"; cat "$log.$$"; } >"$log"
+      rm -f "$log.$$"
     fi
   fi
 }
@@ -124,6 +135,7 @@ sha256_of() {
 # Downloads release $1 for this machine, checks it, and unpacks it into $tmp/files.
 download() {
   asset=drain-$target.tar.gz
+  reason=download
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/drain-install.XXXXXXXX")
   fetch -o "$tmp/SHA256SUMS" "$releases/download/$1/SHA256SUMS" ||
     die "release $1 has no SHA256SUMS; it can't be installed this way."
@@ -131,7 +143,9 @@ download() {
   [ "${#want}" = 64 ] || die "release $1 has no $asset"
   say "Downloading drain $1 for $target..."
   fetch -o "$tmp/$asset" "$releases/download/$1/$asset" || die "couldn't download $asset"
+  reason=checksum
   [ "$(sha256_of "$tmp/$asset")" = "$want" ] || die "$asset doesn't match its SHA-256; nothing was changed."
+  reason=release
   tar -tzf "$tmp/$asset" >"$tmp/names" || die "$asset is not a readable archive"
   if grep -Eq '^/|(^|/)\.\.(/|$)' "$tmp/names"; then die "$asset has unsafe paths; nothing was changed."; fi
   if tar -tvzf "$tmp/$asset" | grep -Evq '^[-d]'; then die "$asset has links or special files; nothing was changed."; fi
@@ -180,6 +194,9 @@ lock() {
     if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
       rm -rf "$dir"
     elif [ "$mode" = update ]; then
+      # The other one keeps the log: leave it as it is.
+      report busy
+      rm -f "$log.$$"
       exit 0
     else
       die "another drain install is running (if not, remove $dir)"
@@ -291,8 +308,11 @@ uninstall() {
 
 # Run by the installed drain: stays quiet, and leaves alone anything it can't better.
 update() {
-  [ "${DRAIN_NO_UPDATE:-}" != 1 ] && [ -z "${DRAIN_FAKE:-}" ] || return 0
-  [ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/drain/no-update" ] || return 0
+  if [ "${DRAIN_NO_UPDATE:-}" = 1 ] || [ -n "${DRAIN_FAKE:-}" ] ||
+    [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/drain/no-update" ]; then
+    report off
+    return 0
+  fi
   # A terminal closing must not stop an install half way.
   trap '' HUP INT
   self=$(cd "$(dirname "$0")" && pwd -P)
@@ -307,19 +327,27 @@ update() {
   cache=${XDG_CACHE_HOME:-$HOME/.cache}/drain
   mkdir -p "$cache"
   log=$cache/update.log
-  exec >"$log.new" 2>&1
+  exec >"$log.$$" 2>&1
 
   lock
   # Another launch may have updated while this one waited to start.
   if [ "$os" = linux ]; then current=$(cat "$prefix/lib/drain/current/VERSION"); else
     current=$(cat "$apps/drain.app/Contents/Resources/VERSION")
   fi
+  reason=offline
   latest=$(latest_version)
-  is_newer "$latest" "$current" || return 0
+  if ! is_newer "$latest" "$current"; then
+    report "installed $current"
+    return 0
+  fi
+  reason=system
   [ "$os" != linux ] || check_glibc
+  report "downloading $latest"
   download "$latest"
   check_version "$latest"
+  report "installing $latest"
   "install_$os" "$tmp/files" "$latest"
+  report "installed $latest"
 }
 
 # The package in $tmp/files must be the release it was downloaded as.
@@ -336,6 +364,7 @@ main() {
       --update) mode=update ;;
       --uninstall) mode=uninstall ;;
       --version) [ $# -ge 2 ] || die "--version needs a release, like v0.0.3"; wanted=$2; shift ;;
+      --status) [ $# -ge 2 ] || die "--status needs a file"; status_file=$2; shift ;;
       --from) [ $# -ge 2 ] || die "--from needs a directory"; from=$2; shift ;;
       -h | --help) say "usage: install.sh [--version vX.Y.Z] [--uninstall]"; return 0 ;;
       *) die "unknown option $1" ;;

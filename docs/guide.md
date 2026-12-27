@@ -69,7 +69,7 @@ sudo apparmor_parser -r /etc/apparmor.d/drain-html-reader
 
 ### Updates
 
-On a normal launch drain checks the latest release in the background. A newer one is downloaded, checked against its SHA-256 and swapped in, keeping the one before; it starts on your next launch. A failed update leaves the installed version alone and says why in `~/.cache/drain/update.log`. GitHub receives the request, but no mail data. The checksum comes from the same release, so it protects the download, not against a tampered release. Set `DRAIN_NO_UPDATE=1` or create `~/.config/drain/no-update` to turn updates off; `--fake` never checks.
+On a normal launch, and every 6 hours while it stays open, drain checks the latest release in the background. A newer one is downloaded, checked against its SHA-256 and swapped in, keeping the one before. The footer then says it is ready: it starts on your next launch, or right away with **Restart drain** in the command palette (`:`), once your pending changes are saved. **Check for updates** there checks now and says how it went. A failed update leaves the installed version alone and says why in `~/.cache/drain/update.log`. A build run from the checkout has no updater. GitHub receives the request, but no mail data. The checksum comes from the same release, so it protects the download, not against a tampered release. Set `DRAIN_NO_UPDATE=1` or create `~/.config/drain/no-update` to turn updates off; `--fake` never checks.
 
 ## Building from source
 
