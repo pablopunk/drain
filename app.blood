@@ -967,7 +967,7 @@ priv fn tabs(s: State, acts: Vec<Action>, mut v: ui.View<Msg>) {
     let view_off = v.style(ui.Style { color: .Some(p.text), font: mono })
     let cat_on = v.style(ui.Style { color: .Some(p.muted), font: bold })
     let cat_off = v.style(ui.Style { color: .Some(p.muted), font: mono })
-    let quiet = v.style(ui.Style { color: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.65)), font: mono })
+    let quiet = v.style(ui.Style { color: .Some(drain.theme.readable(ui.Color.over_srgb(p.bg, p.muted, 0.65), p.bg)), font: mono })
     let divider = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.6)) })
     let hover = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.12)), radius: std.num.min(5.0, s.radius) })
     let counts = drain.ai.counts(s.ai, s.inbox)
@@ -1034,7 +1034,7 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
     let bold = ui.Font.sized(TEXT_PT, FACE_MONO_BOLD)
     let text = v.style(ui.Style { color: .Some(p.text), font: mono })
     let strong = v.style(ui.Style { color: .Some(p.text), font: bold })
-    let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
+
     let at_cursor = v.style(ui.Style { bg: .Some(p.selected()) })
     let chosen = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.10)) })
     let chosen_cursor = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.28)) })
@@ -1048,8 +1048,9 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
     let cols = cells(list_w - 80.0 - AVATAR - 14.0, TEXT_PT)
     let chip = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.3)), radius: std.num.min(5.0, s.radius) })
     let tag_text = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(11.0, FACE_MONO_BOLD) })
-    let quiet_tile = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.14)), radius: std.num.min(5.0, s.radius) })
-    let quiet_tag = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.0, FACE_MONO_BOLD) })
+    let tag_bg = ui.Color.over_srgb(p.bg, p.muted, 0.14)
+    let quiet_tile = v.style(ui.Style { bg: .Some(tag_bg), radius: std.num.min(5.0, s.radius) })
+    let quiet_tag = v.style(ui.Style { color: .Some(drain.theme.readable(p.muted, tag_bg)), font: ui.Font.sized(11.0, FACE_MONO_BOLD) })
     v.row("body", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
       v.stack("layers", ui.Box { w: .Fixed(list_w), h: .Fixed(h) }) { mut v =>
         drain.anim.highlight(mut v, s, list_w, h)
@@ -1061,6 +1062,9 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                 // A ticked row is opaque, so it has to draw its own highlight at once.
                 let here = !e.gone && i == s.inbox.cursor && (!gliding || m.selected)
                 let row = if here && m.selected { chosen_cursor } else if here { at_cursor } else if m.selected { chosen } else { hover }
+                let background = if m.selected { ui.Color.over_srgb(p.bg, p.accent, if here { 0.28 } else { 0.10 }) }
+                    else if here || gliding { p.selected() } else { ui.Color.over_srgb(p.bg, p.muted, 0.12) }
+                let muted = v.style(ui.Style { color: .Some(drain.theme.readable(p.muted, background)), font: mono })
                 let row = drain.anim.dress(mut v, s, row, e)
                 v.row_ix(m.id, ui.Box { h: .Fixed(ROW_H * e.k), style: row }) { mut v =>
                     if e.dx > 0.0 { v.spacer("slide", .Fixed(e.dx), .Fixed(1.0)) }

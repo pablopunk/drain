@@ -59,9 +59,7 @@ pub fn parse(text: str) -> Palette {
         }
     }
     p.surface = lighter ?? ui.Color.over_srgb(p.bg, p.text, 0.05)
-    // Light themes pick `muted` for borders and disabled text; on a pale background it is too
-    // faint for the glimpse line, so pull it toward the text color.
-    if p.light { p.muted = ui.Color.over_srgb(p.muted, p.text, 0.5) }
+    p.muted = readable(p.muted, p.bg)
     p
 }
 
@@ -110,4 +108,25 @@ const HUES: [str; 8] = ["#4f9be8", "#e0894a", "#6fb35f", "#c96fd0", "#e06470", "
 /// on light and dark themes alike.
 pub fn category_color(p: Palette, id: str) -> ui.Color {
     ui.Color.over_srgb(p.muted, hex(HUES[hue_index(id)]) ?? p.muted, 0.7)
+}
+
+priv fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let x = luminance(a) + 0.05
+    let y = luminance(b) + 0.05
+    std.num.max(x, y) / std.num.min(x, y)
+}
+
+/// Keep the theme's color where possible, moving it toward black or white only as needed.
+pub fn readable(fg: ui.Color, bg: ui.Color) -> ui.Color {
+    if contrast(fg, bg) >= 4.5 { return fg }
+    let black = ui.Color.from_rgb(0x000000, 1.0)
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let target = if contrast(black, bg) > contrast(white, bg) { black } else { white }
+    for i in 1..16u64 {
+        let c = ui.Color.over_srgb(fg, target, i.to_f32() / 16.0)
+        if contrast(c, bg) >= 4.5 { return c }
+    }
+    target
 }

@@ -18,7 +18,7 @@ test "reads quoted, bare and commented colors" {
     assert same(p.bg, ui.Color.from_rgb(0xeff1f5, 1.0))
     assert same(p.text, ui.Color.from_rgb(0x4c4f69, 1.0))
     assert same(p.accent, ui.Color.from_rgb(0x1e66f5, 1.0))
-    assert same(p.muted, ui.Color.over_srgb(ui.Color.from_rgb(0xacb0be, 1.0), p.text, 0.5))
+    assert contrast(p.muted, p.bg) >= 4.5
     assert same(p.surface, ui.Color.from_rgb(0xdce0e8, 1.0))
 }
 
@@ -41,4 +41,14 @@ test "hex takes both cases" {
     assert hex("#FFd60a").is_some()
     assert hex("ffd60a").is_none()
     assert hex("#ffd60g").is_none()
+}
+
+test "dark and light themes keep secondary text readable on selected rows" {
+    let dark = parse("background = \"#0d101b\"\nmuted = \"#282e48\"\naccent = \"#75f595\"")
+    let light = parse("mode = \"light\"\nbackground = \"#eeeeee\"\nmuted = \"#c0c0c0\"")
+    for p in [dark, light] {
+        assert contrast(p.muted, p.bg) >= 4.5
+        let picked = ui.Color.over_srgb(p.bg, p.accent, 0.28)
+        assert contrast(readable(p.muted, picked), picked) >= 4.5
+    }
 }

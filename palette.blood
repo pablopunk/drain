@@ -166,7 +166,7 @@ priv fn command_panel(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, list: Ve
     let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
     let text = v.style(ui.Style { color: .Some(p.text), font: mono })
     let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
-    let faint = v.style(ui.Style { color: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.6)), font: mono })
+    let faint = v.style(ui.Style { color: .Some(drain.theme.readable(ui.Color.over_srgb(p.bg, p.muted, 0.6), p.selected())), font: mono })
     let accent = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
     let at_cursor = v.style(ui.Style { bg: .Some(p.selected()) })
     let hover = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.12)) })
