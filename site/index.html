@@ -8,46 +8,29 @@
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
-<header>
-<img class="icon" src="icon.svg" width="96" height="96" alt="drain icon">
-<h1>drain</h1>
-<p class="tagline">Keyboard-first email</p>
-<nav><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a><a href="https://github.com/pablopunk/drain">Source code</a></nav>
+<body class="landing">
+<header class="landing-header">
+  <a class="brand" href="/" aria-label="drain home"><img src="icon.svg" width="48" height="48" alt=""><span>drain</span></a>
+  <nav aria-label="Main navigation"><a href="https://github.com/pablopunk/drain">GitHub</a></nav>
 </header>
-
 <main>
-<p>drain is a desktop email client for getting through your inbox with the keyboard. Move through mail, select many messages at once, archive them or mark them read or unread, and undo if you change your mind.</p>
-
-<p class="note">drain is an early prototype. Connect a Gmail account with your own Google desktop OAuth client, or try a made-up inbox with <code>drain --fake</code>.</p>
-
-<img class="shot" src="screenshot.png" width="960" height="720" alt="drain showing a list of example emails with sender icons, checkboxes and a row of keyboard shortcuts">
-
-<p>Formatted email is shown inside the reader, with scripts and remote resources blocked.</p>
-<img class="shot" src="inline-html.png" width="960" height="720" alt="A formatted example email inside the drain reader">
-
-<p>Drain syncs the inbox in the background every two minutes. Press <kbd>Ctrl</kbd>+<kbd>R</kbd> to refresh on demand.</p>
-
-<h2>Keys</h2>
-<p><kbd>j</kbd> <kbd>k</kbd> move · <kbd>x</kbd> select · <kbd>J</kbd> <kbd>K</kbd> extend · <kbd>s</kbd> same sender · <kbd>Ctrl+A</kbd> all · <kbd>e</kbd> archive · <kbd>r</kbd> read · <kbd>u</kbd> undo · <kbd>Enter</kbd> open · <kbd>?</kbd> all keys</p>
-
-<h2>What drain does with your Gmail</h2>
-<p>drain asks for one Google permission, <code>gmail.modify</code>, and uses it to:</p>
-<ul>
-<li>list your inbox and show each message's sender, subject, date and text;</li>
-<li>archive messages (remove the Inbox label);</li>
-<li>mark messages read or unread;</li>
-<li>undo those actions.</li>
-</ul>
-<p>drain runs on your computer and talks to the Gmail API directly. There is no drain server: drain does not store or transmit your Gmail data on any server operated by its developer. No ads, no analytics, no telemetry.</p>
-<p>Two features involve other parties, both described in the <a href="/privacy">privacy policy</a>: sender icons are fetched from each sender's website, and optional AI categories (off by default) use your own OpenRouter account.</p>
-<p>drain's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
-
-<h2>Get it</h2>
-<p>Source and Linux build instructions are on <a href="https://github.com/pablopunk/drain">GitHub</a>. Installed builds check GitHub for newer stable source releases and build them locally; you can turn updates off.</p>
+  <section class="hero">
+    <p class="eyebrow">EMAIL, AT YOUR PACE</p>
+    <h1>Clear your inbox<br>with your keyboard.</h1>
+    <p class="intro">drain is a desktop email client for moving through mail, selecting messages, and getting back to what matters.</p>
+    <div class="actions"><a class="button" href="https://github.com/pablopunk/drain#install">Install on Linux</a><a href="https://github.com/pablopunk/drain">View on GitHub &rarr;</a></div>
+    <p class="availability">Early prototype · Gmail or a demo inbox · Linux</p>
+  </section>
+  <figure class="preview">
+    <img src="screenshot.png" width="960" height="720" alt="drain showing a demo inbox with keyboard shortcuts">
+    <figcaption>A quieter inbox, ready for your next move.</figcaption>
+  </figure>
+  <section class="details" aria-label="About drain">
+    <div><h2>Made for momentum</h2><p>Navigate, select, archive, mark read and undo without leaving the keyboard. Your inbox syncs in the background; press <kbd>Ctrl</kbd> + <kbd>R</kbd> to refresh.</p></div>
+    <div><h2>Runs on your computer</h2><p>Connect Gmail with your own Google desktop OAuth client, or try <code>drain --fake</code>. Installed builds check for stable updates, which you can turn off. See the <a href="https://github.com/pablopunk/drain#install">install instructions</a> for requirements.</p></div>
+  </section>
+  <p class="privacy-summary">drain connects directly to Gmail and has no developer-operated mail server. Sender icons and optional AI categories involve third parties; see the <a href="/privacy">privacy policy</a>. drain's use and transfer of Google API data adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including Limited Use requirements.</p>
 </main>
-<footer>
-<p><a href="/">drain</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a><a href="https://github.com/pablopunk/drain">Source code</a></p>
-</footer>
+<footer><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a><a href="https://github.com/pablopunk/drain">GitHub</a></footer>
 </body>
 </html>
