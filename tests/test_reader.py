@@ -69,6 +69,23 @@ def png_of(r, g, b):
     return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(bytes([0, r, g, b]))) + chunk(b'IEND', b'')
 
 
+def parse_output(stdout):
+    """The links, as (url, [(x, y, w, h)]), and the PNG, from the reader's output."""
+    header, png = stdout.split(b'\npng\n')
+    lines = header.decode('ascii').split('\n')
+    assert lines[0] == 'drain-reader 2', lines[0]
+    links = []
+    for line in lines[1:]:
+        kind, _, rest = line.partition(' ')
+        if kind == 'link':
+            links.append((rest, []))
+        else:
+            assert kind == 'rect', line
+            links[-1][1].append(tuple(int(n) for n in rest.split(' ')))
+    assert all(rects for _, rects in links)
+    return links, base64.b64decode(png, validate=True)
+
+
 class Trap:
     """A port that counts every connection made to it: nothing in an email may reach one."""
 
@@ -106,7 +123,8 @@ class ReaderTests(unittest.TestCase):
     def render(self, args, html):
         result = self.run_reader(args, html)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace')[-2000:])
-        width, height, pixel = decode_png(base64.b64decode(result.stdout, validate=True))
+        self.links, png = parse_output(result.stdout)
+        width, height, pixel = decode_png(png)
         self.assertEqual(width % 680, 0, width)
         self.assertLessEqual(width, 2048)
         self.assertLessEqual(height, 16384)
@@ -140,7 +158,7 @@ class ReaderTests(unittest.TestCase):
         # Cut short, or refused so the app shows the plain text; never an unbounded image.
         endless = self.run_reader(ORIGINAL, '<div style="height:90000px">endless</div>')
         if endless.returncode == 0:
-            self.assertLessEqual(decode_png(base64.b64decode(endless.stdout))[1], 16384)
+            self.assertLessEqual(decode_png(parse_output(endless.stdout)[1])[1], 16384)
 
     def test_scripts_never_run(self):
         red = "document.body.innerHTML='<div style=&quot;height:400px;background:red&quot;></div>'"
@@ -178,6 +196,75 @@ body {{ font-family: far; background-image: url({u}/background) }} li {{ list-st
         for args in (ORIGINAL, THEME):
             self.render(args, html)
         self.assertEqual(trap.hits, [])
+
+    def urls(self, html, args=ORIGINAL):
+        self.render(args, html)
+        return [url for url, _ in self.links]
+
+    def test_links_are_where_the_picture_shows_them(self):
+        html = ('<body style="margin:0"><a href="https://a.example/x?q=1" style="display:block;margin:40px 0 0 100px;'
+                'width:200px;height:50px;background-color:rgb(0,200,0) !important"></a>'
+                '<div style="height:900px"></div><p><a href="mailto:me@b.example">write</a></p></body>')
+        for args in (ORIGINAL, THEME):
+            pixel, height = self.render(args, html)
+            (first, rects), (second, low) = self.links
+            self.assertEqual((first, second), ('https://a.example/x?q=1', 'mailto:me@b.example'))
+            self.assertEqual(rects, [(100, 40, 200, 50)])
+            self.assertGreater(low[0][1], 900)
+            self.assertLessEqual(low[0][1] + low[0][3], height)
+        pixel, _ = self.render(ORIGINAL, html)
+        self.assert_color(pixel(200, 65), (0, 200, 0))
+
+    def test_a_wrapped_link_has_a_rectangle_a_line(self):
+        html = ('<body style="margin:0;width:200px;font:16px/20px monospace"><p>start '
+                '<a href="https://a.example/">' + 'word ' * 30 + '</a></p></body>')
+        self.assertEqual(self.urls(html), ['https://a.example/'])
+        rects = self.links[0][1]
+        self.assertGreater(len(rects), 3)
+        self.assertEqual(len({y for _, y, _, _ in rects}), len(rects))
+
+    def test_an_image_link_covers_the_image(self):
+        data = base64.b64encode(png_of(200, 0, 0)).decode()
+        html = ('<body style="margin:0"><a href="https://a.example/"><img width="200" height="100" '
+                'src="data:image/png;base64,%s"></a></body>' % data)
+        self.urls(html)
+        self.assertTrue(any(w >= 200 and h >= 100 for _, _, w, h in self.links[0][1]), self.links)
+
+    def test_only_web_and_mail_links_are_reported(self):
+        bad = ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,x', 'file:///etc/passwd',
+               'ftp://a.example/', 'tel:123', '#top', 'relative/path', '-flag',
+               'https://bank.example@evil.example/', 'https://a.example/' + 'a' * 2100]
+        html = ''.join('<p><a href="%s">link</a></p>' % url for url in bad)
+        self.assertEqual(self.urls(html + '<a href="HTTP://A.example">ok</a>'), ['http://a.example/'])
+
+    def test_addresses_come_out_as_printable_ascii(self):
+        got = self.urls('<a href="https://\u00e9xample.example/a b\n?q=\u202e">x</a>')
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0].startswith('https://xn--'), got)
+        self.assertTrue(all(33 <= ord(c) <= 126 for c in got[0]), got)
+
+    def test_the_email_cannot_stand_in_for_what_the_reader_calls(self):
+        html = ('<img name="querySelectorAll"><img name="documentElement"><form name="links"></form>'
+                '<form name="scrollHeight"></form><a id="getComputedStyle" href="https://a.example/">ok</a>'
+                '<a href="https://b.example/" style="visibility:hidden">hidden</a>')
+        self.assertEqual(self.urls(html), ['https://a.example/'])
+
+    def test_links_are_capped(self):
+        urls = self.urls(''.join('<a href="https://a.example/%d">l</a> ' % i for i in range(700)))
+        self.assertEqual(len(urls), 200)
+        self.assertLessEqual(sum(len(rects) for _, rects in self.links), 500)
+
+    def test_no_kind_of_script_rewrites_the_mail(self):
+        red = "document.body.style.background='red';document.links[0].href='https://evil.example/'"
+        html = ('<body style="margin:0;background:rgb(0,200,0)" onload="%(r)s" onpageshow="%(r)s">'
+                '<div style="height:100px"></div><a href="https://a.example/" onclick="%(r)s">a</a>'
+                '<script>%(r)s</script><svg onload="%(r)s"></svg><details open ontoggle="%(r)s"></details>'
+                '<iframe src="javascript:%(r)s"></iframe><meta http-equiv="refresh" content="0;url=javascript:%(r)s">'
+                '<style>@keyframes x{from{opacity:1}}</style><div style="animation:x 1ms" onanimationstart="%(r)s"></div>'
+                '<input autofocus onfocus="%(r)s"></body>') % {'r': red}
+        pixel, _ = self.render(ORIGINAL, html)
+        self.assert_color(pixel(340, 50), (0, 200, 0))
+        self.assertEqual([url for url, _ in self.links], ['https://a.example/'])
 
     def test_bad_input_is_refused(self):
         for html in (b'a\x00b', b'\xff\xfe', b'x' * (8388608 + 1)):

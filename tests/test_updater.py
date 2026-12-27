@@ -21,6 +21,8 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 INSTALL = REPO / 'install.sh'
+# The updater v0.0.3 installed: what brings those copies to the next release.
+OLD_INSTALL = REPO / 'tests/fixtures/install-v0.0.3.sh'
 LINUX = sys.platform == 'linux'
 MACHINE = {'x86_64': 'x86_64', 'amd64': 'x86_64', 'aarch64': 'arm64', 'arm64': 'arm64'}[os.uname().machine]
 TARGET = f'linux-{MACHINE}' if LINUX else 'macos-arm64'
@@ -48,25 +50,40 @@ def archive(files, extra=()):
     return out.getvalue()
 
 
-def linux_package(version, starts=True, extra=()):
+def linux_package(version, starts=True, extra=(), updater=INSTALL):
     return archive({
         'drain/drain': program(version, starts),
         'drain/drain-html-reader': script(f'echo reader {version}'),
-        'drain/drain-update.sh': INSTALL.read_text(),
+        'drain/drain-update.sh': updater.read_text(),
         'drain/drain.desktop': (REPO / 'share/drain.desktop').read_text(),
         'drain/drain.svg': '<svg/>',
         'drain/VERSION': version + '\n',
     }, extra)
 
 
-def mac_package(version, starts=True):
+def mac_package(version, starts=True, updater=INSTALL):
     return archive({
         'drain.app/Contents/Info.plist': (REPO / 'share/Info.plist').read_text(),
         'drain.app/Contents/MacOS/drain': program(version, starts),
         'drain.app/Contents/MacOS/drain-html-reader': script('exit 0'),
-        'drain.app/Contents/Resources/drain-update.sh': INSTALL.read_text(),
+        'drain.app/Contents/Resources/drain-update.sh': updater.read_text(),
         'drain.app/Contents/Resources/VERSION': version + '\n',
     })
+
+
+def next_release(path, version_file):
+    """The archive at `path` renumbered as v99.0.0, so an older drain takes it."""
+    if not path:
+        return None
+    out = io.BytesIO()
+    with tarfile.open(path) as old, tarfile.open(fileobj=out, mode='w:gz') as new:
+        for member in old:
+            data = old.extractfile(member).read() if member.isfile() else None
+            if member.name.removeprefix('./') == version_file:
+                data = b'v99.0.0\n'
+                member.size = len(data)
+            new.addfile(member, None if data is None else io.BytesIO(data))
+    return out.getvalue()
 
 
 class Releases:
@@ -281,6 +298,90 @@ class LinuxTests(Case):
         self.assertEqual(self.update().returncode, 0, self.log())
         self.assertEqual(self.current(), 'v0.0.4')
 
+    def check(self, env=None):
+        """A check by hand: the exit status and what the status file ends up saying."""
+        status = self.home / '.cache/drain/update.status'
+        status.unlink(missing_ok=True)
+        result = self.sh('--update', '--status', str(status), script_path=self.prefix / 'lib/drain/current/drain-update.sh', env=env)
+        self.assertEqual([p.name for p in status.parent.glob('update.status.*')], [])
+        return result.returncode, status.read_text() if status.exists() else ''
+
+    def test_status_up_to_date_and_installed(self):
+        self.install()
+        self.assertEqual(self.check(), (0, 'installed v0.0.3\n'))
+        self.releases.publish('v0.0.4', linux_package('v0.0.4'))
+        self.assertEqual(self.check(), (0, 'installed v0.0.4\n'))
+        self.assertEqual(self.current(), 'v0.0.4')
+        self.assert_no_leftovers()
+
+    def test_status_names_each_step(self):
+        self.install()
+        self.releases.publish('v0.0.4', linux_package('v0.0.4'))
+        seen = self.root / 'seen'
+        self.fake('mv', f'for last; do :; done\ncase $last in *update.status) cat "$2" >>{seen} ;; esac\nexec /bin/mv "$@"')
+        self.assertEqual(self.check()[0], 0)
+        self.assertEqual(seen.read_text(), 'downloading v0.0.4\ninstalling v0.0.4\ninstalled v0.0.4\n')
+
+    def test_status_failures(self):
+        self.install()
+        cases = {
+            'checksum': dict(data=linux_package('v0.0.4'), digest='0' * 64),
+            'release': dict(data=linux_package('v0.0.4', starts=False)),
+            'download': dict(data=linux_package('v0.0.4')),
+        }
+        for reason, case in cases.items():
+            with self.subTest(reason):
+                self.releases.publish('v0.0.4', **case)
+                if reason == 'download':
+                    del self.releases.files[f'/download/v0.0.4/drain-{TARGET}.tar.gz']
+                code, status = self.check()
+                self.assertNotEqual(code, 0)
+                self.assertEqual(status, f'failed {reason}\n')
+                self.assertEqual(self.current(), 'v0.0.3')
+                self.assertIn('Update failed', self.log())
+                self.assert_no_leftovers()
+
+    def test_status_offline(self):
+        self.install()
+        code, status = self.check(env={'DRAIN_RELEASES_URL': 'http://127.0.0.1:1'})
+        self.assertNotEqual(code, 0)
+        self.assertEqual(status, 'failed offline\n')
+
+    def test_status_while_another_installer_runs(self):
+        self.install()
+        lock = self.prefix / 'lib/drain/install.lock'
+        lock.mkdir()
+        (lock / 'pid').write_text(str(os.getpid()))
+        log = self.home / '.cache/drain/update.log'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text('Update failed:\nearlier\n')
+        self.assertEqual(self.check(), (0, 'busy\n'))
+        self.assertEqual(log.read_text(), 'Update failed:\nearlier\n')
+        self.assertEqual([p.name for p in log.parent.glob('update.log.*')], [])
+
+    def test_status_when_updates_are_off(self):
+        self.install()
+        self.releases.requests.clear()
+        self.assertEqual(self.check(env={'DRAIN_NO_UPDATE': '1'}), (0, 'off\n'))
+        config = self.home / '.config/drain'
+        config.mkdir(parents=True)
+        (config / 'no-update').touch()
+        self.assertEqual(self.check(), (0, 'off\n'))
+        self.assertEqual(self.releases.requests, [])
+
+    def test_the_v003_updater_installs_a_package_from_this_tree(self):
+        """The package is this tree's: DRAIN_ARCHIVE names one built by bin/package, otherwise
+        it is put together from the same files."""
+        self.releases.publish('v0.0.3', linux_package('v0.0.3', updater=OLD_INSTALL))
+        self.ok(script_path=OLD_INSTALL)
+        data = next_release(os.environ.get('DRAIN_ARCHIVE'), 'drain/VERSION') or linux_package('v99.0.0')
+        self.releases.publish('v99.0.0', data)
+        self.assertEqual(self.update().returncode, 0, self.log())
+        self.assertEqual(self.current(), 'v99.0.0')
+        self.assertEqual((self.prefix / 'lib/drain/current/drain-update.sh').read_text(), INSTALL.read_text())
+        self.assertIn('drain v', self.run_drain())
+        self.assert_no_leftovers()
+
     def test_uninstall_keeps_settings(self):
         self.install()
         (self.home / '.config/drain').mkdir(parents=True)
@@ -366,6 +467,24 @@ class MacTests(Case):
         self.assertFalse(self.app.exists())
         self.assertFalse((self.prefix / 'bin/drain').exists())
 
+    def test_the_v003_updater_installs_an_app_from_this_tree(self):
+        self.releases.publish('v0.0.3', mac_package('v0.0.3', updater=OLD_INSTALL), target='macos-arm64')
+        self.ok(script_path=OLD_INSTALL)
+        built = None if LINUX else next_release(os.environ.get('DRAIN_ARCHIVE'), 'drain.app/Contents/Resources/VERSION')
+        self.releases.publish('v99.0.0', built or mac_package('v99.0.0'), target='macos-arm64')
+        self.assertEqual(self.update().returncode, 0, self.log())
+        self.assertEqual(self.version(), 'v99.0.0')
+        self.assertEqual((self.app / 'Contents/Resources/drain-update.sh').read_text(), INSTALL.read_text())
+
+    def test_status(self):
+        self.publish('v0.0.3')
+        self.ok()
+        self.publish('v0.0.4')
+        status = self.root / 'status'
+        result = self.sh('--update', '--status', str(status), script_path=self.app / 'Contents/Resources/drain-update.sh')
+        self.assertEqual(result.returncode, 0, self.log())
+        self.assertEqual(status.read_text(), 'installed v0.0.4\n')
+
     def test_a_release_that_does_not_start_leaves_the_old_app(self):
         self.publish('v0.0.3')
         self.ok()
@@ -382,6 +501,14 @@ class MacTests(Case):
         result = self.sh()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('some other app', result.stderr)
+
+
+class FixtureTests(unittest.TestCase):
+    def test_the_v003_updater_is_the_released_one(self):
+        released = subprocess.run(['git', 'show', 'v0.0.3:install.sh'], cwd=REPO, capture_output=True)
+        if released.returncode:
+            self.skipTest('this checkout has no v0.0.3 tag')
+        self.assertEqual(OLD_INSTALL.read_bytes(), released.stdout)
 
 
 class UnsupportedTests(Case):

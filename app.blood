@@ -39,6 +39,9 @@ pub enum Msg {
     Toggle, ExtendDown, ExtendUp, SelectAll, SelectSender
     Archive, Later, Read, Undo
     Open, OpenHtml, Help, Close, Quit
+    // The links of an HTML mail: `f` and its hints, and the pointer on them.
+    Links, LinkKey(u32), LinkNext, LinkPrev, LinkScroll(f32)
+    LinkAt(u64), LinkHover(u64), LinkLeave(u64)
     AttachmentNext, AttachmentAt(u64), AttachmentOpen, AttachmentSave
     Ai(drain.ai.Msg)
     SignIn, CancelSignIn, SignOut, TrySample, LeaveSample, Reload, RefreshInbox, RetrySave
@@ -56,6 +59,7 @@ pub enum Msg {
     NextTab, PrevTab, TabAt(u64)
     /// `n`: take in the new mails, or try a failed sync again.
     News
+    CheckUpdate, Restart
 }
 
 /// A drag over the checkboxes: where it began, what it sets, and the selection before it.
@@ -90,6 +94,16 @@ pub struct State {
     pub html_original: bool = false
     pub html_image: ui.ImageId = ui.ImageId.none()
     pub html_height: f32 = 0.0
+    /// The links in the picture of the HTML mail.
+    pub links: Vec<drain.links.Link> = []
+    /// What has been typed of a hint label, while the hints are up.
+    pub hints: Option<str> = .None
+    /// The link `Tab` is on while the hints are up, and the one under the pointer.
+    pub link_focus: Option<u64> = .None
+    pub link_hover: Option<u64> = .None
+    /// An address the loop hands to the browser, and how far it is to scroll the mail.
+    pub open_url: str = ""
+    pub reader_scroll: f32 = 0.0
     pub attachment_cursor: u64 = 0
     pub demo: bool = false
     /// Guided sample: 1 select, 2 archive, 3 undo, 4 finished.
@@ -151,6 +165,7 @@ pub struct State {
     pub cache_stale: bool = false
     /// Signed out: the loop deletes the cache.
     pub cache_forget: bool = false
+    pub update: drain.update.Update = drain.update.Update {}
     /// What is moving on screen.
     pub anim: drain.anim.Anim = drain.anim.Anim {}
 }
@@ -337,6 +352,7 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             }
         }
         .SearchResults { query, page_token, mails, next_page_token } => search_received(mut s, query, page_token, move mails, next_page_token)
+        .SearchPart { query, page_token, found } => search_part(mut s, query, page_token, move found)
         .SearchFailed { query, page_token, why } => search_failed(mut s, query, page_token, why)
         .Incomplete => s.partial = true
         .Progress(text) => s.status = text
@@ -385,6 +401,8 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             s.saving = false
         }
         .ApplyFailed(why) => {
+            // Restarting would hide that the change was lost.
+            if s.update.restart { s.update.restart = false; s.update.said = "" }
             s.saving = false
             s.save_error = why.clone()
         }
@@ -453,7 +471,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let _ = refilter(mut s)
     let before = drain.anim.capture(s)
     // The pointer moves the list itself, so these are never eased.
-    let direct = msg is .ScrollBy(_) | .ScrollTo(_) | .PaintStart(_) | .PaintTo(_) | .RangeTo(_) | .ToggleAt(_) | .OpenAt(_)
+    let direct = msg is .LinkHover(_) | .LinkLeave(_) | .ScrollBy(_) | .ScrollTo(_) | .PaintStart(_) | .PaintTo(_) | .RangeTo(_) | .ToggleAt(_) | .OpenAt(_)
     handle(mut s, move msg, mut cmds)
     if refilter(mut s) { reveal(mut s) }
     drain.anim.observe(mut s, move before, direct)
@@ -513,12 +531,30 @@ priv fn in_palette(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .LinkHover(i) => { s.link_hover = .Some(i); return }
+        .LinkLeave(i) => { if s.link_hover == .Some(i) { s.link_hover = .None }; return }
+        _ => {}
+    }
     if s.palette {
         in_palette(mut s, move msg, mut cmds)
         return
     }
+    if has_links(s) && in_links(mut s, msg) { return }
+    // Anything else puts the hints away.
+    close_hints(mut s)
     if msg == .Palette {
         open_palette(mut s, mut cmds)
+        return
+    }
+    if msg == .CheckUpdate {
+        s.alert = ""
+        drain.update.ask(mut s.update, s.demo)
+        return
+    }
+    if msg == .Restart {
+        s.alert = ""
+        drain.update.ask_restart(mut s.update)
         return
     }
     if msg == .RetrySave {
@@ -662,9 +698,73 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     request_reader(mut s)
 }
 
+/// The HTML mail on screen has links.
+pub fn has_links(s: State) -> bool {
+    let reading = if s.search.active { s.search.reading } else { s.screen == .Inbox && s.reading }
+    !s.links.is_empty() && reading && !s.help && s.reader_message is .Some(m) && !m.html.is_empty()
+}
+
+priv fn close_hints(mut s: State) {
+    s.hints = .None
+    s.link_focus = .None
+}
+
+/// Forgets the links, with the picture they belong to.
+pub fn drop_links(mut s: State) {
+    close_hints(mut s)
+    s.links = []
+    s.link_hover = .None
+}
+
+/// Whether `msg` was for the links, which is then done.
+priv fn in_links(mut s: State, msg: Msg) -> bool {
+    match msg {
+        .LinkAt(i) => open_link(mut s, i)
+        .Links => {
+            if s.hints.is_some() { close_hints(mut s) } else { s.hints = .Some("") }
+        }
+        _ => {
+            let .Some(typed) = s.hints else { return false }
+            match msg {
+                .LinkKey(c) => {
+                    let next = typed.clone()
+                    next.push(std.text.from_utf8_slice([c.to_u8()]) ?? "")
+                    let labels = drain.links.labels(s.links.len())
+                    for i in 0..labels.len() {
+                        if labels[i] == next { open_link(mut s, i); return true }
+                    }
+                    // A letter no label goes on with is ignored.
+                    for l in labels {
+                        if l.starts_with(next) { s.hints = .Some(next.clone()); break }
+                    }
+                }
+                .LinkNext => s.link_focus = .Some(if s.link_focus is .Some(i) { (i + 1) % s.links.len() } else { 0 })
+                .LinkPrev => s.link_focus = .Some(if s.link_focus is .Some(i) { (i + s.links.len() - 1) % s.links.len() } else { s.links.len() - 1 })
+                .LinkScroll(dy) => s.reader_scroll += dy
+                .Open => { if s.link_focus is .Some(i) { open_link(mut s, i) } }
+                .Close => close_hints(mut s)
+                _ => return false
+            }
+        }
+    }
+    true
+}
+
+priv fn open_link(mut s: State, i: u64) {
+    close_hints(mut s)
+    if i < s.links.len() && drain.links.safe(s.links[i].url) { s.open_url = s.links[i].url.clone() }
+}
+
+/// The address to name in the footer: of the link under the pointer, or else the one `Tab` is on.
+pub fn link_target(s: State) -> str {
+    if !has_links(s) { return "" }
+    let at = if s.link_hover.is_some() { s.link_hover } else { s.link_focus }
+    if at is .Some(i) && i < s.links.len() { s.links[i].url.clone() } else { "" }
+}
+
 priv fn request_reader(mut s: State) {
     let reading = if s.search.active { s.search.reading } else { s.reading }
-    if !reading { s.reader_id = ""; s.reader_message = .None; s.reader_error = ""; return }
+    if !reading { close_hints(mut s); s.link_hover = .None; s.reader_id = ""; s.reader_message = .None; s.reader_error = ""; return }
     let current: Option<drain.inbox.Mail> = if s.search.active { search_mail(s) } else if s.inbox.current() is .Some(m) { .Some(m.to_owned()) } else { .None }
     if current is .Some(m) {
         if s.demo && m.id == 1 {
@@ -673,6 +773,8 @@ priv fn request_reader(mut s: State) {
         }
         if m.gmail_id.is_empty() { s.reader_id = ""; s.reader_message = .None; return }
         if m.gmail_id == s.reader_id { return }
+        close_hints(mut s)
+        s.link_hover = .None
         s.reader_id = m.gmail_id.clone()
         s.attachment_cursor = 0
         s.reader_message = .None
@@ -916,14 +1018,28 @@ priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
                     clickable(s, acts, mut v, .SearchTab)
                 }
                 v.space()
-                if picked > 0 {
-                    v.text("picked", "$picked selected", accent)
-                    action_button(s, acts, mut v, "clear", .Close, chip, muted)
-                }
                 let n = left(s)
-                v.text("count", if s.more { "$n+ left" } else { "$n left" }, muted)
-                let _ = v.slide_text(0.0, drain.anim.tick(s, now), 0.0)
-                if s.inbox.archived > 0 { v.text("done", "${s.inbox.archived} archived", muted) }
+                let count = if s.more { "$n+ left" } else { "$n left" }
+                let done = "${s.inbox.archived} archived"
+                // A narrow header drops the archived count first, then the clear button.
+                let pad = header_pad(std.os.target())
+                let room = vp.w - pad.left - pad.right - v.measure_text("drain", bold) - v.measure_text("Inbox", bold) - 20.0
+                if !s.icon_small.is_none() { room -= 32.0 }
+                if !s.search.query.is_empty() { room -= v.measure_text("Search", mono) + 22.0 }
+                let parts: Vec<f32> = []
+                if picked > 0 { parts.push(v.measure_text("$picked selected", bold)) }
+                parts.push(v.measure_text(count, mono))
+                if picked > 0 { parts.push(v.measure_text("esc clear", mono) + 12.0) }
+                if s.inbox.archived > 0 { parts.push(v.measure_text(done, mono)) }
+                let kept = drain.tabbar.keep(parts, 10.0, room)
+                let at: u64 = if picked > 0 { 1 } else { 0 }
+                if picked > 0 && kept > 0 { v.text("picked", "$picked selected", accent) }
+                if picked > 0 && kept > 2 { action_button(s, acts, mut v, "clear", .Close, chip, muted) }
+                if kept > at {
+                    v.text("count", count, muted)
+                    let _ = v.slide_text(0.0, drain.anim.tick(s, now), 0.0)
+                }
+                if s.inbox.archived > 0 && kept == parts.len() { v.text("done", done, muted) }
             }
         }
         if s.demo && s.lesson > 0 {
@@ -971,10 +1087,17 @@ priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
     let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
     let accent = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
     let line = footer_cells(w)
+    let target = link_target(s)
+    // What was just asked about an update; the user's asking cleared any older alert.
+    let said = s.alert.is_empty() && !s.update.said.is_empty()
     let note = if !s.save_error.is_empty() {
         "Not saved: ${s.save_error} — ctrl+s retry"
+    } else if !target.is_empty() {
+        target.clone()
     } else if !s.alert.is_empty() {
         s.alert.clone()
+    } else if said {
+        s.update.said.clone()
     } else if s.screen == .Inbox && s.inbox.can_undo() && !s.note.is_empty() {
         s.note.clone()
     } else if s.screen == .Inbox && s.syncing {
@@ -982,20 +1105,32 @@ priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
     } else {
         ""
     }
+    // An installed update is noted quietly until the restart.
+    let ready = if !said && target.is_empty() && !s.update.ready.is_empty() { "${s.update.ready} ready · : restart" } else { "" }
     let ai_note = if s.screen == .Inbox { drain.ai.footer(s.ai) } else { "" }
     // The keys give way to the messages, but only so far.
-    let hint_cells = key_cells(line, note.len() + ai_note.len())
+    // Where a link goes matters more than the keys, which give it all the room it needs.
+    let hint_cells = if target.is_empty() { key_cells(line, note.len() + ready.len() + ai_note.len()) }
+        else { std.num.max(line.saturating_sub(note.len() + 5), 12) }
     let wide: u64 = 0
     for i in footer(acts, hint_cells) { wide += acts[i].cap.len() + acts[i].what.len() + 3 }
     let room = if line > wide { line - wide } else { 0 }
     v.row("foot", ui.Box { h: .Fixed(FOOTER_H), align: .Center, gap: 18.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
         let used: u64 = 0
         if !note.is_empty() {
-            let note = fit(note, room)
+            // Spare cells for the multi-byte `…` and `·`, so the restart hint stays whole.
+            let held = if ready.is_empty() { 0 } else { ready.len() + 5 }
+            // A little short of the room: an address that wraps would hide its end.
+            let note = if target.is_empty() { fit(note, room.saturating_sub(held)) } else { drain.links.shown(note, room.saturating_sub(3)) }
             used = note.len() + 3
-            v.text("note", note, if !s.alert.is_empty() || !s.save_error.is_empty() { accent } else if s.syncing { muted } else { text })
+            v.text("note", note, if !s.save_error.is_empty() { accent } else if !target.is_empty() { text } else if !s.alert.is_empty() { accent } else if s.syncing && !said { muted } else { text })
         }
-        if !ai_note.is_empty() { v.text("ai", fit(ai_note, if room > used { room - used } else { 0 }), muted) }
+        if !ready.is_empty() {
+            let ready = fit(ready, room.saturating_sub(used))
+            used += ready.len() + 3
+            v.text("update", ready, muted)
+        }
+        if !ai_note.is_empty() && target.is_empty() { v.text("ai", fit(ai_note, if room > used { room - used } else { 0 }), muted) }
         v.space()
         footer_bar(s, acts, mut v, hint_cells)
     }
@@ -1027,40 +1162,66 @@ priv fn news(s: State, acts: Vec<Action>, mut v: ui.View<Msg>) {
     clickable(s, acts, mut v, .News)
 }
 
-/// All and Later, then a tab for each category, each with how many mails are in it.
+/// The dot that says a tab has mail.
+const TAB_DOT: f32 = 5.0
+
+/// All and Later, then a tab for each category: plain words, with a dot at the top right of those
+/// that have mail in them. Always one line: `drain.tabbar` says which tabs it holds.
 priv fn tabs(s: State, acts: Vec<Action>, mut v: ui.View<Msg>) {
     let p = s.pal
     let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
     let bold = ui.Font.sized(TEXT_PT, FACE_MONO_BOLD)
-    let view_on = v.style(ui.Style { color: .Some(p.text), font: bold })
-    let view_off = v.style(ui.Style { color: .Some(p.text), font: mono })
-    let cat_on = v.style(ui.Style { color: .Some(p.muted), font: bold })
-    let cat_off = v.style(ui.Style { color: .Some(p.muted), font: mono })
-    let quiet = v.style(ui.Style { color: .Some(drain.theme.readable(ui.Color.over_srgb(p.bg, p.muted, 0.65), p.bg)), font: mono })
-    let divider = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.6)) })
+    let on_style = v.style(ui.Style { color: .Some(p.text), font: bold })
+    let off_style = v.style(ui.Style { color: .Some(p.muted), font: mono })
     let hover = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.12)), radius: std.num.min(5.0, s.radius) })
+    let dot = v.style(ui.Style { bg: .Some(p.accent), corners: .Circle })
     let counts = drain.ai.counts(s.ai, s.inbox)
-    let aside = s.inbox.len() - left(s)
+    let here = left(s)
+    let aside = s.inbox.len() - here
     let open = tab_index(s)
-    v.row("tabs", ui.Box { h: .Fixed(TAB_H), align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        for i in 0..tab_count(s) {
-            if i == 2 { v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: divider }) }
-            let here = i == open
-            let name = if i == 0 { "All" } else if i == 1 { "Later" } else { fit(s.ai.config.categories[i - 2].name, 18) }
-            let n = if i == 0 { left(s) } else if i == 1 { aside } else { counts[i - 2] }
-            // The built-in views read as text, the user's categories quieter.
-            let style = if i < 2 { if here { view_on } else { view_off } } else if here { cat_on } else if n == 0 { quiet } else { cat_off }
-            v.col_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 3.0), style: hover }) { mut v =>
-                v.row("label", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-                    if i >= 2 { category_dot(s, mut v, s.ai.config.categories[i - 2].id) }
-                    v.text("name", name, style)
-                    if i > 0 && n > 0 { v.text("count", "$n", quiet) }
+    let w = v.width()
+    let cell = v.measure_text("m", bold)
+    // Each tab's name, its width without padding, and whether it has mail.
+    let names: Vec<str> = []
+    let some: Vec<bool> = []
+    let labels: Vec<f32> = []
+    for i in 0..tab_count(s) {
+        let name = if i == 0 { "All" } else if i == 1 { "Later" } else { fit(s.ai.config.categories[i - 2].name, 18) }
+        labels.push(v.measure_text(name, bold))
+        names.push(name)
+        some.push(if i == 0 { here > 0 } else if i == 1 { aside > 0 } else { counts[i - 2] > 0 })
+    }
+    let at = drain.tabbar.fit(labels, w, open)
+    let sp = drain.tabbar.spacing(at.tight)
+    // In a very narrow window even the open tab's name gives way.
+    let room = drain.tabbar.label_room(w)
+    if labels[open] > room && cell > 0.0 { names[open] = fit(names[open], std.num.max(room / cell, 2.0).to_u64()) }
+    v.row("tabs", ui.Box { h: .Fixed(TAB_H), align: .Center, gap: sp.gap, pad: ui.Insets.xy(sp.edge, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if at.first > 0 { tab_mark(s, acts, mut v, "before", "‹", at.first - 1, off_style) }
+        for i in at.first..at.end {
+            v.row_ix(i, ui.Box { w: .Hug, style: hover }) { mut v =>
+                v.spacer("left", .Fixed(sp.pad), .Fixed(1.0))
+                v.col("word", ui.Box { w: .Hug, pad: ui.Insets.xy(0.0, 3.0) }) { mut v =>
+                    v.text("name", names[i], if i == open { on_style } else { off_style })
+                    drain.anim.underline(mut v, s, i == open)
                 }
-                drain.anim.underline(mut v, s, here)
+                // The dot sits in the padding, so a tab is as wide with mail as without.
+                v.col("right", ui.Box { w: .Fixed(sp.pad), pad: ui.Insets.xy(1.0, 5.0) }) { mut v =>
+                    if some[i] { v.rect("dot", ui.Box { w: .Fixed(TAB_DOT), h: .Fixed(TAB_DOT), style: dot }) }
+                }
             }
             clickable(s, acts, mut v, .TabAt(i))
         }
+        if at.end < tab_count(s) { tab_mark(s, acts, mut v, "after", "›", at.end, off_style) }
     }
+}
+
+/// Says there are more tabs that way; a click opens the nearest one.
+priv fn tab_mark(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, key: str, mark: str, to: u64, style: ui.StyleId) {
+    v.col(key, ui.Box { w: .Fixed(drain.tabbar.MARK_W), align: .Center }) { mut v =>
+        v.text("mark", mark, style)
+    }
+    clickable(s, acts, mut v, .TabAt(to))
 }
 
 priv fn category_dot(s: State, mut v: ui.View<Msg>, id: str) {
@@ -1348,7 +1509,7 @@ pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
             if !full.date.is_empty() { v.text_box("date", "Date: ${full.date}", .Fill, .Hug, muted) }
             if !full.attachments.is_empty() { reader_attachments(s, full.attachments, mut v) }
             if !full.html.is_empty() && !s.html_image.is_none() {
-                v.image("html", ui.Size { w: body_width, h: s.html_height * body_width / 680.0 }, s.html_image)
+                html_body(s, mut v, body_width)
             } else if full.body.is_empty() {
                 v.text_box("body-status", if m.preview.is_empty() { "No readable message body." } else { "No readable message body. Gmail preview:" }, .Fill, .Hug, muted)
                 if !m.preview.is_empty() { v.text_box("body-preview", m.preview, .Fill, .Hug, text) }
@@ -1360,6 +1521,74 @@ pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
         } else {
             v.text_box("body", if m.gmail_id.is_empty() { m.preview } else { "Loading message…" }, .Fill, .Hug, text)
         }
+    }
+}
+
+/// Where a link's rectangle goes on the picture drawn `width` points wide.
+pub fn link_box(r: drain.links.Rect, width: f32) -> ui.Rect {
+    let k = width / 680.0
+    ui.Rect { x: r.x.to_f32() * k, y: r.y.to_f32() * k, w: r.w.to_f32() * k, h: r.h.to_f32() * k }
+}
+
+/// A node `w` by `h` points at `x`, `y` of the stack it is in.
+priv fn placed(x: f32, y: f32, w: f32, h: f32) -> ui.Box {
+    ui.Box { w: .Fixed(x + w), h: .Fixed(y + h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }
+}
+
+/// The picture of the HTML mail, `width` points wide, with its links over it.
+priv fn html_body(s: State, mut v: ui.View<Msg>, width: f32) {
+    let p = s.pal
+    let height = s.html_height * width / 680.0
+    let acts = actions(s)
+    let lit = v.style(ui.Style { border_w: 1.0, border: .Some(p.accent), radius: std.num.min(3.0, s.radius) })
+    let label = v.style(ui.Style { color: .Some(p.bg), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
+    let tag = v.style(ui.Style { bg: .Some(p.accent), radius: std.num.min(3.0, s.radius) })
+    v.stack("page", ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
+        v.image("html", ui.Size { w: width, h: height }, s.html_image)
+        let n: u64 = 0
+        for i in 0..s.links.len() {
+            let on = s.link_hover == .Some(i) || s.link_focus == .Some(i)
+            for r in s.links[i].rects {
+                let at = link_box(r, width)
+                // A mail cut short can name places past the end of its picture.
+                if at.y + at.h > height + 1.0 { continue }
+                v.col_ix(n, placed(at.x, at.y, at.w, at.h)) { mut v =>
+                    v.rect("link", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: if on { lit } else { ui.StyleId.none() } })
+                    clickable(s, acts, mut v, .LinkAt(i))
+                    let lit_now = s.link_hover == .Some(i)
+                    on_pointer(s, acts, mut v, .LinkHover(i), { move e => pointed(i, lit_now, e) })
+                }
+                n += 1
+            }
+        }
+        if s.hints is .Some(typed) {
+            let labels = drain.links.labels(s.links.len())
+            for i in 0..labels.len() {
+                if !labels[i].starts_with(typed) || s.links[i].rects.is_empty() { continue }
+                // At the link's top left corner, mostly outside it, so its words stay readable.
+                let top = s.links[i].rects[0]
+                for r in s.links[i].rects { if r.y < top.y { top = r } }
+                let at = link_box(top, width)
+                if at.y > height { continue }
+                let w = labels[i].len().to_f32() * TEXT_PT * 0.6 + 6.0
+                let x = std.num.max(std.num.min(at.x - w + 4.0, width - w), 0.0)
+                v.col_ix(n, placed(x, std.num.max(at.y - 7.0, 0.0), w, 15.0)) { mut v =>
+                    v.row("tag", ui.Box { w: .Fixed(w), h: .Fixed(15.0), align: .Center, justify: .Center, style: tag }) { mut v =>
+                        v.text("label", labels[i], label)
+                    }
+                }
+                n += 1
+            }
+        }
+    }
+}
+
+/// The pointer coming onto and leaving a link; the wheel passes on to the mail.
+priv fn pointed(i: u64, already: bool, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Move => if already { .Pass } else { .Send(.LinkHover(i)) }
+        .Leave => .Send(.LinkLeave(i))
+        _ => .Pass
     }
 }
 

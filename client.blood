@@ -41,6 +41,15 @@ pub linear struct Client {
     priv inbox_tokens: Vec<str> = []
     priv inbox_mails: Vec<drain.inbox.Mail> = []
     priv inbox_partial: bool = false
+    /// How far into `ids` a search's results have been handed over, and into the files fetched.
+    priv released: u64 = 0
+    priv file: u64 = 0
+    /// Of this search: the ids handed over, and the messages that could not be had.
+    priv delivered: Vec<str> = []
+    priv failed: u64 = 0
+    priv why: str = ""
+    /// Stands in for Google's API host in tests; empty everywhere else.
+    priv api: str = ""
     // The labels, asked for once a run.
     priv labelled: bool = false
     priv labels: Vec<drain.labels.Label> = []
@@ -70,13 +79,77 @@ pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.
         .Start => c.queue.push(.Start)
         .SignIn => c.queue.push(.SignIn)
         .Load => c.queue.push(.Load)
-        .Apply(change) => c.queue.push(.Apply(move change))
+        .Apply(change) => urgent(mut c, .Apply(move change))
         .Labels => c.queue.push(.Labels)
         .Profile => c.queue.push(.Profile)
-        .Search { query, page_token } => c.queue.push(.Search { query, page_token })
-        .ReadMessage(id) => c.queue.push(.ReadMessage(id))
-        .Attachment { id, part, open } => c.queue.push(.Attachment { id, part, open })
+        .Search { query, page_token, known } => search(mut c, .Some(.Search { query, page_token, known }))
+        .CancelSearch => search(mut c, .None)
+        .ReadMessage(id) => urgent(mut c, .ReadMessage(id))
+        .Attachment { id, part, open } => urgent(mut c, .Attachment { id, part, open })
     }
+}
+
+/// Work the app repeats on its own, which can wait, and be stopped and started over.
+priv fn background(r: drain.mail.Request) -> bool {
+    match r {
+        .Load | .Labels | .Profile => true
+        _ => false
+    }
+}
+
+priv fn searching(r: drain.mail.Request) -> bool { r is .Search { .. } }
+
+/// Stops the call under way for the first request, which stays queued. A token being fetched or
+/// a change being made is never stopped.
+priv fn interrupt(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
+    if c.job.is_none() { return }
+    match c.stage {
+        .List | .Fetch | .Labels | .LabelColors | .Profile => {
+            stop_job(mut c)
+            remove_dir(mut c)
+            c.retried = false
+        }
+        _ => {}
+    }
+}
+
+/// Queues `next` in place of any search: after what the user changed or is waiting for, and ahead
+/// of background work, which is stopped if it is running. `.None` only drops the search.
+priv fn search(mut c: Client, move next: Option<drain.mail.Request>) needs { std.sys.Process, std.sys.Fs } {
+    if c.queue.get_view(0) is .Some(front) && (searching(front) || (next.is_some() && background(front))) {
+        interrupt(mut c)
+    }
+    let old = std.mem.take(mut c.queue)
+    let later: Vec<drain.mail.Request> = []
+    for r in move old {
+        if searching(r) { continue }
+        if background(r) { later.push(r) } else { c.queue.push(r) }
+    }
+    c.delivered = []
+    if next is .Some(_) {
+        if move next is .Some(r) { c.queue.push(r) }
+    }
+    for r in move later { c.queue.push(r) }
+}
+
+/// Queues a change, or something the user is waiting for, ahead of any search. A search under way
+/// is stopped and done again afterwards, without fetching what it already handed over.
+priv fn urgent(mut c: Client, move request: drain.mail.Request) needs { std.sys.Process, std.sys.Fs } {
+    let i: u64 = 0
+    while i < c.queue.len() && !(c.queue.get_view(i) is .Some(r) && searching(r)) { i += 1 }
+    if i == c.queue.len() { c.queue.push(request); return }
+    if i == 0 {
+        interrupt(mut c)
+        let delivered = std.mem.take(mut c.delivered)
+        let removed = try c.queue.remove(0)
+        if move removed is .Ok(front) {
+            if move front is .Search { query, page_token, known } {
+                for id in move delivered { known.push(id) }
+                let _ = (try c.queue.insert(0, .Search { query, page_token, known })).is_ok()
+            }
+        }
+    }
+    let _ = (try c.queue.insert(i, request)).is_ok()
 }
 
 /// Moves the work along and returns what finished since the last call.
@@ -129,7 +202,7 @@ priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, s
             let _ = (try c.queue.insert(0, .Labels)).is_ok()
         }
         .Load | .Apply(_) | .Profile | .Labels | .ReadMessage(_) | .Search { .. } | .Attachment { .. } => begin_call(mut c)
-        .CancelSignIn | .SignOut => pop(mut c)
+        .CancelSignIn | .SignOut | .CancelSearch => pop(mut c)
     }
 }
 
@@ -161,7 +234,7 @@ priv fn fail_front(mut c: Client, why: str) {
         pop(mut c)
         return
     }
-    if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
+    if c.queue.get_view(0) is .Some(.Search { query, page_token, .. }) {
         c.events.push(.SearchFailed { query: query.clone(), page_token: page_token.clone(), why: why.clone() })
         pop(mut c)
         return
@@ -246,7 +319,10 @@ priv fn stop_job(mut c: Client) needs { std.sys.Process } {
     c.stage = .Idle
 }
 
-priv fn curl(mut c: Client, stage: Stage, config: str) needs { std.sys.Process } {
+priv fn curl(mut c: Client, stage: Stage, move config: str) needs { std.sys.Process } {
+    if !c.api.is_empty() {
+        config = config.replace("https://gmail.googleapis.com", c.api).replace("proto = \"=https\"", "proto = \"=http\"\nnoproxy = \"127.0.0.1\"")
+    }
     if !run(mut c, stage, "curl", drain.curl.ARGS, config) { fail_front(mut c, "curl isn't installed") }
 }
 
@@ -259,7 +335,9 @@ priv fn collect(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Cloc
             match running.poll() {
                 .None => {
                     put_job(mut c, move running)
-                    if c.stage == .Fetch { progress(mut c) }
+                    if c.stage == .Fetch {
+                        if c.queue.get_view(0) is .Some(.Search { .. }) { release(mut c, false) } else { progress(mut c) }
+                    }
                 }
                 .Some(done) => {
                     running.kill()
@@ -481,7 +559,7 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock, std.sy
         curl(mut c, .Profile, drain.curl.get(PROFILE_URL, c.access))
     } else if c.queue.get_view(0) is .Some(.Labels) {
         curl(mut c, .Labels, drain.curl.get(drain.labels.URL, c.access))
-    } else if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
+    } else if c.queue.get_view(0) is .Some(.Search { query, page_token, .. }) {
         curl(mut c, .List, drain.curl.get(search_url(query, page_token), c.access))
     } else if body.is_empty() {
         c.events.push(.Progress("Loading inbox…"))
@@ -525,7 +603,7 @@ priv fn refusal(done: drain.job.Done, r: drain.curl.Response) -> str {
     if why.is_empty() { "Gmail said ${r.status}" } else { "Gmail said ${r.status}: $why" }
 }
 
-priv fn listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random } {
+priv fn listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
     let r = drain.curl.response(done.out)
     if retry(mut c, r.status) { return }
     if r.status != 200 {
@@ -541,7 +619,7 @@ priv fn listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std
             c.ids = page.ids.clone()
             c.loaded = 0
             if c.ids.is_empty() {
-                if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
+                if c.queue.get_view(0) is .Some(.Search { query, page_token, .. }) {
                     c.events.push(.SearchResults { query: query.clone(), page_token: page_token.clone(), mails: [], next_page_token: c.next_page_token.clone() })
                 } else {
                     inbox_page_done(mut c, [], false)
@@ -577,15 +655,103 @@ priv fn remove_dir(mut c: Client) needs { std.sys.Fs } {
     c.dir = ""
 }
 
-priv fn fetch(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random } {
+priv fn fetch(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
     remove_dir(mut c)
+    c.released = 0
+    c.file = 0
+    c.failed = 0
+    c.why = ""
     if !make_dir(mut c) {
         fail_front(mut c, "couldn't make a temporary directory")
         return
     }
+    let known: Vec<str> = []
+    if c.queue.get_view(0) is .Some(.Search { known: have, .. }) { known = have.clone() }
     let urls: Vec<str> = []
-    for id in c.ids { urls.push(message_url(id)) }
+    for id in c.ids { if !known.contains(id) { urls.push(message_url(id)) } }
+    if urls.is_empty() {
+        searched(mut c, 0)
+        return
+    }
     curl(mut c, .Fetch, drain.curl.get_many(urls, c.dir, c.access))
+    // What comes before the first message to fetch is ready now.
+    if c.queue.get_view(0) is .Some(.Search { .. }) { release(mut c, false) }
+}
+
+/// The row for a fetched message, `rank` places down its list.
+priv fn row(c: Client, m: Message, rank: u64) -> drain.inbox.Mail needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let now_offset = std.sys.Clock.zone_offset(now) ?? 0
+    let sent = std.time.Timestamp { ns: sent_ns(m) }
+    let offset = std.sys.Clock.zone_offset(sent) ?? now_offset
+    let mail = to_mail(m, rank + 1, now, now_offset, offset)
+    mail.later = !c.later.is_empty() && mail.labels.contains(c.later)
+    mail.to_me = to_me(m.to, m.cc, c.account)
+    mail
+}
+
+/// Hands over the search results that are ready, in Gmail's order: it stops at the first message
+/// still on its way, so later rows never come in above earlier ones. With `all`, curl is done and
+/// what is missing is missing.
+priv fn release(mut c: Client, all: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let known: Vec<str> = []
+    let query = ""
+    let page_token = ""
+    if c.queue.get_view(0) is .Some(.Search { query: q, page_token: p, known: have }) {
+        known = have.clone()
+        query = q.clone()
+        page_token = p.clone()
+    } else { return }
+    let found: Vec<drain.mail.Found> = []
+    while c.released < c.ids.len() {
+        let id = c.ids[c.released].clone()
+        if known.contains(id) {
+            c.delivered.push(id.clone())
+            found.push(.Known(id))
+            c.released += 1
+            continue
+        }
+        let text = std.sys.Fs.read_text(std.path.join(c.dir, "${c.file}.json")) ?? ""
+        // curl may still be writing it.
+        if !all && !complete_json(text) { break }
+        let parsed = try parse_message(text)
+        match move parsed {
+            .Ok(m) => {
+                c.delivered.push(id)
+                found.push(.Fetched(row(c, m, c.released)))
+            }
+            .Err(_) => {
+                // curl asks again after a rate limit or a server error, but not for these.
+                if !all && !final_refusal(text) { break }
+                c.failed += 1
+                c.why = error_message(text)
+            }
+        }
+        c.released += 1
+        c.file += 1
+    }
+    if !found.is_empty() { c.events.push(.SearchPart { query, page_token, found }) }
+}
+
+/// The last of a search's page.
+priv fn searched(mut c: Client, code: u8) needs { std.sys.Fs, std.sys.Clock } {
+    release(mut c, true)
+    remove_dir(mut c)
+    // Results already handed over stay, but a page with nothing new fetched has failed.
+    if c.failed > 0 && c.failed == c.file {
+        if c.why.contains("authentication") && retry(mut c, 401) { return }
+        let why = if c.why.is_empty() { drain.curl.failure(code) } else { c.why.clone() }
+        c.delivered = []
+        fail_front(mut c, why)
+        return
+    }
+    if c.failed > 0 { c.events.push(.Warning("${c.failed} messages couldn't be loaded")) }
+    if c.queue.get_view(0) is .Some(.Search { query, page_token, .. }) {
+        c.events.push(.SearchResults { query: query.clone(), page_token: page_token.clone(), mails: [], next_page_token: c.next_page_token.clone() })
+    }
+    c.delivered = []
+    pop(mut c)
+    want_labels(mut c)
 }
 
 priv fn progress(mut c: Client) needs { std.sys.Fs } {
@@ -600,8 +766,10 @@ priv fn progress(mut c: Client) needs { std.sys.Fs } {
 }
 
 priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys.Clock } {
-    let now = std.sys.Clock.wall()
-    let now_offset = std.sys.Clock.zone_offset(now) ?? 0
+    if c.queue.get_view(0) is .Some(.Search { .. }) {
+        searched(mut c, done.code)
+        return
+    }
     let mails: Vec<drain.inbox.Mail> = []
     let failed: u64 = 0
     let why = ""
@@ -612,13 +780,8 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
         match move parsed {
             .Ok(m) => {
                 // It can leave the inbox between the list and this call.
-                if !m.in_inbox && !(c.queue.get_view(0) is .Some(.Search { .. })) { continue }
-                let sent = std.time.Timestamp { ns: sent_ns(m) }
-                let offset = std.sys.Clock.zone_offset(sent) ?? now_offset
-                let mail = to_mail(m, i + 1, now, now_offset, offset)
-                mail.later = !c.later.is_empty() && mail.labels.contains(c.later)
-                mail.to_me = to_me(m.to, m.cc, c.account)
-                mails.push(mail)
+                if !m.in_inbox { continue }
+                mails.push(row(c, m, i))
             }
             .Err(_) => {
                 failed += 1
@@ -635,16 +798,8 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
     }
     if failed > 0 {
         c.events.push(.Warning("$failed messages couldn't be loaded"))
-
     }
-    if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
-        c.events.push(.SearchResults { query: query.clone(), page_token: page_token.clone(), mails, next_page_token: c.next_page_token.clone() })
-    } else {
-        inbox_page_done(mut c, move mails, failed > 0)
-        return
-    }
-    pop(mut c)
-    want_labels(mut c)
+    inbox_page_done(mut c, move mails, failed > 0)
 }
 
 // Keep a single snapshot across pages so sync never removes older loaded mail.

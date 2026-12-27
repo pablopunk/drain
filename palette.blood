@@ -45,6 +45,8 @@ priv fn title(a: Action) -> str {
         .Quit => "Quit drain"
         .TrySample => "Try sample inbox"
         .LeaveSample => "Return to sign in"
+        .CheckUpdate => "Check for updates"
+        .Restart => "Restart drain"
         .SignIn => "Sign in with Google"
         .CancelSignIn => "Cancel sign-in"
         .SignOut => "Sign out"

@@ -2,7 +2,7 @@
 /// which.
 namespace drain
 
-const SCREENS: u64 = 19
+const SCREENS: u64 = 21
 
 priv fn two_categories(on: bool) -> State {
     let s = State { inbox: drain.fake.inbox() }
@@ -50,6 +50,15 @@ fn screen(i: u64) -> State {
         18 => {
             s.ai.screen = .Edit
             s.help = true
+        }
+        // An HTML mail with links open, and then its hints.
+        19 | 20 => {
+            s.demo = true
+            press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+            s.html_image = ui.ImageId { raw: 7u32 }
+            s.html_height = 300.0
+            s.links = [drain.links.Link { url: "https://a.example/", rects: [drain.links.Rect { x: 0, y: 0, w: 200, h: 100 }] }]
+            if i == 20 { press(mut w, mut s, char('f'), ui.Mods {}) }
         }
         _ => s.inbox.incoming.push(drain.inbox.Mail { id: 900, gmail_id: "new", from: "N", subject: "S", preview: "B", when: "09:00" })
     }
@@ -129,7 +138,7 @@ test "every key in every footer sends its action" {
         let acts = actions(screen(i))
         // Wide enough for all of them, then whatever a narrow window keeps is among these.
         for at in footer(acts, 1000) {
-            for c in acts[at].keys {
+            for c in any_layout(acts[at].keys) {
                 let p = Probe { s: screen(i) }
                 let w = scene()
                 let sh = ui.FakeShell {}
@@ -260,4 +269,19 @@ test "the draw code wires the mouse only through the action table" {
             for call in [".on_click(", ".on_drag(", ".on_input(", ".button("] { assert !text.contains(call) }
         }
     }
+}
+
+test "characters work with and without Shift, letters keep theirs" {
+    // `/` is Shift+7 on a Spanish keyboard.
+    for shift in [false, true] {
+        let w = scene()
+        let s = State { inbox: drain.fake.inbox() }
+        press(mut w, mut s, char('/'), ui.Mods { shift })
+        assert s.search.active
+    }
+    let small = any_layout([Chord { key: char('k'), mods: ui.Mods { cmd: true } }])
+    assert small.len() == 1
+    // Listed both ways already: not bound twice.
+    let both = any_layout([Chord { key: char('?'), mods: ui.Mods { shift: true } }, Chord { key: char('?'), mods: ui.Mods {} }])
+    assert both.len() == 2
 }

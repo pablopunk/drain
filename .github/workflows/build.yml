@@ -56,7 +56,8 @@ jobs:
         run: packaging/build-linux.sh dist
 
       - name: Test the installer and updater
-        run: python3 -B -m unittest tests.test_updater -v
+        # With the archive just built, for the v0.0.3 updater to install.
+        run: DRAIN_ARCHIVE="$PWD/dist/drain-${{ matrix.target }}.tar.gz" python3 -B -m unittest tests.test_updater -v
 
       - name: Test the built HTML reader
         run: |
@@ -153,6 +154,9 @@ jobs:
           git checkout -- builtin_client.blood
           mkdir -p dist
           COPYFILE_DISABLE=1 tar -C "$RUNNER_TEMP/package" -czf dist/drain-macos-arm64.tar.gz drain.app
+
+      - name: Test the v0.0.3 updater against the built app
+        run: DRAIN_ARCHIVE="$PWD/dist/drain-macos-arm64.tar.gz" python3 -B -m unittest tests.test_updater.MacTests -v
 
       - name: Test the HTML reader
         run: DRAIN_READER="$RUNNER_TEMP/package/drain.app/Contents/MacOS/drain-html-reader" python3 -B -m unittest tests.test_reader -v

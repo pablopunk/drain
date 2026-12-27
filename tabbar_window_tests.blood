@@ -1,0 +1,45 @@
+/// The tab bar in a window: what a narrow one shows and what a click on it does.
+namespace drain
+
+priv fn ten_categories() -> State {
+    let s = State { inbox: drain.fake.inbox() }
+    let cats: Vec<drain.categories.Category> = []
+    for name in ["money", "monorepo", "ASAP", "junk", "idealista", "github", "quarterly tax paperwork", "travel", "family", "school"] {
+        cats.push(drain.categories.Category { name: name.clone() })
+    }
+    s.ai.set_config(drain.categories.Config { enabled: true, categories: cats })
+    s.ai.connected = true
+    s
+}
+
+/// The tabs that clicks along the bar of a window 500 points wide go to, left to right.
+priv fn tabs_in_reach(mut p: Probe) -> Vec<u64> {
+    let w = ui.Scene.open<Msg>(1024, 500.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
+    let out: Vec<u64> = []
+    for col in 0..250u64 {
+        let .Some(pick) = w.pick(.Control, col.to_f32() * 2.0 + 1.0, HEADER_H + 1.0 + TAB_H / 2.0) else { continue }
+        let before = p.got.len()
+        w.dispatch_pick_with(mut p, pick, probe_draw, { mut st, move m, move c => record(mut st, move m, move c) })
+        if p.got.len() > before && p.got[before] is .TabAt(i) && !out.contains(i) { out.push(i) }
+    }
+    out
+}
+
+test "a narrow tab bar keeps the open tab, and its marks reach the hidden ones" {
+    let first = Probe { s: ten_categories() }
+    let shown = tabs_in_reach(mut first)
+    let last = shown[shown.len() - 1]
+    // All first, and the tabs run up to the one the right mark opens.
+    assert shown[0] == 0 && last < 11 && last == shown.len() - 1
+
+    let end = Probe { s: ten_categories() }
+    let keys = scene()
+    press(mut keys, mut end.s, ui.KeyIn.Tab, ui.Mods { shift: true })
+    assert tab_index(end.s) == 11
+    let shown = tabs_in_reach(mut end)
+    // The left mark opens the tab before the first one shown, and the open tab is in reach.
+    assert shown[0] > 0 && shown[shown.len() - 1] == 11
+    for i in 1..shown.len() { assert shown[i] == shown[i - 1] + 1 }
+}

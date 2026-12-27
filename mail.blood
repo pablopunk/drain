@@ -39,10 +39,19 @@ pub enum Request {
     Profile
     /// Fetch the label names and colors; the provider asks itself once the inbox is in.
     Labels
-    Search { query: str, page_token: str }
+    /// One page of a search. The window already has the `known` ids, so they are not fetched.
+    Search { query: str, page_token: str, known: Vec<str> }
+    /// The search on screen is gone: drop it.
+    CancelSearch
     ReadMessage(str)
     Attachment { id: str, part: drain.attachments.Part, open: bool }
     Apply(Change)
+}
+
+/// One result of a search: a message as fetched, or the id of one the window already has.
+pub enum Found {
+    Fetched(drain.inbox.Mail)
+    Known(str)
 }
 
 /// What a mail provider reports back.
@@ -55,6 +64,8 @@ pub enum Event {
     Incomplete
     Loaded { mails: Vec<drain.inbox.Mail>, more: bool }
     LoadFailed(str)
+    /// Some of a page, in the provider's order, before its `SearchResults`.
+    SearchPart { query: str, page_token: str, found: Vec<Found> }
     SearchResults { query: str, page_token: str, mails: Vec<drain.inbox.Mail>, next_page_token: str }
     SearchFailed { query: str, page_token: str, why: str }
     /// The oldest `Apply` not yet answered went through.

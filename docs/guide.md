@@ -2,7 +2,7 @@
 
 ## Keys
 
-`j` `k` move · `x` select · `J` `K` extend · `s` same sender · `Ctrl+A` all · `e` archive · `r` read · `u` undo · `Enter` open · `c` category · `?` all keys
+`j` `k` move · `x` select · `J` `K` extend · `s` same sender · `Ctrl+A` all · `e` archive · `r` read · `u` undo · `Enter` open · `f` links · `c` category · `?` all keys
 
 The mouse works too: click a mail to open it, click or drag its checkbox to select, Shift-click for a range, Ctrl- or right-click to tick one, scroll or drag the scrollbar, and click the words in the footer.
 
@@ -14,7 +14,11 @@ Press `:`, `Ctrl+K`, or `Cmd+K` to open the command palette, and `?` for the key
 
 Press `/` to search Gmail history with Gmail query syntax. Enter opens a result, `n` loads another page, and `Ctrl+F` switches between the inbox and the results. Use `x` to select results and `Ctrl+A` to select all loaded results. Archive with `e`, toggle read status with `r`, set aside with `l`, and undo with `u`. If a Gmail write fails, press `Ctrl+S` to retry the queued changes.
 
-Drain shows formatted HTML inside the message reader when available, with plain text as a fallback. Press `h` to toggle between Drain’s colors and the email’s original colors. The renderer blocks scripts and remote resources. Use `a` to choose an attachment, `o` to open a supported file with the system viewer, or `d` to save it to Downloads.
+Drain shows formatted HTML inside the message reader when available, with plain text as a fallback. Press `h` to toggle between Drain’s colors and the email’s original colors. The renderer blocks scripts and remote resources.
+
+Click a link in formatted mail to open it in your browser; the footer names where it goes while the pointer is on it. Without the mouse, press `f` and type a link’s label. While the labels are up, `Tab` and `Shift+Tab` go from link to link, naming each (`Enter` opens it), `j` and `k` scroll the mail, and `Esc` cancels. Only web and mail addresses open. Links in plain-text mail can’t be opened yet.
+
+Use `a` to choose an attachment, `o` to open a supported file with the system viewer, or `d` to save it to Downloads.
 
 ## AI categories (optional, off by default)
 
@@ -65,7 +69,7 @@ sudo apparmor_parser -r /etc/apparmor.d/drain-html-reader
 
 ### Updates
 
-On a normal launch drain checks the latest release in the background. A newer one is downloaded, checked against its SHA-256 and swapped in, keeping the one before; it starts on your next launch. A failed update leaves the installed version alone and says why in `~/.cache/drain/update.log`. GitHub receives the request, but no mail data. The checksum comes from the same release, so it protects the download, not against a tampered release. Set `DRAIN_NO_UPDATE=1` or create `~/.config/drain/no-update` to turn updates off; `--fake` never checks.
+On a normal launch, and every 6 hours while it stays open, drain checks the latest release in the background. A newer one is downloaded, checked against its SHA-256 and swapped in, keeping the one before. The footer then says it is ready: it starts on your next launch, or right away with **Restart drain** in the command palette (`:`), once your pending changes are saved. **Check for updates** there checks now and says how it went. A failed update leaves the installed version alone and says why in `~/.cache/drain/update.log`. A build run from the checkout has no updater. GitHub receives the request, but no mail data. The checksum comes from the same release, so it protects the download, not against a tampered release. Set `DRAIN_NO_UPDATE=1` or create `~/.config/drain/no-update` to turn updates off; `--fake` never checks.
 
 ## Building from source
 

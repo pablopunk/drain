@@ -190,6 +190,7 @@ priv fn attachment_entries(mut out: Vec<Action>, can_open: bool) {
 priv fn reader_entries(s: State, mut out: Vec<Action>) {
     if s.reader_message is .Some(m) {
         if !m.html.is_empty() { out.push(html_action()) }
+        if has_links(s) { out.push(links_action()) }
         if !m.attachments.is_empty() {
             let i = std.num.min(s.attachment_cursor, m.attachments.len() - 1)
             attachment_entries(mut out, !drain.attachments.viewer_ext(m.attachments[i].mime).is_empty())
@@ -201,11 +202,41 @@ priv fn html_action() -> Action {
     entry(.OpenHtml, [ch('h')], "h", "HTML colors", 1, "h", "toggle the original email colors")
 }
 
+priv fn links_action() -> Action {
+    entry(.Links, [ch('f')], "f", "links", 1, "f", "open a link: type its label, or tab to it")
+}
+
+/// The keys while the link hints are up: letters are labels, so little else is bound.
+priv fn hint_entries(s: State, mut out: Vec<Action>) {
+    out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""))
+    if s.link_focus.is_some() { out.push(entry(.Open, [plain(ui.KeyIn.Enter)], "enter", "open link", 1, "", "")) }
+    out.push(entry(.LinkNext, [plain(ui.KeyIn.Tab)], "tab", "next link", 2, "", ""))
+    out.push(entry(.LinkPrev, [shifted(ui.KeyIn.Tab)], "shift+tab", "previous link", 0, "", ""))
+    out.push(entry(.LinkScroll(HINT_SCROLL), [ch('j'), plain(ui.KeyIn.Down)], "j", "scroll down", 3, "", ""))
+    out.push(entry(.LinkScroll(-HINT_SCROLL), [ch('k'), plain(ui.KeyIn.Up)], "k", "scroll up", 3, "", ""))
+    out.push(entry(.Links, [ch('f')], "f", "close", 0, "", ""))
+    for c in drain.links.letters() {
+        let key = std.text.from_utf8_slice([c.to_u8()]) ?? ""
+        out.push(entry(.LinkKey(c), [ch(c)], key, "label", 0, "-", ""))
+    }
+}
+
+/// How far `j` and `k` scroll the mail while the hints are up, in points.
+pub const HINT_SCROLL: f32 = 240.0
+
 priv fn sign_out() -> Action {
     entry(.SignOut, [Chord { key: ui.KeyIn.Char { ch: 'O' }, mods: ui.Mods { cmd: true, shift: true } }, Chord { key: ui.KeyIn.Char { ch: 'o' }, mods: ui.Mods { cmd: true, shift: true } }], "ctrl+shift+o", "sign out", 8, "ctrl+shift+o", "sign out")
 }
 
 priv fn quit(rank: u64) -> Action { entry(.Quit, [ch('q')], "q", "quit", rank, "q", "quit") }
+
+/// Updates have no key of their own: the palette runs them.
+priv fn check_update() -> Action { entry(.CheckUpdate, [], ":", "check for updates", 0, "", "") }
+
+priv fn update_entries(s: State, mut out: Vec<Action>) {
+    if !s.update.ready.is_empty() { out.push(entry(.Restart, [], ":", "restart drain", 0, "", "")) }
+    out.push(check_update())
+}
 
 /// `:` anywhere, and Ctrl+K even where `:` is a character.
 priv fn palette_entry(typing: bool) -> Action {
@@ -244,6 +275,7 @@ pub fn catalog(live: bool) -> Vec<Listed> {
     let reader: Vec<Action> = []
     mail_actions(Inbox { reading: true }, mut reader)
     reader.push(html_action())
+    reader.push(links_action())
     attachment_entries(mut reader, true)
     add(mut out, move reader, "Reader")
     let drained: Vec<Action> = []
@@ -263,7 +295,7 @@ pub fn catalog(live: bool) -> Vec<Listed> {
         add(mut out, [entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""), entry(.CancelSignIn, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""), entry(.Reload, [plain(ui.KeyIn.Enter)], "enter", "try again", 1, "", "")], "Sign-in")
         add(mut out, [sign_out()], "Account")
     }
-    add(mut out, [quit(0), entry(.Help, upper('?'), "?", "help", 1, "", "")], "Anywhere")
+    add(mut out, [check_update(), quit(0), entry(.Help, upper('?'), "?", "help", 1, "", "")], "Anywhere")
     out
 }
 
@@ -331,7 +363,11 @@ pub fn actions(s: State) -> Vec<Action> {
         out.push(entry(.Help, upper('?'), "?", "close", 1, "", ""))
         return out
     }
-    screen_actions(s, mut out)
+    if s.hints.is_some() && has_links(s) {
+        hint_entries(s, mut out)
+    } else {
+        screen_actions(s, mut out)
+    }
     let typing = s.ai.screen == .Edit || s.search.editing
     out.push(palette_entry(typing))
     // In a field `?` is just a character, so the row being typed in takes it with Ctrl.
@@ -355,6 +391,7 @@ priv fn search_entry() -> Action {
 priv fn screen_actions(s: State, mut out: Vec<Action>) {
     if s.search.active {
         out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "back", 1, "esc", "back"))
+        update_entries(s, mut out)
         if !s.search.query.is_empty() { out.push(entry(.SearchTab, [ctrl('f')], "ctrl+f", "inbox", 3, "ctrl+f", "switch to inbox")) }
         if s.search.editing {
             out.push(entry(.SearchSubmit, [plain(ui.KeyIn.Enter)], "enter", "search", 1, "enter", "run Gmail search"))
@@ -427,6 +464,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
     out.push(quit(if s.screen != .Inbox { 1 } else { 7 }))
     if s.demo && s.live { out.push(entry(.LeaveSample, [ctrl('g')], "ctrl+g", "return to sign in", 1, "", "")) }
     if s.live && !s.demo && s.screen != .SignIn { out.push(sign_out()) }
+    update_entries(s, mut out)
 }
 
 /// The keyboard's version of what a pointer message does: the same thing at the cursor.
@@ -434,6 +472,7 @@ pub fn twin(s: State, msg: Msg) -> Msg {
     match msg {
         .OpenAt(_) | .SearchAt(_) => .Open
         .AttachmentAt(_) => .AttachmentNext
+        .LinkAt(_) | .LinkHover(_) | .LinkLeave(_) => .Links
         .ToggleAt(_) | .PaintStart(_) | .PaintTo(_) => .Toggle
         .RangeTo(_) => .ExtendDown
         .ScrollBy(_) | .ScrollTo(_) => if s.palette { .Down } else { .PageDown }
@@ -459,8 +498,32 @@ pub fn find(acts: Vec<Action>, msg: Msg) -> Option<u64> {
 /// Binds every key. Call once per frame.
 pub fn bind(acts: Vec<Action>, mut v: ui.View<Msg>) {
     for a in acts {
-        for c in a.keys { v.key(c.key, c.mods, a.msg.clone()) }
+        for c in any_layout(a.keys) { v.key(c.key, c.mods, a.msg.clone()) }
     }
+}
+
+/// `keys` as any keyboard layout types them. A key is the character it types, and whether that
+/// takes Shift depends on the layout: `/` is Shift+7 on a Spanish keyboard and digits need it on a
+/// French one. Letters keep their Shift, which is what makes them capitals.
+pub fn any_layout(keys: Vec<Chord>) -> Vec<Chord> {
+    let out: Vec<Chord> = []
+    for c in keys {
+        push_chord(mut out, c)
+        if c.key is .Char { ch } {
+            let letter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+            if !letter {
+                let other = c.mods
+                other.shift = !other.shift
+                push_chord(mut out, Chord { key: c.key, mods: other })
+            }
+        }
+    }
+    out
+}
+
+priv fn push_chord(mut out: Vec<Chord>, c: Chord) {
+    for o in out { if o.key == c.key && o.mods == c.mods { return } }
+    out.push(c)
 }
 
 /// Makes the node just declared send `msg` when clicked, if a key does the same.

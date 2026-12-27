@@ -20,7 +20,7 @@ test "the repository carries no Google client" {
 }
 
 test "an installed build finds its updater beside it, or in the app's Resources" {
-    assert updater_path("/h/.local/lib/drain/releases/v1", .Linux) == "/h/.local/lib/drain/releases/v1/drain-update.sh"
-    assert updater_path("/h/Applications/drain.app/Contents/MacOS", .MacOs) == "/h/Applications/drain.app/Contents/Resources/drain-update.sh"
-    assert updater_path("", .Linux).is_empty()
+    assert drain.update.updater_path("/h/.local/lib/drain/releases/v1", .Linux) == "/h/.local/lib/drain/releases/v1/drain-update.sh"
+    assert drain.update.updater_path("/h/Applications/drain.app/Contents/MacOS", .MacOs) == "/h/Applications/drain.app/Contents/Resources/drain-update.sh"
+    assert drain.update.updater_path("", .Linux).is_empty()
 }

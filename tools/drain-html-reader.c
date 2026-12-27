@@ -1,9 +1,50 @@
-/* Render untrusted email HTML without creating a visible window. */
+/* Render untrusted email HTML without creating a visible window.
+ *   drain-html-reader MODE SCHEME BACKGROUND TEXT ACCENT MUTED < email.html
+ * prints `drain-reader 2`, `link URL` and `rect X Y W H` lines, `png`, and the base64 picture. */
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
 #include <stdio.h>
 #include <string.h>
 
+/* Where the links are, for drain to lay over the picture. Run by drain, never by the email, in a
+ * script world of its own, so nothing in the email can stand in for what it calls. The same
+ * script as drain-html-reader.m's. */
+static const char *LINKS =
+    "(function () {\n"
+    "  var D = Document.prototype, E = Element.prototype;\n"
+    "  var all = function (from, of, what) { return Array.prototype.slice.call(of.querySelectorAll.call(from, what)); };\n"
+    "  var found = all(document, D, 'a[href]');\n"
+    "  var out = 'drain-reader 2\\n', links = 0, rects = 0;\n"
+    "  for (var i = 0; i < found.length && links < 200 && rects < 500; i++) {\n"
+    "    var a = found[i];\n"
+    "    if (!(a instanceof HTMLAnchorElement)) continue;\n"
+    "    var url = a.href;\n"
+    "    if (url.length > 2048 || !/^(https?:\\/\\/[^\\/?#@\\\\]+([\\/?#]|$)|mailto:.)/i.test(url) || /[^\\x21-\\x7e]/.test(url)) continue;\n"
+    "    if (getComputedStyle(a).visibility !== 'visible') continue;\n"
+    "    var boxes = [];\n"
+    "    [a].concat(all(a, E, '*').slice(0, 50)).forEach(function (e) {\n"
+    "      Array.prototype.forEach.call(E.getClientRects.call(e), function (r) {\n"
+    "        var x = Math.max(0, Math.floor(r.left)), y = Math.max(0, Math.floor(r.top));\n"
+    "        var right = Math.min(680, Math.ceil(r.right)), bottom = Math.min(7000, Math.ceil(r.bottom));\n"
+    "        if (right - x < 3 || bottom - y < 3) return;\n"
+    "        var covers = function (p, q) { return p[0] <= q[0] && p[1] <= q[1] && p[2] >= q[2] && p[3] >= q[3]; };\n"
+    "        var box = [x, y, right, bottom];\n"
+    "        if (boxes.some(function (o) { return covers(o, box); })) return;\n"
+    "        boxes = boxes.filter(function (o) { return !covers(box, o); });\n"
+    "        boxes.push(box);\n"
+    "      });\n"
+    "    });\n"
+    "    boxes = boxes.slice(0, 500 - rects);\n"
+    "    if (!boxes.length) continue;\n"
+    "    links++;\n"
+    "    rects += boxes.length;\n"
+    "    out += 'link ' + url + '\\n';\n"
+    "    boxes.forEach(function (b) { out += 'rect ' + b[0] + ' ' + b[1] + ' ' + (b[2] - b[0]) + ' ' + (b[3] - b[1]) + '\\n'; });\n"
+    "  }\n"
+    "  return out + 'png\\n';\n"
+    "})()\n";
+static const char *WORLD = "drain";
+static char *header;
 static GMainLoop *loop;
 static int status = 1;
 static gboolean initial = TRUE;
@@ -22,16 +63,25 @@ static void snapshot_done(GObject *source, GAsyncResult *result, gpointer data) 
         GBytes *png = gdk_texture_save_to_png_bytes(texture);
         gsize len; const guchar *bytes = g_bytes_get_data(png, &len);
         gchar *encoded = g_base64_encode(bytes, len);
-        if (fputs(encoded, stdout) >= 0 && fflush(stdout) == 0) status = 0;
+        if (fputs(header, stdout) >= 0 && fputs(encoded, stdout) >= 0 && fflush(stdout) == 0) status = 0;
         g_free(encoded); g_bytes_unref(png);
     }
     if (error) g_error_free(error);
     if (texture) g_object_unref(texture);
     g_main_loop_quit(loop);
 }
+static void links_done(GObject *source, GAsyncResult *result, gpointer data) {
+    (void)data; GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), result, &error);
+    if (value && jsc_value_is_string(value)) header = jsc_value_to_string(value);
+    if (error) g_error_free(error);
+    if (value) g_object_unref(value);
+    if (!header || strlen(header) > 600000) { g_main_loop_quit(loop); return; }
+    webkit_web_view_get_snapshot(WEBKIT_WEB_VIEW(source), WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL, snapshot_done, NULL);
+}
 static void loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     (void)data;
-    if (event == WEBKIT_LOAD_FINISHED) webkit_web_view_get_snapshot(view, WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL, snapshot_done, NULL);
+    if (event == WEBKIT_LOAD_FINISHED) webkit_web_view_evaluate_javascript(view, LINKS, -1, WORLD, NULL, NULL, links_done, NULL);
 }
 int main(int argc, char **argv) {
     if (argc != 7) return 2;
@@ -48,7 +98,9 @@ int main(int argc, char **argv) {
     webkit_network_session_set_proxy_settings(session, WEBKIT_NETWORK_PROXY_MODE_CUSTOM, nowhere);
     webkit_network_proxy_settings_free(nowhere);
     WebKitSettings *settings = webkit_settings_new();
-    webkit_settings_set_enable_javascript(settings, FALSE);
+    /* The engine stays on for drain's own script; markup, the email's every `<script>`, handler
+     * and `javascript:` address, stays off. */
+    webkit_settings_set_enable_javascript(settings, TRUE);
     webkit_settings_set_enable_javascript_markup(settings, FALSE);
     g_object_set(settings, "enable-dns-prefetching", FALSE, NULL);
     webkit_settings_set_allow_file_access_from_file_urls(settings, FALSE);
@@ -67,5 +119,5 @@ int main(int argc, char **argv) {
     g_signal_connect(view,"load-changed",G_CALLBACK(loaded),NULL);
     loop=g_main_loop_new(NULL,FALSE); g_timeout_add_seconds(15,timeout,NULL);
     webkit_web_view_load_html(view,html->str,NULL); g_main_loop_run(loop);
-    g_main_loop_unref(loop); g_string_free(html,TRUE); return status;
+    g_free(header); g_main_loop_unref(loop); g_string_free(html,TRUE); return status;
 }

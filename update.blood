@@ -1,0 +1,284 @@
+/// Updates, as the window sees them. The installed updater does the work (`install.sh --update`,
+/// detached, so it outlives the window); drain asks it to check, reads the status file it writes,
+/// and notices a newer version on disk whoever put it there.
+namespace drain.update
+
+/// How often an open drain checks again, in seconds.
+const EVERY: u64 = 21_600
+/// How often the installed version is read, and how long a message stays, in nanoseconds.
+const LOOK: u64 = 5_000_000_000
+const SAID: u64 = 8_000_000_000
+/// Longer than the updater's own download limit: past this it is not coming back.
+const GIVE_UP: u64 = 1_200_000_000_000
+
+const CHECKING: str = "Checking for updates…"
+
+/// What the window shows and what it has been asked to do.
+pub struct Update {
+    /// A newer version that is installed and starts with the next launch; empty otherwise.
+    pub ready: str = ""
+    /// What the last check or restart has to say, for a few seconds.
+    pub said: str = ""
+    /// A check was asked for and the loop has not started it yet.
+    pub asked: bool = false
+    pub checking: bool = false
+    pub restart: bool = false
+}
+
+pub fn ready_text(version: str) -> str { "drain $version is ready, restart to use it" }
+
+/// "Check for updates". The demo never touches the network.
+pub fn ask(mut u: Update, demo: bool) {
+    if u.checking || u.asked || u.restart { return }
+    if demo {
+        u.said = "Updates are off in the demo"
+    } else if !u.ready.is_empty() {
+        // Nothing more to learn until a restart, and a second install over this one would
+        // delete the release that is running.
+        u.said = ready_text(u.ready)
+    } else {
+        u.asked = true
+        u.said = CHECKING
+    }
+}
+
+/// "Restart drain", which only an installed newer version offers.
+pub fn ask_restart(mut u: Update) {
+    if u.ready.is_empty() || u.restart { return }
+    u.restart = true
+    u.said = "Restarting…"
+}
+
+/// One line of the updater's status file.
+@derive(Eq)
+pub enum Report {
+    Downloading(str)
+    Installing(str)
+    /// The version installed now, newly or not.
+    Installed(str)
+    Off
+    Busy
+    Failed(str)
+}
+
+priv fn number(part: str) -> Option<u64> {
+    if part.is_empty() || (part.len() > 1 && part.starts_with("0")) { return .None }
+    let n: Option<u64> = try std.num.parse_u64(part)
+    n
+}
+
+/// The three numbers of `vX.Y.Z`.
+priv fn parts(version: str) -> Option<Vec<u64>> {
+    if !version.starts_with("v") { return .None }
+    let out: Vec<u64> = []
+    let digits = version[1..].clone()
+    for part in digits.split(".") {
+        let .Some(n) = number(part) else { return .None }
+        out.push(n)
+    }
+    if out.len() != 3 { return .None }
+    .Some(out)
+}
+
+/// Whether version `a` is newer than `b`. Anything that is no version is newer than nothing.
+pub fn newer(a: str, b: str) -> bool {
+    let .Some(x) = parts(a) else { return false }
+    let .Some(y) = parts(b) else { return false }
+    for i in 0..3u64 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+/// Reads the status file, and nothing but exactly what the updater writes.
+pub fn parse(text: str) -> Option<Report> {
+    if !text.ends_with("\n") { return .None }
+    let line = text[0..text.len() - 1].clone()
+    if line == "off" { return .Some(.Off) }
+    if line == "busy" { return .Some(.Busy) }
+    let words: Vec<str> = []
+    for word in line.split(" ") { words.push(word.clone()) }
+    if words.len() != 2 { return .None }
+    if words[0] == "failed" {
+        for code in ["offline", "download", "checksum", "release", "system", "other"] {
+            if words[1] == code { return .Some(.Failed(words[1].clone())) }
+        }
+        return .None
+    }
+    let .Some(_) = parts(words[1]) else { return .None }
+    if words[0] == "downloading" { return .Some(.Downloading(words[1].clone())) }
+    if words[0] == "installing" { return .Some(.Installing(words[1].clone())) }
+    if words[0] == "installed" { return .Some(.Installed(words[1].clone())) }
+    .None
+}
+
+priv fn failure(code: str) -> str {
+    match code {
+        "offline" => "Update failed: can't reach GitHub"
+        "download" => "Update failed: download didn't finish"
+        "checksum" => "Update failed: checksum doesn't match"
+        "release" => "Update failed: bad release"
+        "system" => "Update failed: this system can't run it"
+        _ => "Update failed, see update.log"
+    }
+}
+
+/// Takes a report in. Returns whether the check is over.
+pub fn take(mut u: Update, report: Report, running: str) -> bool {
+    match report {
+        .Downloading(v) => u.said = "Downloading drain $v…"
+        .Installing(v) => u.said = "Installing drain $v…"
+        .Installed(v) => {
+            if newer(v, running) {
+                u.ready = v.clone()
+                u.said = ready_text(v)
+            } else {
+                u.said = "drain is up to date ($running)"
+            }
+        }
+        .Off => u.said = "Updates are off"
+        .Busy => u.said = "An update is already running"
+        .Failed(code) => u.said = failure(code)
+    }
+    match report {
+        .Downloading(_) | .Installing(_) => false
+        _ => true
+    }
+}
+
+/// Where an installed build keeps its updater: beside the program on Linux, in the app's
+/// `Resources` on macOS. A build run from the checkout has none, so it never updates itself.
+pub fn updater_path(dir: str, os: std.os.Os) -> str {
+    if dir.is_empty() { return "" }
+    if os is .MacOs {
+        let contents = std.path.parent(dir) catch { NotFound => return "" }
+        std.path.join(contents, "Resources/drain-update.sh")
+    } else {
+        std.path.join(dir, "drain-update.sh")
+    }
+}
+
+/// The installed program, by the path an update changes: not the release this one runs from.
+pub fn program_path(dir: str, os: std.os.Os) -> str {
+    if dir.is_empty() { return "" }
+    // macOS replaces the whole app, so the same path is the new program.
+    if os is .MacOs { return std.path.join(dir, "drain") }
+    let releases = std.path.parent(dir) catch { NotFound => return "" }
+    if !releases.ends_with("/lib/drain/releases") { return "" }
+    let root = std.path.parent(releases) catch { NotFound => return "" }
+    std.path.join(root, "current/drain")
+}
+
+/// The `VERSION` file of whatever is installed now.
+pub fn version_path(dir: str, os: std.os.Os) -> str {
+    let program = program_path(dir, os)
+    if program.is_empty() { return "" }
+    let beside = std.path.parent(program) catch { NotFound => return "" }
+    if os is .MacOs {
+        let contents = std.path.parent(beside) catch { NotFound => return "" }
+        std.path.join(contents, "Resources/VERSION")
+    } else {
+        std.path.join(beside, "VERSION")
+    }
+}
+
+/// The loop's side of updates: the paths and the timers.
+pub struct Watch {
+    pub script: str = ""
+    pub version: str = ""
+    pub cache: str = ""
+    status: str = ""
+    auto_at: u64 = 0
+    look_at: u64 = 0
+    give_up_at: u64 = 0
+    shown: str = ""
+    shown_until: u64 = 0
+}
+
+priv fn wall_seconds() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns > 0 { (ns / 1_000_000_000).to_u64() } else { 0 }
+}
+
+/// Runs the updater detached. With `status` it reports there; without, it says nothing.
+priv fn spawn(script: str, status: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if script.is_empty() || !(std.sys.Fs.exists(script) ?? false) { return false }
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "sh \"$$0\" --update \"$$@\" </dev/null >/dev/null 2>&1 &")
+    std.sys.arg(mut cmd, script)
+    if !status.is_empty() {
+        std.sys.arg(mut cmd, "--status")
+        std.sys.arg(mut cmd, status)
+    }
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    ran.is_some()
+}
+
+/// The check at launch, silent: the next one is due `EVERY` later.
+pub fn Watch.start(mut w: Watch) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    w.auto_at = wall_seconds() + EVERY
+    // Without it this launch just doesn't check.
+    let _ = spawn(w.script, "")
+}
+
+/// Call every turn of the loop. Returns whether what the window shows changed.
+pub fn Watch.tick(mut w: Watch, mut u: Update, running: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let before = (u.ready.clone(), u.said.clone())
+    let now = std.sys.Clock.now()
+    // By the wall clock, so that the hours a laptop sleeps count.
+    if u.ready.is_empty() && wall_seconds() >= w.auto_at {
+        w.auto_at = wall_seconds() + EVERY
+        let _ = spawn(w.script, "")
+    }
+    if now >= w.look_at {
+        w.look_at = now + LOOK
+        let found = if w.version.is_empty() { "" } else { (std.sys.Fs.read_text(w.version) ?? "").trim().clone() }
+        if newer(found, running) { u.ready = found }
+    }
+    if u.asked {
+        u.asked = false
+        w.status = std.path.join(w.cache, "update.status.${std.sys.Clock.wall().ns}")
+        if w.version.is_empty() || !(std.sys.Fs.exists(w.script) ?? false) {
+            u.said = "Updates aren't available for this copy"
+        } else if spawn(w.script, w.status) {
+            u.checking = true
+            w.give_up_at = now + GIVE_UP
+        } else {
+            u.said = "Couldn't start the update check"
+        }
+    }
+    if u.checking {
+        let over = if parse(std.sys.Fs.read_text(w.status) ?? "") is .Some(report) {
+            take(mut u, report, running)
+        } else if now >= w.give_up_at {
+            u.said = "The update check stopped"
+            true
+        } else {
+            false
+        }
+        if over {
+            u.checking = false
+            let _ = (try std.sys.Fs.remove(w.status)).is_ok()
+        }
+    }
+    if u.said != w.shown {
+        w.shown = u.said.clone()
+        w.shown_until = now + SAID
+    } else if !u.said.is_empty() && !u.checking && !u.restart && now >= w.shown_until {
+        u.said = ""
+        w.shown = ""
+    }
+    u.ready != before.0 || u.said != before.1
+}
+
+/// Starts the installed program with `args` in a session of its own, silent, so that it outlives
+/// this window. The caller sees that it stays up, then lets go of it.
+pub fn relaunch(program: str, args: [str]) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Null
+    opts.stdout = .Null
+    opts.stderr = .Null
+    opts.detached = true
+    std.sys.spawn_io(cmd, opts)?
+}

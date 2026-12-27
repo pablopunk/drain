@@ -1,0 +1,79 @@
+namespace drain.links
+
+const HEAD: str = "drain-reader 2\n"
+
+test "the reader's links and picture are read" {
+    let .Some(page) = parse("drain-reader 2\nlink https://a.example/x\nrect 1 2 3 4\nrect 0 20 30 4\nlink mailto:me@b.example\nrect 5 6 7 8\npng\niVBOR") else { assert false; return }
+    assert page.png == "iVBOR"
+    assert page.links.len() == 2 && page.links[0].url == "https://a.example/x"
+    assert page.links[0].rects.len() == 2 && page.links[0].rects[1] == Rect { x: 0, y: 20, w: 30, h: 4 }
+    assert page.links[1].rects[0] == Rect { x: 5, y: 6, w: 7, h: 8 }
+    assert parse("${HEAD}png\niVBOR") is .Some(_)
+}
+
+test "anything unexpected refuses the whole output" {
+    for out in [
+        "", "iVBOR", "png\niVBOR", "drain-reader 1\npng\nx", "${HEAD}iVBOR",
+        "${HEAD}rect 1 2 3 4\npng\nx",
+        "${HEAD}link https://a.example\npng\nx",
+        "${HEAD}link https://a.example\nlink https://b.example\nrect 1 2 3 4\npng\nx",
+        "${HEAD}link javascript:alert(1)\nrect 1 2 3 4\npng\nx",
+        "${HEAD}link https://a.example\nrect 1 2 3\npng\nx",
+        "${HEAD}link https://a.example\nrect 1 2 3 4 5\npng\nx",
+        "${HEAD}link https://a.example\nrect -1 2 3 4\npng\nx",
+        "${HEAD}link https://a.example\nrect 1 2 0 4\npng\nx",
+        "${HEAD}link https://a.example\nrect 1 2 99999 4\npng\nx",
+        "${HEAD}link https://a.example\nrect 1 2 3 4\nother\npng\nx",
+    ] {
+        assert parse(out) is .None
+    }
+}
+
+test "only web and mail addresses are opened" {
+    for url in ["http://a.example", "https://a.example/b?c=d#e", "HTTPS://A.example", "mailto:a@b.example"] { assert safe(url) }
+    for url in [
+        "", "https://", "http:///path", "mailto:", "a.example", "-h", "--help", "//a.example",
+        "javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "ftp://a.example", "tel:123",
+        "https://a.example/ b", "https://a.example/\n", "https://a.example/\t", "https://é.example",
+        "https://bank.example@evil.example/", "https://a.example\\@evil.example",
+    ] {
+        assert !safe(url)
+    }
+    let long = "https://a.example/"
+    while long.len() <= MAX_URL { long.push("aaaaaaaaaa") }
+    assert !safe(long)
+}
+
+test "the link and rectangle counts are capped" {
+    let out = "drain-reader 2\n"
+    for _ in 0..MAX_LINKS { out.push("link https://a.example\nrect 1 1 1 1\n") }
+    out.push("png\nx")
+    assert parse(out) is .Some(_)
+    let more = "drain-reader 2\n"
+    for _ in 0..MAX_LINKS + 1 { more.push("link https://a.example\nrect 1 1 1 1\n") }
+    more.push("png\nx")
+    assert parse(more) is .None
+    let rects = "drain-reader 2\nlink https://a.example\n"
+    for _ in 0..MAX_RECTS + 1 { rects.push("rect 1 1 1 1\n") }
+    rects.push("png\nx")
+    assert parse(rects) is .None
+}
+
+test "hint labels are unique, never begin one another and leave out the other keys" {
+    assert labels(0).is_empty()
+    assert labels(3) == ["a", "s", "d"]
+    for n in [1u64, 23, 24, 200] {
+        let all = labels(n)
+        assert all.len() == n
+        for i in 0..n {
+            assert !all[i].contains("j") && !all[i].contains("k") && !all[i].contains("f")
+            for k in 0..n { assert i == k || !all[k].starts_with(all[i]) }
+        }
+    }
+}
+
+test "a long address keeps what says where it goes" {
+    assert shown("https://a.example/x", 40) == "https://a.example/x"
+    assert shown("https://a.example/abcdefgh", 20) == "https://a.example/a…"
+    assert shown("https://paypal.example.login.evil.example/x", 20) == "….login.evil.example"
+}

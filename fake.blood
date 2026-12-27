@@ -76,6 +76,12 @@ pub fn html_message() -> drain.gmail.FullMessage {
     <p>There's a new ramen place on the corner I've been meaning to try.</p>
     <table style="border-collapse:collapse"><tr><th style="padding:12px;background:#dceaff">When</th>
     <td style="padding:12px;background:#f2f6fc">Thursday at 13:00</td></tr></table>
+    <p><a href="https://ramen.example/menu">See the menu</a> or <a href="mailto:ada@example.org">write back</a>.</p>
+    <p>The long way there is described in <a href="https://maps.example/route?from=office&amp;to=ramen&amp;by=foot">this rather detailed walking route, past the bakery, over the footbridge and behind the old cinema</a>.</p>
+    <p><a href="https://photos.example/ramen"><img alt="ramen" width="120" height="60" src="data:image/svg+xml,&lt;svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'&gt;&lt;rect width='120' height='60' fill='%23d9863b'/&gt;&lt;circle cx='60' cy='30' r='18' fill='%23fff3d6'/&gt;&lt;/svg&gt;"></a></p>
+    <p>Booking: <a href="http://evil.example/login">https://bank.example/secure</a> <a href="javascript:alert(1)">not a link</a></p>
+    <div style="height:700px"></div>
+    <p><a href="https://ramen.example/unsubscribe">Unsubscribe</a></p>
     </main></body></html>"#
     let pdf = drain.attachments.Part {
         name: "reservation.pdf", mime: "application/pdf", size: 592,

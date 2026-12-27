@@ -27,7 +27,7 @@ test "Gmail search keeps separate pages, ignores stale replies and preserves inb
     press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
     let req = outgoing(mut s)
     assert req.len() == 1
-    let .Search { query, page_token } = req[0] else { assert false; return }
+    let .Search { query, page_token, .. } = req[0] else { assert false; return }
     assert query == "in:anywhere invoice" && page_token == ""
     apply_event(mut s, .SearchResults { query: "older query", page_token: "", mails: [], next_page_token: "" })
     assert s.search.loading
@@ -88,4 +88,23 @@ test "search mutations reconcile inbox and pending search results" {
     assert s.inbox.mails.is_empty()
     press(mut w, mut s, char('u'), ui.Mods {})
     assert s.inbox.mails.len() == 1 && !s.inbox.mails[0].unread
+}
+
+priv fn hits(query: str, typing: bool) -> u64 { local_matches(drain.fake.inbox().mails, query, typing).len() }
+
+test "local matching takes whole words, and the start of the one being typed" {
+    assert hits("ramen", false) == 1 && hits("RAMEN place", false) == 1
+    assert hits("rame", false) == 0 && hits("rame", true) == 1
+    assert hits("rame place", true) == 0
+    assert hits("48213", false) == 1
+}
+
+test "local matching answers the simple operators and no others" {
+    assert hits("from:github", false) == 3 && hits("from:github checks", false) == 2
+    assert hits("subject:ramen", false) == 0 && hits("subject:lunch", false) == 1
+    assert hits("from:ada is:unread", false) == 1 && hits("from:ada is:read", false) == 0
+    assert hits("is:starred", false) == 2
+    for query in ["has:attachment", "in:anywhere ramen", "ramen -lunch", "ramen OR lunch", "\"ramen place\"", "(ramen)", "from:", "label:work", "newer_than:2d", "{ramen lunch}"] {
+        assert hits(query, false) == 0 && hits(query, true) == 0
+    }
 }
