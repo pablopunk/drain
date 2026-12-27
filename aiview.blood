@@ -175,7 +175,7 @@ priv fn categories(s: drain.State, acts: Vec<drain.Action>, mut v: ui.View<drain
             } else {
                 let cat = s.ai.config.categories[i]
                 v.row_ix(i, row_box(style)) { mut v =>
-                    lead(mut v, l, here, if i < 8 { "${i + 2}" } else { "" })
+                    lead(mut v, l, here, if i < 7 { "${i + 3}" } else { "" })
                     v.text_box("name", drain.fit(cat.name, 24), .Fixed(200.0), .Hug, l.strong)
                     let about = drain.fit(cat.description.replace("\n", " "), room(width, here))
                     v.text_box("about", about, .Fill, .Fixed(18.0), l.muted)

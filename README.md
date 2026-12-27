@@ -14,13 +14,15 @@ Prototype: your Gmail inbox (the newest 100), talked to directly with no server 
 
 The mouse works too: click a mail to open it, click or drag its checkbox to select, Shift-click for a range, Ctrl- or right-click to tick one, scroll or drag the scrollbar, and click the words in the footer.
 
+`l` sets mail aside for **Later** (`l` again brings it back). It stays in your Gmail inbox under a `Later` label, which drain creates the first time, but leaves `All`, so you can reach zero; find it in the `Later` tab (`2`).
+
 drain opens on your last inbox right away and syncs behind it: what you did elsewhere applies quietly, and new mail waits in a row at the top until you press `n`. The cache is `~/.cache/drain/inbox.json`, readable only by you and deleted on sign-out. Each row also shows its Gmail labels, in their Gmail colors, and a `*` when starred.
 
 Press `:` (or `Ctrl+K`) on any screen to search every command and its keys, and `?` for the keys that work where you are.
 
 ## AI categories (optional, off by default)
 
-Name your own categories (`C`, a list you edit in place: `a` adds, `i` edits, `dd` deletes), connect your own [OpenRouter](https://openrouter.ai) account (`c`), and drain tags each mail with every category it fits (it is asked a yes/no question per category, so adding or editing one leaves the others' mails where they are); each category gets a tab above the list (`Tab`, `Shift+Tab` or `1`–`9`; selection and actions stay within it), and `c` selects a whole category so `e` archives it. It never archives by itself. While on, each mail's sender, subject and first 200 characters, plus your category names and descriptions, go from your computer to OpenRouter and the model's provider, with zero data retention requested. There is no drain server. Settings are in `~/.config/drain/categories.toml`.
+Name your own categories (`C`, a list you edit in place: `a` adds, `i` edits, `dd` deletes), connect your own [OpenRouter](https://openrouter.ai) account (`c`), and drain tags each mail with every category it fits (it is asked a yes/no question per category, so adding or editing one leaves the others' mails where they are); each category gets a tab above the list (`Tab`, `Shift+Tab`, or `3`–`9` after `All` and `Later`; selection and actions stay within it), and `c` selects a whole category so `e` archives it. It never archives by itself. While on, each mail's sender, subject and first 200 characters, plus your category names and descriptions, go from your computer to OpenRouter and the model's provider, with zero data retention requested. There is no drain server. Settings are in `~/.config/drain/categories.toml`.
 
 ## Gmail
 

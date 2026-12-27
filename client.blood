@@ -9,7 +9,7 @@ const EXPIRY_MARGIN_S: u64 = 60
 /// What the running job is for.
 @derive(Copy, Eq)
 priv enum Stage {
-    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, ReadMessage, Modify, Labels, LabelColors
+    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, ReadMessage, Modify, Labels, LabelColors, FindLater, CreateLater
 }
 
 pub linear struct Client {
@@ -40,6 +40,10 @@ pub linear struct Client {
     // The labels, asked for once a run.
     priv labelled: bool = false
     priv labels: Vec<drain.labels.Label> = []
+    /// The labels were asked for ahead of a load, which needs to know the `Later` one.
+    priv looked: bool = false
+    /// The id of the `Later` label, or empty while none is known.
+    priv later: str = ""
 }
 
 pub fn Client.new(home: str) -> Client needs { std.sys.Fs } {
@@ -106,6 +110,10 @@ priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, s
             pop(mut c)
             begin_sign_in(mut c)
         }
+        .Load if !c.labelled && !c.looked => {
+            c.looked = true
+            let _ = (try c.queue.insert(0, .Labels)).is_ok()
+        }
         .Load | .Apply(_) | .Labels | .ReadMessage(_) | .Search { .. } => begin_call(mut c)
         .CancelSignIn | .SignOut => pop(mut c)
     }
@@ -143,6 +151,8 @@ priv fn need_sign_in(mut c: Client, why: str) {
     c.retried = false
     c.access = ""
     c.labelled = false
+    c.looked = false
+    c.later = ""
     c.events.push(.SignInNeeded(why.clone()))
 }
 
@@ -245,6 +255,8 @@ priv fn finish(mut c: Client, stage: Stage, move done: drain.job.Done) needs { s
         .Modify => modified(mut c, done)
         .Labels => labels_listed(mut c, done)
         .LabelColors => labels_colored(mut c, done)
+        .FindLater => later_listed(mut c, done)
+        .CreateLater => later_created(mut c, done)
     }
 }
 
@@ -409,7 +421,13 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock } {
         return
     }
     let body = ""
-    if c.queue.get_view(0) is .Some(.Apply(change)) { body = modify_body(change) }
+    if c.queue.get_view(0) is .Some(.Apply(change)) {
+        if (change.action == .Later || change.action == .Unlater) && c.later.is_empty() {
+            curl(mut c, .FindLater, drain.curl.get(drain.labels.URL, c.access))
+            return
+        }
+        body = modify_body(change, c.later)
+    }
     if c.queue.get_view(0) is .Some(.ReadMessage(id)) {
         if !valid_id(id) { fail_front(mut c, "invalid message id"); return }
         curl(mut c, .ReadMessage, drain.curl.get(full_message_url(id), c.access))
@@ -548,7 +566,9 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
                 if !m.in_inbox && !(c.queue.get_view(0) is .Some(.Search { .. })) { continue }
                 let sent = std.time.Timestamp { ns: sent_ns(m) }
                 let offset = std.sys.Clock.zone_offset(sent) ?? now_offset
-                mails.push(to_mail(m, i + 1, now, now_offset, offset))
+                let mail = to_mail(m, i + 1, now, now_offset, offset)
+                mail.later = !c.later.is_empty() && mail.labels.contains(c.later)
+                mails.push(mail)
             }
             .Err(_) => {
                 failed += 1
@@ -580,8 +600,65 @@ priv fn want_labels(mut c: Client) {
     if !c.labelled { c.queue.push(.Labels) }
 }
 
+/// What a change to `Later` does once the labels have been looked through.
+@derive(Copy, Eq)
+enum AfterLookup { Send, Create, Nothing }
+
+fn after_lookup(id: str, adding: bool) -> AfterLookup {
+    if !id.is_empty() { .Send } else if adding { .Create } else { .Nothing }
+}
+
+/// The labels, asked for because a change needs the `Later` one: it is made if there is none.
+priv fn later_listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process } {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) { return }
+    if r.status != 200 {
+        fail_front(mut c, refusal(done, r))
+        return
+    }
+    let parsed = try drain.labels.parse_list(r.body)
+    match move parsed {
+        .Err(_) => fail_front(mut c, "unreadable reply from Gmail")
+        .Ok(found) => {
+            c.later = drain.labels.later_id(found)
+            let adding = if c.queue.get_view(0) is .Some(.Apply(change)) { change.action == .Later } else { false }
+            match after_lookup(c.later, adding) {
+                // With the id known, the next poll sends the change.
+                .Send => {}
+                .Create => curl(mut c, .CreateLater, drain.curl.post_json(drain.labels.URL, drain.labels.LATER_BODY, c.access))
+                // No such label, so there is nothing to take off.
+                .Nothing => {
+                    c.events.push(.Applied)
+                    pop(mut c)
+                }
+            }
+        }
+    }
+}
+
+priv fn later_created(mut c: Client, done: drain.job.Done) {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) { return }
+    if r.status != 200 {
+        fail_front(mut c, refusal(done, r))
+        return
+    }
+    let parsed = try drain.labels.parse_one(r.body)
+    match move parsed {
+        .Ok(l) => {
+            if drain.labels.valid_id(l.id) {
+                c.later = l.id.clone()
+            } else {
+                fail_front(mut c, "unreadable reply from Gmail")
+            }
+        }
+        .Err(_) => fail_front(mut c, "unreadable reply from Gmail")
+    }
+}
+
 priv fn labels_done(mut c: Client) {
     c.labelled = true
+    c.later = drain.labels.later_id(c.labels)
     c.events.push(.Labels(std.mem.take(mut c.labels)))
     pop(mut c)
 }
@@ -636,6 +713,10 @@ priv fn modified(mut c: Client, done: drain.job.Done) {
         c.events.push(.Applied)
         pop(mut c)
     } else {
+        // The label may have been deleted elsewhere: look it up again next time.
+        if c.queue.get_view(0) is .Some(.Apply(change)) {
+            if change.action == .Later || change.action == .Unlater { c.later = "" }
+        }
         fail_front(mut c, refusal(done, r))
     }
 }

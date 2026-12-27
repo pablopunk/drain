@@ -25,6 +25,8 @@ pub struct Mail {
     pub starred: bool = false
     /// The ids of its Gmail user labels.
     pub labels: Vec<str> = []
+    /// Set aside: still in the inbox, out of All.
+    pub later: bool = false
     /// Marked for the next bulk action.
     pub selected: bool = false
     /// Outside the tab on screen: the cursor, the selection and the actions pass over it.
@@ -48,6 +50,14 @@ priv struct Marked {
 priv enum Step {
     Archived(Vec<Taken>)
     Read(Vec<Marked>)
+    /// The mails whose `Later` mark flipped, and what it was.
+    Later(Vec<Flipped>)
+}
+
+@derive(Copy)
+priv struct Flipped {
+    id: u64
+    was: bool
 }
 
 /// The list as it was before an action.
@@ -288,6 +298,44 @@ pub fn Inbox.toggle_read(mut b: Inbox) -> u64 {
     n
 }
 
+/// Whether every mail an action would take is set aside already.
+pub fn all_later(b: Inbox, rows: Vec<u64>) -> bool {
+    if rows.is_empty() { return false }
+    for i in rows { if !b.mails[i].later { return false } }
+    true
+}
+
+/// Sets the selection, or the mail under the cursor, aside for later, or brings it back when
+/// every one of them is set aside. Returns how many changed, and whether they were set aside.
+pub fn Inbox.toggle_later(mut b: Inbox) -> (u64, bool) {
+    flip_later(mut b, b.targets())
+}
+
+/// The same for the open mail only.
+pub fn Inbox.toggle_later_current(mut b: Inbox) -> (u64, bool) {
+    if b.current().is_none() { return (0, false) }
+    flip_later(mut b, [b.cursor])
+}
+
+priv fn flip_later(mut b: Inbox, rows: Vec<u64>) -> (u64, bool) {
+    if rows.is_empty() { return (0, false) }
+    let later = !all_later(b, rows)
+    let before = b.snapshot()
+    let ids: Vec<str> = []
+    let flipped: Vec<Flipped> = []
+    for i in rows {
+        if b.mails[i].later == later { continue }
+        flipped.push(Flipped { id: b.mails[i].id, was: !later })
+        if !b.mails[i].gmail_id.is_empty() { ids.push(b.mails[i].gmail_id.clone()) }
+        b.mails[i].later = later
+    }
+    let n = flipped.len()
+    b.clear_selection()
+    b.history.push(.Later(move flipped))
+    b.record(if later { .Later } else { .Unlater }, move ids, move before)
+    (n, later)
+}
+
 /// Reverses the last action, a whole bulk action at once. Archived mails return to their rows,
 /// still selected if they were, and the cursor moves onto the first of them.
 pub fn Inbox.undo(mut b: Inbox) -> bool {
@@ -324,6 +372,19 @@ pub fn Inbox.undo(mut b: Inbox) -> bool {
                     if !m.gmail_id.is_empty() { ids.push(m.gmail_id.clone()) }
                 }
             }
+        }
+        .Later(flipped) => {
+            let first: Option<u64> = .None
+            for f in flipped {
+                for i in 0..b.mails.len() {
+                    if b.mails[i].id != f.id || b.mails[i].later == f.was { continue }
+                    b.mails[i].later = f.was
+                    action = if f.was { .Later } else { .Unlater }
+                    if first.is_none() { first = .Some(i) }
+                    if !b.mails[i].gmail_id.is_empty() { ids.push(b.mails[i].gmail_id.clone()) }
+                }
+            }
+            if first is .Some(at) { b.cursor = at }
         }
     }
     b.record(action, move ids, move before)
@@ -402,6 +463,7 @@ priv struct Pending {
     archived: bool = false
     restored: bool = false
     unread: Option<bool> = .None
+    later: Option<bool> = .None
 }
 
 priv fn names(ids: Vec<str>, gmail_id: str) -> bool {
@@ -418,6 +480,8 @@ priv fn pending(unsaved: Vec<Unsaved>, upto: u64, gmail_id: str) -> Pending {
             .Unarchive => { p.archived = false; p.restored = true }
             .MarkRead => p.unread = .Some(false)
             .MarkUnread => p.unread = .Some(true)
+            .Later => p.later = .Some(true)
+            .Unlater => p.later = .Some(false)
         }
     }
     p
@@ -439,6 +503,7 @@ priv fn refreshed(mails: Vec<Mail>, fresh: Vec<Mail>, unsaved: Vec<Unsaved>, upt
             m.selected = old.selected
             m.hidden = old.hidden
             m.unread = p.unread ?? m.unread
+            m.later = p.later ?? m.later
         } else if !partial && !p.restored {
             continue
         }
@@ -463,7 +528,16 @@ pub fn Inbox.sync(mut b: Inbox, fresh: Vec<Mail>, partial: bool) {
     for m in fresh {
         if !holds(b.mails, m.gmail_id) && !pending(b.unsaved, all, m.gmail_id).archived { incoming.push(m.clone()) }
     }
-    b.incoming = incoming
+    // Mails already set aside don't wait behind the new-mail row: All never shows them.
+    let aside: Vec<Mail> = []
+    let waiting: Vec<Mail> = []
+    for m in incoming {
+        let m = m.clone()
+        m.later = pending(b.unsaved, all, m.gmail_id).later ?? m.later
+        if m.later { aside.push(m) } else { waiting.push(m) }
+    }
+    b.incoming = waiting
+    b.admit(move aside)
     if !fresh.is_empty() { b.remote = true }
     let found = false
     for i in 0..b.mails.len() {
@@ -480,8 +554,14 @@ pub fn Inbox.sync(mut b: Inbox, fresh: Vec<Mail>, partial: bool) {
 pub fn Inbox.accept(mut b: Inbox) -> u64 {
     let n = b.incoming.len()
     if n == 0 { return 0 }
-    let here: u64 = if b.cursor < b.mails.len() { b.mails[b.cursor].id } else { 0 }
     let new = std.mem.take(mut b.incoming)
+    b.admit(move new)
+    n
+}
+
+priv fn Inbox.admit(mut b: Inbox, move new: Vec<Mail>) {
+    if new.is_empty() { return }
+    let here: u64 = if b.cursor < b.mails.len() { b.mails[b.cursor].id } else { 0 }
     for m in mut new {
         m.id = b.next_id
         b.next_id += 1
@@ -492,7 +572,6 @@ pub fn Inbox.accept(mut b: Inbox) -> u64 {
     }
     b.mails = joined(new, b.mails)
     for i in 0..b.mails.len() { if b.mails[i].id == here { b.cursor = i } }
-    n
 }
 
 /// `new` ahead of `old` within the unread mails and within the read ones.

@@ -30,7 +30,7 @@ pub const SCROLLOFF: f32 = 2.0
 pub enum Msg {
     Down, Up, Top, Bottom, PageDown, PageUp
     Toggle, ExtendDown, ExtendUp, SelectAll, SelectSender
-    Archive, Read, Undo
+    Archive, Later, Read, Undo
     Open, OpenHtml, Help, Close, Quit
     Ai(drain.ai.Msg)
     SignIn, CancelSignIn, SignOut, Reload
@@ -43,7 +43,7 @@ pub enum Msg {
     ScrollTo(f32)
     /// `:` or Ctrl+K: the command palette, and what is typed and clicked in it.
     Palette, Query(str), PaletteAt(u64)
-    // The category tabs; 0 is All.
+    // The tabs; 0 is All, 1 is Later, then the categories.
     NextTab, PrevTab, TabAt(u64)
     /// `n`: take in the new mails, or try a failed sync again.
     News
@@ -118,8 +118,9 @@ pub struct State {
     /// The height of the list, which the loop keeps up to date with the window.
     pub list_h: f32 = 644.0
     pub paint: Option<Paint> = .None
-    /// The category whose tab is open; empty for All.
+    /// The category whose tab is open; empty for All and Later.
     pub tab: str = ""
+    pub later_tab: bool = false
     /// The list came from the cache or an earlier load, and a newer one is being fetched.
     pub syncing: bool = false
     pub sync_failed: bool = false
@@ -144,17 +145,43 @@ pub fn show_cached(mut s: State, move saved: drain.cache.Saved) {
     s.more = more
     s.screen = .Inbox
     s.syncing = true
+    let _ = refilter(mut s)
 }
 
-/// Whether there are tabs to show: AI is on and the user has categories.
-pub fn tabbed(s: State) -> bool {
+/// Whether the user's categories have tabs: AI is on and there are some.
+pub fn categorised(s: State) -> bool {
     s.screen == .Inbox && s.ai.on() && !s.ai.config.categories.is_empty()
 }
 
-/// The open tab: 0 for All, then the categories in order.
+/// Whether there are tabs to show: there is more to see than All.
+pub fn tabbed(s: State) -> bool {
+    if categorised(s) { return true }
+    if s.screen != .Inbox { return false }
+    for m in s.inbox.mails { if m.later { return true } }
+    false
+}
+
+/// How many tabs there are when there are any: All, Later, then the categories.
+pub fn tab_count(s: State) -> u64 { 2 + if categorised(s) { s.ai.config.categories.len() } else { 0 } }
+
+/// The open tab: 0 for All, 1 for Later, then the categories in order.
 pub fn tab_index(s: State) -> u64 {
-    if !tabbed(s) || s.tab.is_empty() { return 0 }
-    if drain.categories.index_of(s.ai.config, s.tab) is .Some(i) { i + 1 } else { 0 }
+    if !tabbed(s) { return 0 }
+    if s.later_tab { return 1 }
+    if s.tab.is_empty() || !categorised(s) { return 0 }
+    if drain.categories.index_of(s.ai.config, s.tab) is .Some(i) { i + 2 } else { 0 }
+}
+
+/// Mails All shows.
+pub fn left(s: State) -> u64 {
+    let n: u64 = 0
+    for m in s.inbox.mails { if !m.later { n += 1 } }
+    n
+}
+
+/// Inbox zero: nothing at all, or All with everything set aside.
+pub fn drained(s: State) -> bool {
+    s.inbox.is_empty() || tab_index(s) == 0 && left(s) == 0
 }
 
 /// The height left for the rows, under the tabs when there are any.
@@ -169,10 +196,17 @@ const ROW_TAGS: u64 = 2
 /// Hides what the open tab leaves out. Call it after anything that may change the mails, their
 /// categories or the tab. Returns whether what is on screen changed.
 pub fn refilter(mut s: State) -> bool {
-    if tab_index(s) == 0 { s.tab = "" }
+    if !tabbed(s) { s.later_tab = false }
+    if tab_index(s) < 2 { s.tab = "" }
     let hidden: Vec<bool> = []
     for m in s.inbox.mails {
-        let out = !s.tab.is_empty() && !drain.ai.tags(s.ai, m).contains(s.tab)
+        let out = if s.later_tab {
+            !m.later
+        } else if s.tab.is_empty() {
+            m.later
+        } else {
+            !drain.ai.tags(s.ai, m).contains(s.tab)
+        }
         hidden.push(out)
     }
     let changed = s.inbox.filter(hidden)
@@ -183,8 +217,9 @@ pub fn refilter(mut s: State) -> bool {
 
 /// Goes to tab `i`: a fresh list, with nothing selected.
 priv fn open_tab(mut s: State, i: u64) {
-    if !tabbed(s) || i > s.ai.config.categories.len() { return }
-    s.tab = if i == 0 { "" } else { s.ai.config.categories[i - 1].name.clone() }
+    if !tabbed(s) || i >= tab_count(s) { return }
+    s.later_tab = i == 1
+    s.tab = if i < 2 { "" } else { s.ai.config.categories[i - 2].name.clone() }
     s.reading = false
     s.help = false
     s.scroll = 0.0
@@ -357,6 +392,7 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.load_failed = false
     s.scroll = 0.0
     s.tab = ""
+    s.later_tab = false
     s.paint = .None
     s.labels = []
     s.syncing = false
@@ -497,7 +533,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 // Picking a category in the list opens its tab with all of it selected.
                 let picked = std.mem.take(mut s.ai.chosen)
                 if picked is .Some(i) {
-                    open_tab(mut s, i + 1)
+                    open_tab(mut s, i + 2)
                     if drain.ai.select_category(s.ai, mut s.inbox, i) > 0 { reveal(mut s) }
                 }
             }
@@ -515,11 +551,11 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.screen == .Inbox { point(mut s, msg) }
         }
         .NextTab => {
-            if tabbed(s) { open_tab(mut s, (tab_index(s) + 1) % (s.ai.config.categories.len() + 1)) }
+            if tabbed(s) { open_tab(mut s, (tab_index(s) + 1) % tab_count(s)) }
         }
         .PrevTab => {
             if tabbed(s) {
-                let count = s.ai.config.categories.len() + 1
+                let count = tab_count(s)
                 open_tab(mut s, (tab_index(s) + count - 1) % count)
             }
         }
@@ -657,6 +693,15 @@ priv fn act(mut s: State, msg: Msg) {
             if n > 0 { s.note = "Archived ${count(n, "mail")}" }
             if s.inbox.is_empty() { s.reading = false }
         }
+        .Later => {
+            s.alert = ""
+            let (n, aside) = if s.reading { s.inbox.toggle_later_current() } else { s.inbox.toggle_later() }
+            if n > 0 {
+                s.reading = false
+                s.cache_stale = true
+                s.note = if aside { "Moved ${count(n, "mail")} to Later" } else { "Back from Later: ${count(n, "mail")}" }
+            }
+        }
         .Read => {
             s.alert = ""
             let n = s.inbox.toggle_read()
@@ -671,7 +716,7 @@ priv fn act(mut s: State, msg: Msg) {
             }
         }
         .Open => {
-            if s.inbox.is_empty() && s.more {
+            if drained(s) && s.more {
                 reload(mut s)
             } else {
                 s.reading = !s.reading && s.inbox.current().is_some()
@@ -761,7 +806,8 @@ priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
                     v.text("picked", "$picked selected", accent)
                     action_button(s, acts, mut v, "clear", .Close, chip, muted)
                 }
-                v.text("count", if s.more { "${s.inbox.len()}+ left" } else { "${s.inbox.len()} left" }, muted)
+                let n = left(s)
+                v.text("count", if s.more { "$n+ left" } else { "$n left" }, muted)
                 let _ = v.slide_text(0.0, drain.anim.tick(s, now), 0.0)
                 if s.inbox.archived > 0 { v.text("done", "${s.inbox.archived} archived", muted) }
             }
@@ -773,9 +819,11 @@ priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
             drain.anim.enter(mut v, s, "view", vp.w, body_h, { mut v => help(s, mut v, body_h) })
         } else if s.screen != .Inbox {
             welcome(s, acts, mut v, body_h)
-        } else if s.inbox.is_empty() && !leaving {
+        } else if drained(s) && !leaving {
+            let above = if tabbed(s) { TAB_H } else { 0.0 } + if has_news(s) { drain.anim.news_h(s, now) } else { 0.0 }
+            if tabbed(s) { tabs(s, acts, mut v) }
             if has_news(s) { news(s, acts, mut v) }
-            empty(s, acts, mut v, body_h - if has_news(s) { drain.anim.news_h(s, now) } else { 0.0 })
+            empty(s, acts, mut v, body_h - above)
         } else if s.reading {
             drain.anim.enter(mut v, s, "view", vp.w, body_h, { mut v => reader(s, mut v, body_h) })
         } else {
@@ -857,28 +905,45 @@ priv fn news(s: State, acts: Vec<Action>, mut v: ui.View<Msg>) {
     clickable(s, acts, mut v, .News)
 }
 
-/// All, then a tab for each category with how many mails are in it.
+/// All and Later, then a tab for each category, each with how many mails are in it.
 priv fn tabs(s: State, acts: Vec<Action>, mut v: ui.View<Msg>) {
     let p = s.pal
-    let on = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
-    let off = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
-    let quiet = v.style(ui.Style { color: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.65)), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
-    let current = v.style(ui.Style { bg: .Some(p.selected()), radius: std.num.min(5.0, s.radius) })
+    let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
+    let bold = ui.Font.sized(TEXT_PT, FACE_MONO_BOLD)
+    let view_on = v.style(ui.Style { color: .Some(p.text), font: bold })
+    let view_off = v.style(ui.Style { color: .Some(p.text), font: mono })
+    let cat_on = v.style(ui.Style { color: .Some(p.muted), font: bold })
+    let cat_off = v.style(ui.Style { color: .Some(p.muted), font: mono })
+    let quiet = v.style(ui.Style { color: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.65)), font: mono })
+    let divider = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.6)) })
     let hover = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.12)), radius: std.num.min(5.0, s.radius) })
     let counts = drain.ai.counts(s.ai, s.inbox)
+    let aside = s.inbox.len() - left(s)
     let open = tab_index(s)
     v.row("tabs", ui.Box { h: .Fixed(TAB_H), align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        for i in 0..counts.len() + 1 {
-            let count = if i == 0 { s.inbox.len() } else { counts[i - 1] }
-            let name = if i == 0 { "All" } else { fit(s.ai.config.categories[i - 1].name, 18) }
-            let label = if i > 0 && count > 0 { "$name $count" } else { name }
-            v.col_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 3.0), style: if i == open { current } else { hover } }) { mut v =>
-                v.text("label", label, if i == open { on } else if count == 0 { quiet } else { off })
-                drain.anim.underline(mut v, s, i == open)
+        for i in 0..tab_count(s) {
+            if i == 2 { v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fixed(16.0), style: divider }) }
+            let here = i == open
+            let name = if i == 0 { "All" } else if i == 1 { "Later" } else { fit(s.ai.config.categories[i - 2].name, 18) }
+            let n = if i == 0 { left(s) } else if i == 1 { aside } else { counts[i - 2] }
+            // The built-in views read as text, the user's categories quieter.
+            let style = if i < 2 { if here { view_on } else { view_off } } else if here { cat_on } else if n == 0 { quiet } else { cat_off }
+            v.col_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 3.0), style: hover }) { mut v =>
+                v.row("label", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                    if i >= 2 { category_dot(s, mut v, s.ai.config.categories[i - 2].id) }
+                    v.text("name", name, style)
+                    if n > 0 { v.text("count", "$n", quiet) }
+                }
+                drain.anim.underline(mut v, s, here)
             }
             clickable(s, acts, mut v, .TabAt(i))
         }
     }
+}
+
+priv fn category_dot(s: State, mut v: ui.View<Msg>, id: str) {
+    let dot = v.style(ui.Style { bg: .Some(drain.theme.category_color(s.pal, id)), corners: .Circle })
+    v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot })
 }
 
 /// A tab with no mail in it.
@@ -930,6 +995,8 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
     let cols = cells(list_w - 80.0 - AVATAR - 14.0, TEXT_PT)
     let chip = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(p.bg, p.accent, 0.3)), radius: std.num.min(5.0, s.radius) })
     let tag_text = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(11.0, FACE_MONO_BOLD) })
+    let quiet_tile = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.muted, 0.14)), radius: std.num.min(5.0, s.radius) })
+    let quiet_tag = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.0, FACE_MONO_BOLD) })
     v.row("body", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
       v.stack("layers", ui.Box { w: .Fixed(list_w), h: .Fixed(h) }) { mut v =>
         drain.anim.highlight(mut v, s, list_w, h)
@@ -966,10 +1033,15 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                             v.space()
                             let tags = drain.ai.tags(s.ai, m)
                             let taken = std.num.min(m.from.len(), cols / 2) + m.when.len() + 8
-                            for k in 0..std.num.min(tags.len(), ROW_TAGS) { taken += std.num.min(tags[k].len(), 18) + 3 }
+                            for k in 0..std.num.min(tags.len(), ROW_TAGS) { taken += std.num.min(tags[k].len(), 18) + 5 }
+                            if m.later { taken += 8 }
                             if tags.len() > ROW_TAGS { taken += 4 }
                             let free = if cols > taken { cols - taken } else { 0 }
-                            let mine = drain.labels.of(s.labels, m.labels)
+                            // The `Later` label has its own tag.
+                            let mine: Vec<u64> = []
+                            for k in drain.labels.of(s.labels, m.labels) {
+                                if !drain.labels.is_later(s.labels[k].name) { mine.push(k) }
+                            }
                             let widths: Vec<u64> = []
                             for k in mine { widths.push(std.num.min(s.labels[k].name.len(), drain.labels.NAME_COLS) + 2) }
                             let fits = drain.labels.shown(widths, free)
@@ -980,12 +1052,19 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                             if fits < mine.len() { v.text("more", "+${mine.len() - fits}", muted) }
                             if m.starred { v.text("star", "*", tag_text) }
                             for k in 0..std.num.min(tags.len(), ROW_TAGS) {
-                                let tag_tile = drain.anim.faded(mut v, tile, drain.anim.tag_alpha(s, m.id, now))
-                                v.row_ix(k, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: tag_tile }) { mut v =>
-                                    v.text("category", fit(tags[k], 18), tag_text)
+                                let .Some(at) = drain.categories.index_of(s.ai.config, tags[k]) else { continue }
+                                let tag_tile = drain.anim.faded(mut v, quiet_tile, drain.anim.tag_alpha(s, m.id, now))
+                                v.row_ix(k, ui.Box { w: .Hug, align: .Center, gap: 5.0, pad: ui.Insets.xy(6.0, 1.0), style: tag_tile }) { mut v =>
+                                    category_dot(s, mut v, s.ai.config.categories[at].id)
+                                    v.text("category", fit(tags[k], 18), quiet_tag)
                                 }
                             }
                             if tags.len() > ROW_TAGS { v.text("tags-more", "+${tags.len() - ROW_TAGS}", tag_text) }
+                            if m.later {
+                                v.row("later", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: quiet_tile }) { mut v =>
+                                    v.text("text", "later", quiet_tag)
+                                }
+                            }
                             v.text("when", m.when, muted)
                         }
                         v.text("subject", fit(m.subject, cols), if m.unread { strong } else { text })
@@ -1020,7 +1099,7 @@ priv fn label_chip(s: State, mut v: ui.View<Msg>, l: drain.labels.Label) {
 /// `room` cells.
 priv fn row_actions(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, room: u64, chip: ui.StyleId, text: ui.StyleId) {
     let used: u64 = 0
-    for msg in [Msg.Open, Msg.Toggle, Msg.Archive, Msg.Read] {
+    for msg in [Msg.Open, Msg.Archive, Msg.Later, Msg.Toggle, Msg.Read] {
         let .Some(i) = find(acts, msg) else { continue }
         used += acts[i].cap.len() + acts[i].what.len() + 3
         if used > room { break }

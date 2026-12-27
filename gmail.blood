@@ -40,7 +40,7 @@ pub fn valid_id(id: str) -> bool {
 }
 
 /// The `batchModify` body for one action.
-pub fn modify_body(change: drain.mail.Change) -> str {
+pub fn modify_body(change: drain.mail.Change, later: str) -> str {
     let ids = ""
     for id in change.ids {
         if !valid_id(id) { continue }
@@ -52,6 +52,8 @@ pub fn modify_body(change: drain.mail.Change) -> str {
         .Unarchive => "\"addLabelIds\":[\"INBOX\"]"
         .MarkRead => "\"removeLabelIds\":[\"UNREAD\"]"
         .MarkUnread => "\"addLabelIds\":[\"UNREAD\"]"
+        .Later => "\"addLabelIds\":[\"$later\"]"
+        .Unlater => "\"removeLabelIds\":[\"$later\"]"
     }
     "{\"ids\":[$ids],$labels}"
 }

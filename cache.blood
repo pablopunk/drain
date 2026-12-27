@@ -25,6 +25,7 @@ priv struct Row {
     list_id: Option<str>
     list_unsubscribe: Option<bool>
     precedence: Option<str>
+    later: Option<bool>
 }
 
 @derive(std.Json)
@@ -60,6 +61,7 @@ pub fn encode(mails: Vec<drain.inbox.Mail>, more: bool, labels: Vec<drain.labels
             list_id: .Some(m.list_id.clone())
             list_unsubscribe: .Some(m.list_unsubscribe)
             precedence: .Some(m.precedence.clone())
+            later: .Some(m.later)
         })
     }
     std.json.encode(file)
@@ -90,6 +92,7 @@ pub fn decode(text: str, now: std.time.Timestamp, offset: i64) -> Option<Saved> 
             list_id: row.list_id.clone() ?? ""
             list_unsubscribe: row.list_unsubscribe ?? false
             precedence: row.precedence.clone() ?? ""
+            later: row.later ?? false
         })
     }
     .Some(Saved { mails, more: file.more, labels: file.labels.clone() ?? [] })

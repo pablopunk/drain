@@ -1,0 +1,54 @@
+namespace drain.gmail
+
+priv fn marking(action: drain.mail.Action) -> Client {
+    let c = Client { home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, loopback: drain.signin.Listener.new() }
+    let ids: Vec<str> = ["a1"]
+    c.queue.push(.Apply(drain.mail.Change { action, ids }))
+    c
+}
+
+priv fn reply(body: str) -> drain.job.Done { drain.job.Done { code: 0, out: "$body\n200" } }
+
+test "an existing Later label is used, whatever made it" {
+    provide { std.sys.Host } {
+        let c = marking(.Later)
+        later_listed(mut c, reply("{\"labels\":[{\"id\":\"Label_9\",\"name\":\"Later\",\"type\":\"user\"}]}"))
+        // Nothing created: the change is still queued, ready to go out with the id.
+        assert c.later == "Label_9" && c.queue.len() == 1 && c.job.is_none()
+        c.close()
+    }
+}
+
+test "a missing Later label is created, then used" {
+    assert after_lookup("", true) == .Create
+    assert after_lookup("Label_3", true) == .Send
+    assert drain.labels.LATER_BODY.contains("\"name\":\"Later\"")
+    provide { std.sys.Host } {
+        let c = marking(.Later)
+        later_created(mut c, reply("{\"id\":\"Label_3\",\"name\":\"Later\"}"))
+        assert c.later == "Label_3" && c.queue.len() == 1
+        c.close()
+    }
+}
+
+test "taking off a label that does not exist creates nothing" {
+    provide { std.sys.Host } {
+        let c = marking(.Unlater)
+        later_listed(mut c, reply("{\"labels\":[]}"))
+        assert c.queue.is_empty() && c.job.is_none()
+        let events = std.mem.take(mut c.events)
+        assert events.len() == 1 && events[0] is .Applied
+        c.close()
+    }
+}
+
+test "a load asks for the labels first, so it knows the Later one" {
+    provide { std.sys.Host } {
+        let c = marking(.Later)
+        c.queue.clear()
+        c.queue.push(.Load)
+        begin(mut c)
+        assert c.queue.len() == 2 && c.queue[0] is .Labels && c.queue[1] is .Load
+        c.close()
+    }
+}

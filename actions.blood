@@ -58,8 +58,10 @@ priv struct Inbox {
     /// How many mails wait behind the row at the top, and whether the last sync failed.
     new_mail: u64 = 0
     retry: bool = false
-    /// The category names, when there are tabs.
+    /// The names of the tabs after All, when there are tabs.
     tabs: Vec<str> = []
+    /// What `l` would act on is all set aside already.
+    aside: bool = false
     undo: bool = false
     /// The list is drained and the provider has more.
     load_more: bool = false
@@ -87,6 +89,8 @@ priv fn mail_actions(x: Inbox, mut out: Vec<Action>) {
         out.push(entry(.SelectSender, [ch('s')], "s", "sender", if reading || x.picked > 0 { 8 } else { 5 }, "s", "select everything from this sender"))
         out.push(entry(.SelectAll, [ctrl('a')], "ctrl+a", "all", if reading || x.picked > 0 { 8 } else { 6 }, "ctrl+a", "select all"))
         out.push(entry(.Archive, [ch('e'), ch('y')], "e", if !reading && x.picked > 0 { "archive ${x.picked}" } else { "archive" }, 2, "e y", "archive selected (or this one)"))
+        let later = if x.aside { "unlater" } else { "later" }
+        out.push(entry(.Later, [ch('l')], "l", if !reading && x.picked > 0 { "$later ${x.picked}" } else { later }, 2, "l", "set aside in Later, or bring back"))
         out.push(entry(.Read, [ch('r')], "r", "read/unread", 4, "r", "read / unread"))
     }
     if x.undo { out.push(entry(.Undo, [ch('u'), ctrl('z')], "u", "undo", 2, "u ctrl+z", "undo the last action")) }
@@ -160,9 +164,9 @@ priv fn category_actions(x: Categories, mut out: Vec<Action>) {
                 }
                 out.push(remove)
             }
-            // The same numbers as the tabs, where 1 is All.
+            // The same numbers as the tabs, where 1 is All and 2 Later.
             for i in 0..x.numbered {
-                out.push(ai(.Number(i), [ch('2' + i.to_u32())], "${i + 2}", "select", 0, if i == 0 { "2-9" } else { "-" }, "select that category"))
+                out.push(ai(.Number(i), [ch('3' + i.to_u32())], "${i + 3}", "select", 0, if i == 0 { "3-9" } else { "-" }, "select that category"))
             }
             if x.confirm_disconnect {
                 out.push(ai(.Disconnect, upper('D'), "D", "again: disconnect", 1, "DD", "disconnect AI"))
@@ -318,20 +322,27 @@ pub fn actions(s: State) -> Vec<Action> {
 priv fn screen_actions(s: State, mut out: Vec<Action>) {
     if s.ai.open() {
         let n = s.ai.config.categories.len()
-        category_actions(Categories { screen: s.ai.screen, on_category: s.ai.cursor < n, on: s.ai.on(), confirm_remove: s.ai.confirm_remove, confirm_disconnect: s.ai.confirm_disconnect, numbered: std.num.min(n, 8) }, mut out)
+        category_actions(Categories { screen: s.ai.screen, on_category: s.ai.cursor < n, on: s.ai.on(), confirm_remove: s.ai.confirm_remove, confirm_disconnect: s.ai.confirm_disconnect, numbered: std.num.min(n, 7) }, mut out)
         return
     }
     match s.screen {
         .Inbox => {
             let tabs: Vec<str> = []
-            if tabbed(s) { for c in s.ai.config.categories { tabs.push(c.name.clone()) } }
-            let empty = s.inbox.is_empty()
+            if tabbed(s) { tabs.push("Later") }
+            if categorised(s) { for c in s.ai.config.categories { tabs.push(c.name.clone()) } }
+            let empty = drained(s)
+            let aside = if s.reading {
+                if s.inbox.current() is .Some(m) { m.later } else { false }
+            } else {
+                drain.inbox.all_later(s.inbox, s.inbox.targets())
+            }
             mail_actions(Inbox {
                 reading: s.reading && !empty
                 picked: s.inbox.selected_count()
                 new_mail: s.inbox.incoming.len()
                 retry: s.sync_failed
                 tabs
+                aside
                 undo: s.inbox.can_undo()
                 load_more: empty && s.more
                 empty

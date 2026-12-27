@@ -92,3 +92,22 @@ priv fn digit(c: u8) -> Option<u32> {
     if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u32() + 10) }
     .None
 }
+
+/// One of eight hues for a category, by its id, so renaming or reordering keeps the color.
+pub fn hue_index(id: str) -> u64 {
+    if id.starts_with("k") {
+        let n = std.num.parse_u64(id[1..]) ?? 0
+        if n > 0 { return (n - 1) % HUES.len() }
+    }
+    let sum: u64 = 0
+    for i in 0..id.len() { sum += id.byte(i).to_u64() }
+    sum % HUES.len()
+}
+
+const HUES: [str; 8] = ["#4f9be8", "#e0894a", "#6fb35f", "#c96fd0", "#e06470", "#3fb3a8", "#c9a227", "#8b83e8"]
+
+/// The dot beside a category: its hue, pulled toward the theme's muted color so it stays quiet
+/// on light and dark themes alike.
+pub fn category_color(p: Palette, id: str) -> ui.Color {
+    ui.Color.over_srgb(p.muted, hex(HUES[hue_index(id)]) ?? p.muted, 0.7)
+}

@@ -1,0 +1,118 @@
+/// Later: set aside without leaving the inbox. Through drain's real `draw` and `on`, and through
+/// the Gmail client with made-up answers.
+namespace drain
+
+priv fn gmail_box() -> drain.inbox.Inbox {
+    let mails: Vec<drain.inbox.Mail> = []
+    for i in 1..4u64 {
+        mails.push(drain.inbox.Mail { id: i, gmail_id: "a$i", from: "P", subject: "S", preview: "B", when: "09:00" })
+    }
+    drain.inbox.Inbox.new(move mails)
+}
+
+test "l sets the mail aside: gone from All, there in Later, and undo brings it back" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    assert !tabbed(s)
+    press(mut w, mut s, char('l'), ui.Mods {})
+    assert s.inbox.mails[0].later && s.inbox.mails[0].hidden
+    assert s.inbox.len() == 30 && left(s) == 29 && s.inbox.cursor == 1
+    assert tabbed(s) && tab_count(s) == 2
+    press(mut w, mut s, char('2'), ui.Mods {})
+    assert s.later_tab && s.inbox.visible() == [0]
+    // `l` again brings it back, and with nothing left aside the tabs go.
+    press(mut w, mut s, char('l'), ui.Mods {})
+    assert !s.inbox.mails[0].later && !s.later_tab && !tabbed(s)
+    assert s.inbox.visible().len() == 30
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert s.inbox.mails[0].later && s.inbox.visible().len() == 29
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert !s.inbox.mails[0].later && s.inbox.visible().len() == 30
+}
+
+test "l takes the whole selection, one undo reverses it, and All can reach zero" {
+    let w = scene()
+    let s = State { inbox: gmail_box() }
+    press(mut w, mut s, char('a'), ui.Mods { cmd: true })
+    press(mut w, mut s, char('l'), ui.Mods {})
+    assert drained(s) && s.inbox.len() == 3 && s.inbox.selected_count() == 0
+    let change = s.inbox.next_change()
+    assert change is .Some(c) && c.action == .Later && c.ids == ["a1", "a2", "a3"]
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert !drained(s) && left(s) == 3 && s.inbox.unsaved_count() == 2
+}
+
+test "a mixed selection is all set aside, and only the changed ones are sent" {
+    let box = gmail_box()
+    box.mails[0].later = true
+    box.select_all()
+    let (n, aside) = box.toggle_later()
+    assert n == 2 && aside
+    assert box.next_change() is .Some(c) && c.ids == ["a2", "a3"]
+}
+
+test "archiving from Later archives" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('l'), ui.Mods {})
+    press(mut w, mut s, char('2'), ui.Mods {})
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.inbox.len() == 29 && !tabbed(s) && s.inbox.visible().len() == 29
+}
+
+test "a sync keeps a pending Later, and set-aside arrivals skip the new-mail row" {
+    let box = gmail_box()
+    let _ = box.toggle_later()
+    let fresh = gmail_box()
+    let list: Vec<drain.inbox.Mail> = []
+    list.push(drain.inbox.Mail { id: 9, gmail_id: "new", from: "N", subject: "S", preview: "B", when: "09:00" })
+    list.push(drain.inbox.Mail { id: 10, gmail_id: "aside", from: "N", subject: "S", preview: "B", when: "09:00", later: true })
+    for m in fresh.mails { list.push(m.clone()) }
+    box.sync(list, false)
+    assert box.incoming.len() == 1 && box.incoming[0].gmail_id == "new"
+    assert box.len() == 4
+    for m in box.mails { assert m.later == (m.gmail_id == "a1" || m.gmail_id == "aside") }
+}
+
+test "the cache keeps what was set aside" {
+    let box = gmail_box()
+    let _ = box.toggle_later()
+    let text = drain.cache.encode(box.known(), false, [])
+    let now = std.time.Timestamp { ns: 0 }
+    let saved = drain.cache.decode(text, now, 0)
+    assert saved is .Some(s) && s.mails[0].later && !s.mails[1].later
+}
+
+test "batchModify adds and removes the Later label" {
+    let ids: Vec<str> = ["a1", "a2"]
+    let on = drain.mail.Change { action: .Later, ids: ids.clone() }
+    let off = drain.mail.Change { action: .Unlater, ids }
+    assert drain.gmail.modify_body(on, "Label_7") == r#"{"ids":["a1","a2"],"addLabelIds":["Label_7"]}"#
+    assert drain.gmail.modify_body(off, "Label_7") == r#"{"ids":["a1","a2"],"removeLabelIds":["Label_7"]}"#
+}
+
+test "the Later label is found by name whatever its case" {
+    let table: Vec<drain.labels.Label> = [drain.labels.Label { id: "Label_1", name: "Work" }, drain.labels.Label { id: "Label_2", name: "later" }]
+    assert drain.labels.later_id(table) == "Label_2"
+    let without: Vec<drain.labels.Label> = []
+    assert drain.labels.later_id(without) == ""
+}
+
+test "tabs read All, Later, then the categories, with 3 the first of them" {
+    let w = scene()
+    let s = two_categories(true)
+    assert tabbed(s) && tab_count(s) == 4
+    let names: Vec<str> = []
+    for a in actions(s) { if a.msg is .TabAt(_) { names.push("${a.cap} ${a.what}") } }
+    assert names == ["1 All", "2 Later", "3 Receipts", "4 Work"]
+    press(mut w, mut s, char('4'), ui.Mods {})
+    assert s.tab == "Work" && tab_index(s) == 3
+}
+
+test "a category's color follows its id, not its name or place" {
+    assert drain.theme.hue_index("k1") == 0
+    assert drain.theme.hue_index("k2") == 1
+    assert drain.theme.hue_index("k9") == 0
+    assert drain.theme.hue_index("custom") == drain.theme.hue_index("custom")
+    assert drain.theme.hue_index("custom") < 8
+}

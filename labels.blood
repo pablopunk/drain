@@ -18,6 +18,21 @@ pub struct Label {
     pub fg: str = ""
 }
 
+/// The user label drain keeps for mail set aside. It is an ordinary Gmail label, so it shows on
+/// the phone too.
+pub const LATER: str = "Later"
+
+/// What `labels.create` is sent to make it.
+pub const LATER_BODY: str = "{\"name\":\"Later\",\"labelListVisibility\":\"labelShow\",\"messageListVisibility\":\"show\"}"
+
+pub fn is_later(name: str) -> bool { std.text.ascii_lower_str(name) == "later" }
+
+/// The id of the `Later` label in `table`, or empty.
+pub fn later_id(table: Vec<Label>) -> str {
+    for l in table { if is_later(l.name) { return l.id.clone() } }
+    ""
+}
+
 pub fn url(id: str) -> str { "$URL/$id" }
 
 /// Label ids go into URLs, so anything but letters, digits, `_` and `-` is refused.

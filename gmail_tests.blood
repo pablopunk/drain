@@ -23,10 +23,10 @@ priv fn change(action: drain.mail.Action) -> drain.mail.Change {
 }
 
 test "batchModify bodies archive, unarchive and mark read" {
-    assert modify_body(change(.Archive)) == r#"{"ids":["18f0aa01","18f0aa02"],"removeLabelIds":["INBOX"]}"#
-    assert modify_body(change(.Unarchive)) == r#"{"ids":["18f0aa01","18f0aa02"],"addLabelIds":["INBOX"]}"#
-    assert modify_body(change(.MarkRead)) == r#"{"ids":["18f0aa01","18f0aa02"],"removeLabelIds":["UNREAD"]}"#
-    assert modify_body(change(.MarkUnread)) == r#"{"ids":["18f0aa01","18f0aa02"],"addLabelIds":["UNREAD"]}"#
+    assert modify_body(change(.Archive), "") == r#"{"ids":["18f0aa01","18f0aa02"],"removeLabelIds":["INBOX"]}"#
+    assert modify_body(change(.Unarchive), "") == r#"{"ids":["18f0aa01","18f0aa02"],"addLabelIds":["INBOX"]}"#
+    assert modify_body(change(.MarkRead), "") == r#"{"ids":["18f0aa01","18f0aa02"],"removeLabelIds":["UNREAD"]}"#
+    assert modify_body(change(.MarkUnread), "") == r#"{"ids":["18f0aa01","18f0aa02"],"addLabelIds":["UNREAD"]}"#
 }
 
 test "ids that are not plain letters and digits are refused" {
@@ -35,7 +35,7 @@ test "ids that are not plain letters and digits are refused" {
     assert !valid_id("a/b")
     assert !valid_id("a\"b")
     let odd = drain.mail.Change { action: .Archive, ids: ["ok1", "no\"pe"] }
-    assert modify_body(odd) == r#"{"ids":["ok1"],"removeLabelIds":["INBOX"]}"#
+    assert modify_body(odd, "") == r#"{"ids":["ok1"],"removeLabelIds":["INBOX"]}"#
 }
 
 test "the list reply gives ids and whether there is more" {

@@ -29,7 +29,7 @@
 <p>You sign in with Google in your web browser (OAuth for installed apps, with PKCE and a redirect back to your own computer). drain never sees your password. It requests the scope <code>https://www.googleapis.com/auth/gmail.modify</code>.</p>
 <ul>
 <li><strong>Messages</strong> (sender, recipients, subject, date, snippet, body and labels): to show your inbox and the messages you open.</li>
-<li><strong>Labels and read state</strong>: to archive, mark read or unread, and undo.</li>
+<li><strong>Labels and read state</strong>: to archive, mark read or unread, set mail aside for later (drain creates a Gmail label called <code>Later</code> and adds it to or removes it from the messages you choose), and undo.</li>
 <li><strong>Sign-in tokens</strong>: to keep you signed in.</li>
 </ul>
 <p>The scope technically allows more than this, such as composing and sending mail. drain does not use it for anything beyond the features above. If that changes, this policy will be updated first.</p>

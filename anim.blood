@@ -145,7 +145,7 @@ pub fn place(s: drain.State) -> Place {
     if s.ai.open() { return .Ai }
     if s.screen != .Inbox { return .Welcome }
     if s.help { return .Help }
-    if s.inbox.is_empty() { return .Empty }
+    if drain.drained(s) { return .Empty }
     if s.reading { return .Reader }
     .List
 }
@@ -160,7 +160,7 @@ pub fn capture(s: drain.State) -> Frame {
         tab: s.tab.clone()
         tab_at: drain.tab_index(s)
         rows
-        len: s.inbox.len()
+        len: drain.left(s)
         cursor: s.inbox.position(s.inbox.cursor)
         open: if s.inbox.current() is .Some(m) { m.id } else { 0 }
         scroll: s.scroll
@@ -194,7 +194,8 @@ pub fn observe(mut s: drain.State, move before: Frame, direct: bool) {
     let started = false
     sweep_done(mut s.anim, now)
 
-    let same_tab = before.tab == after.tab
+    // All and Later have no name, so the place in the bar tells them apart.
+    let same_tab = before.tab == after.tab && before.tab_at == after.tab_at
     let tracking = same_tab && lists(before.place) && lists(after.place)
 
     let removed: u64 = 0
