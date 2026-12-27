@@ -26,6 +26,6 @@ Linux (x86_64, arm64) and macOS 15 or newer (Apple silicon). Not Windows yet.
 curl -fsSL https://raw.githubusercontent.com/pablopunk/drain/main/install.sh | sh
 ```
 
-Run `drain` and press `Enter` to [sign in with Google](docs/guide.md#gmail), which warns for now that the app is unverified, or try it with `drain --fake`.
+Run `drain` and choose the sample inbox to practice selecting, archiving, and undoing without an account. Return to sign-in when ready, or press `Enter` to [sign in with Google](docs/guide.md#gmail). Google opens in your browser and may warn that the app is unverified. You can also launch the sample directly with `drain --fake`.
 
 [Guide](docs/guide.md) · [Privacy](https://drain.pablopunk.com/privacy)

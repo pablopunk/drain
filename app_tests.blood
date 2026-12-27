@@ -418,3 +418,28 @@ test "the reader chooses and saves an attachment through its keys" {
     let .Attachment { id, part, open } = requests[0] else { assert false; return }
     assert id == "demo-html" && part.name == "directions.txt" && !open
 }
+
+
+test "sample lesson is isolated and returns to sign in" {
+    let w = scene()
+    let none: Vec<drain.inbox.Mail> = []
+    let s = State { inbox: drain.inbox.Inbox.new(move none), live: true, screen: .SignIn }
+    press(mut w, mut s, char('s'), ui.Mods {})
+    assert s.demo && s.screen == .Inbox && s.lesson == 1
+    let count = s.inbox.len()
+    press(mut w, mut s, char('x'), ui.Mods {})
+    assert s.lesson == 2
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.lesson == 3 && s.inbox.len() == count - 1
+    assert outgoing(mut s).is_empty()
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert s.lesson == 4 && s.inbox.len() == count
+    assert outgoing(mut s).is_empty()
+    press(mut w, mut s, char('g'), ui.Mods { cmd: true })
+    assert !s.demo && s.screen == .SignIn && s.inbox.len() == 0
+    assert !s.cache_stale && outgoing(mut s).is_empty()
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.screen == .SigningIn
+    let requests = outgoing(mut s)
+    assert requests.len() == 1 && requests[0] is .SignIn
+}

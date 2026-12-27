@@ -43,6 +43,8 @@ priv fn title(a: Action) -> str {
         .TabAt(i) => if i == 0 { "Open the All tab" } else { "Open tab ${a.what}" }
         .Help => "Keyboard help"
         .Quit => "Quit drain"
+        .TrySample => "Try sample inbox"
+        .LeaveSample => "Return to sign in"
         .SignIn => "Sign in with Google"
         .CancelSignIn => "Cancel sign-in"
         .SignOut => "Sign out"

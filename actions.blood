@@ -401,16 +401,20 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
             }, mut out)
             if s.reading { reader_entries(s, mut out) }
             out.push(search_entry())
-            if s.live && !s.syncing { out.push(refresh_entry()) }
+            if s.live && !s.demo && !s.syncing { out.push(refresh_entry()) }
             if !s.search.query.is_empty() { out.push(entry(.SearchTab, [ctrl('f')], "ctrl+f", "search results", 3, "ctrl+f", "switch to search results")) }
         }
-        .SignIn => out.push(entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""))
+         .SignIn => {
+            out.push(entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""))
+            out.push(entry(.TrySample, [ch('s')], "s", "try sample inbox", 1, "", ""))
+        }
         .SigningIn => out.push(entry(.CancelSignIn, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""))
         .Loading => { if s.load_failed { out.push(entry(.Reload, [plain(ui.KeyIn.Enter)], "enter", "try again", 1, "", "")) } }
         .Checking => {}
     }
     out.push(quit(if s.screen != .Inbox { 1 } else { 7 }))
-    if s.live && s.screen != .SignIn { out.push(sign_out()) }
+    if s.demo && s.live { out.push(entry(.LeaveSample, [ctrl('g')], "ctrl+g", "return to sign in", 1, "", "")) }
+    if s.live && !s.demo && s.screen != .SignIn { out.push(sign_out()) }
 }
 
 /// The keyboard's version of what a pointer message does: the same thing at the cursor.

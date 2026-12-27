@@ -41,7 +41,7 @@ pub enum Msg {
     Open, OpenHtml, Help, Close, Quit
     AttachmentNext, AttachmentAt(u64), AttachmentOpen, AttachmentSave
     Ai(drain.ai.Msg)
-    SignIn, CancelSignIn, SignOut, Reload, RefreshInbox
+    SignIn, CancelSignIn, SignOut, TrySample, LeaveSample, Reload, RefreshInbox
     // The mouse. Rows are positions in the list.
     OpenAt(u64), ToggleAt(u64), RangeTo(u64)
     /// A press on a checkbox, and the drag from it over other rows.
@@ -92,6 +92,8 @@ pub struct State {
     pub html_height: f32 = 0.0
     pub attachment_cursor: u64 = 0
     pub demo: bool = false
+    /// Guided sample: 1 select, 2 archive, 3 undo, 4 finished.
+    pub lesson: u64 = 0
     pub search: Search = Search {}
     pub help: bool = false
     /// The command palette is up, with what was typed and the line picked.
@@ -297,6 +299,7 @@ priv fn clamp_scroll(mut s: State) {
 /// What to hand the provider now: the pending requests, then the oldest unconfirmed change.
 pub fn outgoing(mut s: State) -> Vec<drain.mail.Request> {
     let out = std.mem.take(mut s.requests)
+    if s.demo && s.live { return [] }
     if !s.saving && s.inbox.next_change() is .Some(change) {
         out.push(.Apply(change.clone()))
         s.saving = true
@@ -538,6 +541,25 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PageUp if s.help => s.help_top = s.help_top.saturating_sub(help_room(s))
         .Top if s.help => s.help_top = 0
         .Bottom if s.help => s.help_top = help_len(s).saturating_sub(help_room(s))
+        .TrySample => {
+            if s.screen == .SignIn {
+                leave_inbox(mut s, .Inbox)
+                s.inbox = drain.fake.inbox()
+                s.labels = drain.fake.labels()
+                s.demo = true
+                s.lesson = 1
+                s.alert = ""
+            }
+        }
+        .LeaveSample => {
+            if s.demo && s.live {
+                leave_inbox(mut s, .SignIn)
+                s.demo = false
+                s.lesson = 0
+                s.cache_stale = false
+                s.requests = []
+            }
+        }
         .SignIn => {
             if s.screen == .SignIn {
                 s.screen = .SigningIn
@@ -568,8 +590,8 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.screen == .Loading && s.load_failed { reload(mut s) }
         }
         .Ai(m) => {
-            if s.demo && m == .Connect {
-                s.alert = "AI connections are disabled in the demo inbox"
+            if s.demo && (s.live || m == .Connect) {
+                s.alert = "AI settings are unavailable in the sample inbox"
                 return
             }
             if s.screen == .Inbox {
@@ -607,7 +629,12 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TabAt(i) => open_tab(mut s, i)
         _ => if s.screen == .Inbox {
             let before = (s.inbox.cursor, s.inbox.len())
+            let selected = s.inbox.selected_count()
+            let can_undo = s.inbox.can_undo()
             act(mut s, msg)
+            if s.demo && s.lesson == 1 && msg == .Toggle && s.inbox.selected_count() > selected { s.lesson = 2 }
+            else if s.demo && s.lesson == 2 && msg == .Archive && s.inbox.len() < before.1 { s.lesson = 3 }
+            else if s.demo && s.lesson == 3 && msg == .Undo && can_undo && s.inbox.len() > before.1 { s.lesson = 4 }
             if (s.inbox.cursor, s.inbox.len()) != before { reveal(mut s) }
         }
     }
@@ -855,7 +882,8 @@ priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
                 }
                 v.text("box", "Search", strong)
             } else if s.screen == .Inbox {
-                v.text("box", "Inbox", strong)
+                v.text("box", if s.demo { "Sample inbox" } else { "Inbox" }, strong)
+                if s.demo && s.live { action_button(s, acts, mut v, "leave-sample", .LeaveSample, chip, accent) }
                 if !s.search.query.is_empty() {
                     v.row("search-tab", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: chip }) { mut v =>
                         v.text("label", "Search", muted)
@@ -873,8 +901,12 @@ priv fn draw_screen(s: State, mut v: ui.View<Msg>) {
                 if s.inbox.archived > 0 { v.text("done", "${s.inbox.archived} archived", muted) }
             }
         }
+        if s.demo && s.lesson > 0 {
+            let hint = if s.lesson == 1 { "Practice: press x to select a message" } else if s.lesson == 2 { "Press e to archive your selection" } else if s.lesson == 3 { "Press u to undo" } else { "Nice work! Explore, or return to sign in." }
+            v.text("lesson", hint, accent)
+        }
         v.rect("rule-top", ui.Box { h: .Fixed(1.0), style: rule })
-        let body_h = vp.h - HEADER_H - FOOTER_H - 2.0
+        let body_h = vp.h - HEADER_H - FOOTER_H - 2.0 - if s.demo && s.lesson > 0 { 20.0 } else { 0.0 }
         let leaving = drain.anim.leaving(s, now)
         if s.help {
             drain.anim.enter(mut v, s, "view", vp.w, body_h, { mut v => help(s, mut v, body_h) })
@@ -1359,7 +1391,14 @@ priv fn welcome(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
         }
         v.text("title", "drain", title)
         match s.screen {
-            .SignIn => action_button(s, acts, mut v, "button", .SignIn, button_style, label)
+            .SignIn => {
+                v.text("intro", "Triage email with your keyboard", text)
+                v.text("flow", "Google sign-in opens your browser and asks for Gmail access.", muted)
+                v.text("return", "Google may show an unverified app warning. Return here after consent.", muted)
+                action_button(s, acts, mut v, "button", .SignIn, button_style, label)
+                action_button(s, acts, mut v, "sample", .TrySample, button_style, label)
+                v.text("sample-note", "Sample messages only; no Google account needed.", muted)
+            }
             .SigningIn => {
                 let state = if s.status.is_empty() { "Waiting for Google in your browser…" } else { s.status.clone() }
                 v.text("state", "${drain.anim.spinner(s, v.now_ns)}$state", text)
@@ -1436,7 +1475,7 @@ priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
 
 /// Keep the current inbox visible while asking Gmail for a fresh snapshot.
 pub fn refresh_inbox(mut s: State) -> bool {
-    if !s.live || s.screen != .Inbox || s.syncing { return false }
+    if !s.live || s.demo || s.screen != .Inbox || s.syncing { return false }
     s.sync_failed = false
     s.syncing = true
     s.alert = ""

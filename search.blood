@@ -22,7 +22,7 @@ priv fn load_search(mut s: State, page: str) {
     s.search.page = page.clone()
     s.search.loading = true
     s.search.error = ""
-    if s.live {
+    if s.live && !s.demo {
         s.requests.push(.Search { query: s.search.query.clone(), page_token: page.clone() })
         return
     }

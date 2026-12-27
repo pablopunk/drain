@@ -147,6 +147,7 @@ priv fn exchange(mut s: State, mut provider: drain.gmail.Client) -> bool needs {
 /// Brings the cache file up to date with the window: rewritten after a change, deleted on
 /// sign-out.
 priv fn keep_cache(mut s: State, path: str) needs { std.sys.Fs, std.sys.Process } {
+    if s.demo { return }
     if s.cache_forget {
         drain.cache.remove(path)
     } else if s.cache_stale && s.screen == .Inbox {
@@ -302,7 +303,7 @@ pub fn main() -> u8 {
                 for request in state.requests { if request is .Load { refresh_at = now + refresh_interval; break } }
                 if exchange(mut state, mut gmail) { r.invalidate_all() }
                 // The list changed: senders not seen until now need their icons.
-                if state.cache_stale {
+                if state.cache_stale && !state.demo {
                     let sites = favicon_sites(state.inbox)
                     let unseen = false
                     for site in sites { if !asked.contains(site) { unseen = true } }
@@ -359,7 +360,7 @@ pub fn main() -> u8 {
             }
             // Wake often while Gmail work is under way (a request or a change to send counts),
             // and a little less often while AI requests or its sign-in are.
-            let working = !offline && (gmail.busy() || !state.requests.is_empty() || state.inbox.unsaved_count() > 0)
+            let working = !offline && (gmail.busy() || !state.requests.is_empty() || (!state.demo && state.inbox.unsaved_count() > 0))
             let spinning = drain.anim.spinning(state)
             r.set_idle_wait_ms(if state.anim.theme_at != 0 { 16 } else if !html_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() { 100 } else { 1000 })
             let now = generation(home)
@@ -377,7 +378,7 @@ pub fn main() -> u8 {
                 }
             }
         }
-        let lost = if offline { 0 } else { flush(mut state, mut gmail) }
+        let lost = if offline || state.demo { 0 } else { flush(mut state, mut gmail) }
         if !offline { keep_cache(mut state, cache) }
         if lost > 0 { std.sys.Stdio.eprintln("drain: $lost changes were not saved to Gmail") }
         stop_html(move html_job)
