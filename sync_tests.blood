@@ -118,7 +118,7 @@ test "what is saved holds the archive and the waiting mails, and sign-out forget
     let s = cached()
     apply_event(mut s, .Loaded { mails: listing(["x", "a", "b", "c"]), more: false })
     press(mut w, mut s, char('e'), ui.Mods {})
-    let saved = drain.cache.encode(s.inbox.known(), s.more)
+    let saved = drain.cache.encode(s.inbox.known(), s.more, s.labels)
     let .Some(back) = drain.cache.decode(saved, std.time.Timestamp { ns: 0 }, 0) else { assert false; return }
     assert back.mails.len() == 3 && back.mails[0].gmail_id == "x"
     apply_event(mut s, .Applied)

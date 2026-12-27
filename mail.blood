@@ -33,6 +33,8 @@ pub enum Request {
     SignOut
     /// Load the inbox again.
     Load
+    /// Fetch the label names and colors; the provider asks itself once the inbox is in.
+    Labels
     Apply(Change)
 }
 
@@ -49,5 +51,6 @@ pub enum Event {
     /// The oldest `Apply` not yet answered went through.
     Applied
     ApplyFailed(str)
+    Labels(Vec<drain.labels.Label>)
     Warning(str)
 }

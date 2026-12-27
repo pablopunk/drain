@@ -1,0 +1,44 @@
+/// Labels: which ones a row shows, under what names, and how many. Every label is made up.
+namespace drain.labels
+
+const LIST: str = r##"{"labels":[
+  {"id":"INBOX","name":"INBOX","type":"system"},
+  {"id":"CATEGORY_UPDATES","name":"CATEGORY_UPDATES","type":"system"},
+  {"id":"Label_2","name":"travel","type":"user"},
+  {"id":"Label_1","name":"Receipts","type":"user","color":{"backgroundColor":"#16a765","textColor":"#ffffff"}},
+  {"id":"../x","name":"bad","type":"user"}
+]}"##
+
+test "the list keeps the user's labels, by name, with their colors" {
+    let parsed = try parse_list(LIST)
+    let .Ok(labels) = move parsed else { assert false; return }
+    assert labels.len() == 2
+    assert labels[0].name == "Receipts" && labels[0].bg == "#16a765" && labels[0].fg == "#ffffff"
+    assert labels[1].name == "travel" && labels[1].bg.is_empty()
+}
+
+test "a mail's label ids map to names, and system labels drop out" {
+    let table: Vec<Label> = [Label { id: "Label_1", name: "Receipts" }, Label { id: "Label_2", name: "travel" }]
+    assert of(table, ["Label_2", "INBOX", "Label_9", "Label_1"]) == [0, 1]
+    for id in ["INBOX", "UNREAD", "IMPORTANT", "STARRED", "SENT", "DRAFT", "CATEGORY_PROMOTIONS", "SPAM", "TRASH"] { assert system(id) }
+    assert !system("Label_1")
+    let parsed = try drain.gmail.parse_message(r#"{"id":"a1","labelIds":["UNREAD","STARRED","Label_7","CATEGORY_SOCIAL","INBOX","IMPORTANT"]}"#)
+    let .Ok(m) = move parsed else { assert false; return }
+    assert m.labels == ["Label_7"] && m.starred && m.unread && m.in_inbox
+}
+
+test "a row shows three chips at most and counts the rest" {
+    assert shown([6, 6], 100) == 2
+    assert shown([6, 6, 6, 6, 6], 100) == 3
+    // Room for two and the `+N`, not for a third.
+    assert shown([6, 6, 6, 6], 16) == 2
+    assert shown([6, 6, 6], 18) == 3
+    assert shown([6, 6], 9) == 0
+    assert shown([], 40) == 0
+}
+
+test "chip text stays readable" {
+    assert readable("#16a765", "#ffffff") == "#ffffff"
+    assert readable("#fbe983", "#ffffff") == "#000000"
+    assert readable("#000000", "#111111") == "#ffffff"
+}

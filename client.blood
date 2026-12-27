@@ -9,7 +9,7 @@ const EXPIRY_MARGIN_S: u64 = 60
 /// What the running job is for.
 @derive(Copy, Eq)
 priv enum Stage {
-    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, Modify
+    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, Modify, Labels, LabelColors
 }
 
 pub linear struct Client {
@@ -36,6 +36,9 @@ pub linear struct Client {
     priv ids: Vec<str> = []
     priv more: bool = false
     priv loaded: u64 = 0
+    // The labels, asked for once a run.
+    priv labelled: bool = false
+    priv labels: Vec<drain.labels.Label> = []
 }
 
 pub fn Client.new(home: str) -> Client needs { std.sys.Fs } {
@@ -57,6 +60,7 @@ pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.
         .SignIn => c.queue.push(.SignIn)
         .Load => c.queue.push(.Load)
         .Apply(change) => c.queue.push(.Apply(move change))
+        .Labels => c.queue.push(.Labels)
     }
 }
 
@@ -99,7 +103,7 @@ priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, s
             pop(mut c)
             begin_sign_in(mut c)
         }
-        .Load | .Apply(_) => begin_call(mut c)
+        .Load | .Apply(_) | .Labels => begin_call(mut c)
         .CancelSignIn | .SignOut => pop(mut c)
     }
 }
@@ -111,6 +115,11 @@ priv fn pop(mut c: Client) {
 
 /// Reports that the current request did not work, and drops it.
 priv fn fail_front(mut c: Client, why: str) {
+    // Without the labels the rows only lack their chips, so that is not worth a message.
+    if c.queue.get_view(0) is .Some(.Labels) {
+        pop(mut c)
+        return
+    }
     let loading = if c.queue.get_view(0) is .Some(.Apply(_)) { false } else { true }
     c.events.push(if loading { .LoadFailed(why.clone()) } else { .ApplyFailed(why.clone()) })
     pop(mut c)
@@ -120,6 +129,7 @@ priv fn need_sign_in(mut c: Client, why: str) {
     c.queue.clear()
     c.retried = false
     c.access = ""
+    c.labelled = false
     c.events.push(.SignInNeeded(why.clone()))
 }
 
@@ -219,6 +229,8 @@ priv fn finish(mut c: Client, stage: Stage, move done: drain.job.Done) needs { s
         .List => listed(mut c, done)
         .Fetch => fetched(mut c, done)
         .Modify => modified(mut c, done)
+        .Labels => labels_listed(mut c, done)
+        .LabelColors => labels_colored(mut c, done)
     }
 }
 
@@ -384,7 +396,9 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock } {
     }
     let body = ""
     if c.queue.get_view(0) is .Some(.Apply(change)) { body = modify_body(change) }
-    if body.is_empty() {
+    if c.queue.get_view(0) is .Some(.Labels) {
+        curl(mut c, .Labels, drain.curl.get(drain.labels.URL, c.access))
+    } else if body.is_empty() {
         c.events.push(.Progress("Loading inbox…"))
         curl(mut c, .List, drain.curl.get(list_url(), c.access))
     } else {
@@ -443,6 +457,7 @@ priv fn listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std
             if c.ids.is_empty() {
                 c.events.push(.Loaded { mails: [], more: false })
                 pop(mut c)
+                want_labels(mut c)
                 return
             }
             fetch(mut c)
@@ -530,6 +545,60 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
     }
     c.events.push(.Loaded { mails, more: c.more })
     pop(mut c)
+    want_labels(mut c)
+}
+
+priv fn want_labels(mut c: Client) {
+    if !c.labelled { c.queue.push(.Labels) }
+}
+
+priv fn labels_done(mut c: Client) {
+    c.labelled = true
+    c.events.push(.Labels(std.mem.take(mut c.labels)))
+    pop(mut c)
+}
+
+priv fn labels_listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) { return }
+    if r.status != 200 {
+        fail_front(mut c, refusal(done, r))
+        return
+    }
+    let parsed = try drain.labels.parse_list(r.body)
+    match move parsed {
+        .Err(_) => fail_front(mut c, "unreadable reply from Gmail")
+        .Ok(found) => {
+            c.labels = found
+            // The list may leave the colors out; asking for each label gets them.
+            remove_dir(mut c)
+            if c.labels.is_empty() || !make_dir(mut c) {
+                labels_done(mut c)
+                return
+            }
+            let urls: Vec<str> = []
+            for l in c.labels { urls.push(drain.labels.url(l.id)) }
+            curl(mut c, .LabelColors, drain.curl.get_many(urls, c.dir, c.access))
+        }
+    }
+}
+
+priv fn labels_colored(mut c: Client, done: drain.job.Done) needs { std.sys.Fs } {
+    for i in 0..c.labels.len() {
+        let text = std.sys.Fs.read_text(std.path.join(c.dir, "$i.json")) ?? ""
+        let parsed = try drain.labels.parse_one(text)
+        match move parsed {
+            .Ok(l) => {
+                if l.id == c.labels[i].id && !l.bg.is_empty() {
+                    c.labels[i].bg = l.bg.clone()
+                    c.labels[i].fg = l.fg.clone()
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+    remove_dir(mut c)
+    labels_done(mut c)
 }
 
 priv fn modified(mut c: Client, done: drain.job.Done) {

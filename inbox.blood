@@ -16,6 +16,9 @@ pub struct Mail {
     /// When the provider received it, in milliseconds since 1970; 0 in the made-up inbox.
     pub sent_ms: u64 = 0
     pub unread: bool = true
+    pub starred: bool = false
+    /// The ids of its Gmail user labels.
+    pub labels: Vec<str> = []
     /// Marked for the next bulk action.
     pub selected: bool = false
     /// Outside the tab on screen: the cursor, the selection and the actions pass over it.

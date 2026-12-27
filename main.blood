@@ -110,7 +110,7 @@ priv fn keep_cache(mut s: State, path: str) needs { std.sys.Fs, std.sys.Process 
         drain.cache.remove(path)
     } else if s.cache_stale && s.screen == .Inbox {
         // A cache that can't be written only means a slower start next time.
-        let _ = (try drain.cache.save(path, drain.cache.encode(s.inbox.known(), s.more))).is_ok()
+        let _ = (try drain.cache.save(path, drain.cache.encode(s.inbox.known(), s.more, s.labels))).is_ok()
     }
     s.cache_forget = false
     s.cache_stale = false
@@ -141,6 +141,7 @@ pub fn main() -> u8 {
         let offline = fake()
         let none: Vec<drain.inbox.Mail> = []
         let state = State { inbox: if offline { drain.fake.inbox() } else { drain.inbox.Inbox.new(move none) }, pal: read_palette(home), radius: rounding() }
+        if offline { state.labels = drain.fake.labels() }
         let cache = drain.cache.path(home, std.sys.Env.var("XDG_CACHE_HOME") ?? "")
         let net = drain.ai.Net.system(home)
         defer drain.ai.Net.close(move net)

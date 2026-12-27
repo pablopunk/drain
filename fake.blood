@@ -39,5 +39,30 @@ pub fn inbox() -> drain.inbox.Inbox {
     m.push(mail(28, "Domain registrar", "renewals@registrar.example", "Domain expires in 30 days", "example-garden.net expires on 9 Jan. Auto-renew is off. Renew now to keep it.", "9 Dec", false))
     m.push(mail(29, "Omar Haddad", "omar.haddad@yahoo.com", "Old photos", "Found these while cleaning out the closet. Can you believe we had that haircut?", "8 Dec", false))
     m.push(mail(30, "Survey", "survey@feedback.example", "How did we do?", "Tell us about your recent support conversation. It takes about two minutes.", "7 Dec", false))
+    // A few labels and stars, to see the chips.
+    m[0].labels = ["Label_family"]
+    m[0].starred = true
+    m[1].labels = ["Label_receipts"]
+    m[2].labels = ["Label_work", "Label_ci", "Label_urgent", "Label_oss", "Label_later"]
+    m[4].labels = ["Label_work", "Label_talks"]
+    m[7].labels = ["Label_family", "Label_travel"]
+    m[9].labels = ["Label_receipts", "Label_later"]
+    m[10].starred = true
+    m[10].labels = ["Label_work"]
     drain.inbox.Inbox.new(move m)
+}
+
+/// The made-up inbox's labels, in colors from Gmail's palette, one without any.
+pub fn labels() -> Vec<drain.labels.Label> {
+    [
+        drain.labels.Label { id: "Label_ci", name: "CI", bg: "#f2b2a8", fg: "#8a1c0a" },
+        drain.labels.Label { id: "Label_family", name: "Family", bg: "#b9e4d0", fg: "#04502e" },
+        drain.labels.Label { id: "Label_later", name: "Read later", bg: "", fg: "" },
+        drain.labels.Label { id: "Label_oss", name: "Open source", bg: "#b694e8", fg: "#ffffff" },
+        drain.labels.Label { id: "Label_receipts", name: "Receipts", bg: "#16a765", fg: "#ffffff" },
+        drain.labels.Label { id: "Label_talks", name: "Talks", bg: "#4a86e8", fg: "#ffffff" },
+        drain.labels.Label { id: "Label_travel", name: "Travel", bg: "#fad165", fg: "#594c05" },
+        drain.labels.Label { id: "Label_urgent", name: "Urgent", bg: "#cc3a21", fg: "#ffffff" },
+        drain.labels.Label { id: "Label_work", name: "Work", bg: "#285bac", fg: "#ffffff" },
+    ]
 }

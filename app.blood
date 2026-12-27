@@ -95,6 +95,8 @@ pub struct State {
     pub alert: str = ""
     /// The last load did not work; `Enter` tries again.
     pub load_failed: bool = false
+    /// The user's Gmail labels, which the rows name theirs from.
+    pub labels: Vec<drain.labels.Label> = []
     /// The provider's inbox holds more than what was loaded.
     pub more: bool = false
     /// A change is on its way to the provider; the next one waits for the answer.
@@ -124,7 +126,8 @@ pub fn has_news(s: State) -> bool { !s.inbox.incoming.is_empty() || s.sync_faile
 
 /// Opens on the cached inbox, with no loading screen, while the sync runs.
 pub fn show_cached(mut s: State, move saved: drain.cache.Saved) {
-    let drain.cache.Saved { mails, more } = move saved
+    let drain.cache.Saved { mails, more, labels } = move saved
+    s.labels = labels
     s.inbox = drain.inbox.Inbox.new(move mails)
     s.more = more
     s.screen = .Inbox
@@ -297,6 +300,10 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             s.cache_stale = true
             s.alert = if n > 1 { "Not saved, ${count(n, "change")} reverted: $why" } else { "Not saved, change reverted: $why" }
         }
+        .Labels(labels) => {
+            s.labels = labels
+            s.cache_stale = true
+        }
         .Warning(text) => s.alert = text
     }
 }
@@ -328,6 +335,7 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.scroll = 0.0
     s.tab = ""
     s.paint = .None
+    s.labels = []
     s.syncing = false
     s.sync_failed = false
     s.partial = false
@@ -818,10 +826,18 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                             v.text("from", fit(m.from, cols / 2), if m.unread { strong } else { text })
                             v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: if m.unread { dot } else { ui.StyleId.none() } })
                             v.space()
-                            if here {
-                                let taken = std.num.min(m.from.len(), cols / 2) + m.when.len() + 26
-                                row_actions(s, acts, mut v, if cols > taken { cols - taken } else { 0 }, chip, muted)
-                            }
+                            let taken = std.num.min(m.from.len(), cols / 2) + m.when.len() + 8 + if drain.ai.tag(s.ai, m) is .Some(name) { std.num.min(name.len(), 18) + 3 } else { 0 }
+                            let free = if cols > taken { cols - taken } else { 0 }
+                            let mine = drain.labels.of(s.labels, m.labels)
+                            let widths: Vec<u64> = []
+                            for k in mine { widths.push(std.num.min(s.labels[k].name.len(), drain.labels.NAME_COLS) + 2) }
+                            let fits = drain.labels.shown(widths, free)
+                            let used: u64 = if fits < mine.len() { 4 } else { 0 }
+                            for k in 0..fits { used += widths[k] }
+                            if here { row_actions(s, acts, mut v, if free > used + 8 { free - used - 8 } else { 0 }, chip, muted) }
+                            for k in 0..fits { label_chip(s, mut v, s.labels[mine[k]]) }
+                            if fits < mine.len() { v.text("more", "+${mine.len() - fits}", muted) }
+                            if m.starred { v.text("star", "*", tag_text) }
                             if drain.ai.tag(s.ai, m) is .Some(name) {
                                 v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: tile }) { mut v =>
                                     v.text("category", fit(name, 18), tag_text)
@@ -840,6 +856,18 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
         scrollbar(s, acts, mut v, h, max, scroll)
     }
     on_pointer(s, acts, mut v, .ScrollBy(0.0), { move e => wheel(e) })
+}
+
+/// A Gmail label, in its Gmail colors or else the theme's quiet ones.
+priv fn label_chip(s: State, mut v: ui.View<Msg>, l: drain.labels.Label) {
+    let p = s.pal
+    let bg = drain.theme.hex(l.bg)
+    let fg = if bg.is_some() { drain.theme.hex(drain.labels.readable(l.bg, l.fg)) ?? p.text } else { p.text }
+    let back = v.style(ui.Style { bg: .Some(bg ?? ui.Color.over_srgb(p.bg, p.muted, 0.22)), radius: std.num.min(5.0, s.radius) })
+    let text = v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    v.row(l.id.clone(), ui.Box { w: .Hug, pad: ui.Insets.xy(5.0, 1.0), style: back }) { mut v =>
+        v.text("name", fit(l.name, drain.labels.NAME_COLS), text)
+    }
 }
 
 /// What can be done with the mail under the cursor, written on its row: as many as fit in

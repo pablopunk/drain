@@ -39,7 +39,7 @@
 <ul>
 <li><strong>OAuth tokens</strong>: in your operating system's keyring.</li>
 <li><strong>Mail</strong>: handled on your computer. It is not uploaded to the developer.</li>
-<li><strong>Inbox cache</strong>: so the app opens without waiting, the last-known inbox is saved in <code>~/.cache/drain/inbox.json</code> (or under <code>$XDG_CACHE_HOME</code>), readable only by your user. It holds each message's identifier, sender name and address, subject, snippet, date and unread state, not message bodies or attachments. It is never uploaded, it is removed when you sign out, and you can delete it at any time.</li>
+<li><strong>Inbox cache</strong>: so the app opens without waiting, the last-known inbox is saved in <code>~/.cache/drain/inbox.json</code> (or under <code>$XDG_CACHE_HOME</code>), readable only by your user. It holds each message's identifier, sender name and address, subject, snippet, date, unread and starred state and label identifiers, plus the names and colors of your Gmail labels, not message bodies or attachments. It is never uploaded, it is removed when you sign out, and you can delete it at any time.</li>
 <li><strong>Sender icons</strong>: cached in <code>~/.cache/drain/favicons</code>. The file names are sender domain names.</li>
 </ul>
 <p>Data on your computer is protected by your computer's own security. Connections to Google use HTTPS.</p>

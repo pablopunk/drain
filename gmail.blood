@@ -91,6 +91,9 @@ pub struct Message {
     pub sent_ms: u64 = 0
     pub unread: bool = false
     pub in_inbox: bool = false
+    pub starred: bool = false
+    /// The ids of its user labels.
+    pub labels: Vec<str> = []
 }
 
 /// Reads a `messages.get` answer made with `format=metadata`.
@@ -107,6 +110,8 @@ pub fn parse_message(json: str) -> Message fails { std.json.Bad } {
             let name = label.as_str()?
             if name == "UNREAD" { m.unread = true }
             if name == "INBOX" { m.in_inbox = true }
+            if name == "STARRED" { m.starred = true }
+            if !drain.labels.system(name) && drain.labels.valid_id(name) { m.labels.push(name.clone()) }
         }
     }
     if root.get_field("payload")? is .Some(payload) {
@@ -357,6 +362,8 @@ pub fn to_mail(m: Message, id: u64, now: std.time.Timestamp, now_offset: i64, se
         when: when_label(std.time.at_offset(sent, sent_offset), std.time.at_offset(now, now_offset))
         sent_ms: m.sent_ms
         unread: m.unread
+        starred: m.starred
+        labels: m.labels.clone()
     }
 }
 

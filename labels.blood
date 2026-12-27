@@ -1,0 +1,125 @@
+/// The user's own Gmail labels: what a row shows of them and in which colors. No I/O here.
+namespace drain.labels
+
+pub const URL: str = "https://gmail.googleapis.com/gmail/v1/users/me/labels"
+/// The most chips a row shows before `+N`.
+pub const SHOWN: u64 = 3
+/// The longest a label's name is written.
+pub const NAME_COLS: u64 = 14
+/// The most labels drain asks Gmail about.
+pub const MOST: u64 = 300
+
+/// One user label. `bg` and `fg` are Gmail's `#rrggbb` colors, empty when it has none.
+@derive(std.Json)
+pub struct Label {
+    pub id: str
+    pub name: str
+    pub bg: str = ""
+    pub fg: str = ""
+}
+
+pub fn url(id: str) -> str { "$URL/$id" }
+
+/// Label ids go into URLs, so anything but letters, digits, `_` and `-` is refused.
+pub fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+/// Gmail's own labels, which say where a mail is rather than what it is about.
+pub fn system(id: str) -> bool {
+    id.starts_with("CATEGORY_") || id == "INBOX" || id == "UNREAD" || id == "IMPORTANT" || id == "STARRED" || id == "SENT" || id == "DRAFT" || id == "SPAM" || id == "TRASH" || id == "CHAT"
+}
+
+priv fn read(c: std.json.Cursor) -> Label fails { std.json.Bad } {
+    let l = Label { id: c.str_or("id", "")?, name: drain.gmail.clean(c.str_or("name", "")?) }
+    if c.get_field("color")? is .Some(color) {
+        l.bg = color.str_or("backgroundColor", "")?
+        l.fg = color.str_or("textColor", "")?
+    }
+    l
+}
+
+/// The user's labels in a `labels.list` answer, by name.
+pub fn parse_list(json: str) -> Vec<Label> fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    let root = std.json.Cursor.new(bytes)
+    let out: Vec<Label> = []
+    if root.get_field("labels")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(item) {
+            if item.str_or("type", "")? != "user" { continue }
+            let l = read(item)?
+            if valid_id(l.id) && !system(l.id) && !l.name.is_empty() && out.len() < MOST { out.push(l) }
+        }
+    }
+    out.sort_by_key { l => std.text.ascii_lower_str(l.name) }
+    out
+}
+
+/// One `labels.get` answer, which always carries the colors.
+pub fn parse_one(json: str) -> Label fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    read(std.json.Cursor.new(bytes))?
+}
+
+/// The labels of a mail, as places in `table`, in the table's order. Ids the table doesn't
+/// have (Gmail's own, or a label made since it was fetched) are left out.
+pub fn of(table: Vec<Label>, ids: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..table.len() {
+        for id in ids {
+            if id == table[i].id {
+                out.push(i)
+                break
+            }
+        }
+    }
+    out
+}
+
+/// How many of a row's chips to draw, given each one's width in cells and the room for them:
+/// at most `SHOWN`, keeping space for the `+N` that stands for the rest.
+pub fn shown(widths: Vec<u64>, room: u64) -> u64 {
+    let n = widths.len()
+    let used: u64 = 0
+    let fits: u64 = 0
+    while fits < std.num.min(n, SHOWN) {
+        let more: u64 = if fits + 1 < n { 4 } else { 0 }
+        if used + widths[fits] + more > room { break }
+        used += widths[fits]
+        fits += 1
+    }
+    fits
+}
+
+priv fn channel(v: u32) -> f32 {
+    let c = v.to_f32() / 255.0
+    c * c
+}
+
+/// Roughly how light a `#rrggbb` color is, from 0 to 1.
+pub fn lightness(hex: str) -> Option<f32> {
+    if drain.theme.hex(hex).is_none() { return .None }
+    let rgb: u32 = 0
+    for i in 1..7u64 {
+        let .Some(d) = std.enc.hex_nibble(hex.byte(i)) else { return .None }
+        rgb = rgb * 16 + d.to_u32()
+    }
+    .Some(0.2126 * channel(rgb >> 16) + 0.7152 * channel((rgb >> 8) & 255) + 0.0722 * channel(rgb & 255))
+}
+
+/// The text color for a chip on `bg`: Gmail's `fg` when it can be read there, else black or
+/// white.
+pub fn readable(bg: str, fg: str) -> str {
+    let back = lightness(bg) ?? 0.0
+    if lightness(fg) is .Some(front) {
+        let ratio = (std.num.max(back, front) + 0.05) / (std.num.min(back, front) + 0.05)
+        if ratio >= 2.5 { return fg.clone() }
+    }
+    if back > 0.18 { "#000000" } else { "#ffffff" }
+}

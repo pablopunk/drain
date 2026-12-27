@@ -14,7 +14,7 @@ Prototype: your Gmail inbox (the newest 100), talked to directly with no server 
 
 The mouse works too: click a mail to open it, click or drag its checkbox to select, Shift-click for a range, Ctrl- or right-click to tick one, scroll or drag the scrollbar, and click the words in the footer.
 
-drain opens on your last inbox right away and syncs behind it: what you did elsewhere applies quietly, and new mail waits in a row at the top until you press `n`. The cache is `~/.cache/drain/inbox.json`, readable only by you and deleted on sign-out.
+drain opens on your last inbox right away and syncs behind it: what you did elsewhere applies quietly, and new mail waits in a row at the top until you press `n`. The cache is `~/.cache/drain/inbox.json`, readable only by you and deleted on sign-out. Each row also shows its Gmail labels, in their Gmail colors, and a `*` when starred.
 
 ## AI categories (optional, off by default)
 

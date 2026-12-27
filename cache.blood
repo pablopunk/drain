@@ -16,21 +16,26 @@ priv struct Row {
     preview: str
     sent_ms: u64
     unread: bool
+    // Optional, so a cache written before labels still reads.
+    starred: Option<bool>
+    labels: Option<Vec<str>>
 }
 
 @derive(std.Json)
 priv struct File {
     more: bool
     mails: Vec<Row>
+    labels: Option<Vec<drain.labels.Label>>
 }
 
 pub struct Saved {
     pub mails: Vec<drain.inbox.Mail>
     pub more: bool
+    pub labels: Vec<drain.labels.Label> = []
 }
 
-pub fn encode(mails: Vec<drain.inbox.Mail>, more: bool) -> str {
-    let file = File { more, mails: [] }
+pub fn encode(mails: Vec<drain.inbox.Mail>, more: bool, labels: Vec<drain.labels.Label>) -> str {
+    let file = File { more, mails: [], labels: .Some(labels.clone()) }
     for m in mails {
         if m.gmail_id.is_empty() { continue }
         file.mails.push(Row {
@@ -41,6 +46,8 @@ pub fn encode(mails: Vec<drain.inbox.Mail>, more: bool) -> str {
             preview: m.preview.clone()
             sent_ms: m.sent_ms
             unread: m.unread
+            starred: .Some(m.starred)
+            labels: .Some(m.labels.clone())
         })
     }
     std.json.encode(file)
@@ -63,9 +70,11 @@ pub fn decode(text: str, now: std.time.Timestamp, offset: i64) -> Option<Saved> 
             when: drain.gmail.when_label(std.time.at_offset(sent, offset), std.time.at_offset(now, offset))
             sent_ms: row.sent_ms
             unread: row.unread
+            starred: row.starred ?? false
+            labels: row.labels.clone() ?? []
         })
     }
-    .Some(Saved { mails, more: file.more })
+    .Some(Saved { mails, more: file.more, labels: file.labels.clone() ?? [] })
 }
 
 pub fn load(path: str) -> Option<Saved> needs { std.sys.Fs, std.sys.Clock } {
