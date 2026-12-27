@@ -190,6 +190,7 @@ priv fn attachment_entries(mut out: Vec<Action>, can_open: bool) {
 priv fn reader_entries(s: State, mut out: Vec<Action>) {
     if s.reader_message is .Some(m) {
         if !m.html.is_empty() { out.push(html_action()) }
+        if has_links(s) { out.push(links_action()) }
         if !m.attachments.is_empty() {
             let i = std.num.min(s.attachment_cursor, m.attachments.len() - 1)
             attachment_entries(mut out, !drain.attachments.viewer_ext(m.attachments[i].mime).is_empty())
@@ -200,6 +201,28 @@ priv fn reader_entries(s: State, mut out: Vec<Action>) {
 priv fn html_action() -> Action {
     entry(.OpenHtml, [ch('h')], "h", "HTML colors", 1, "h", "toggle the original email colors")
 }
+
+priv fn links_action() -> Action {
+    entry(.Links, [ch('f')], "f", "links", 1, "f", "open a link: type its label, or tab to it")
+}
+
+/// The keys while the link hints are up: letters are labels, so little else is bound.
+priv fn hint_entries(s: State, mut out: Vec<Action>) {
+    out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""))
+    if s.link_focus.is_some() { out.push(entry(.Open, [plain(ui.KeyIn.Enter)], "enter", "open link", 1, "", "")) }
+    out.push(entry(.LinkNext, [plain(ui.KeyIn.Tab)], "tab", "next link", 2, "", ""))
+    out.push(entry(.LinkPrev, [shifted(ui.KeyIn.Tab)], "shift+tab", "previous link", 0, "", ""))
+    out.push(entry(.LinkScroll(HINT_SCROLL), [ch('j'), plain(ui.KeyIn.Down)], "j", "scroll down", 3, "", ""))
+    out.push(entry(.LinkScroll(-HINT_SCROLL), [ch('k'), plain(ui.KeyIn.Up)], "k", "scroll up", 3, "", ""))
+    out.push(entry(.Links, [ch('f')], "f", "close", 0, "", ""))
+    for c in drain.links.letters() {
+        let key = std.text.from_utf8_slice([c.to_u8()]) ?? ""
+        out.push(entry(.LinkKey(c), [ch(c)], key, "label", 0, "-", ""))
+    }
+}
+
+/// How far `j` and `k` scroll the mail while the hints are up, in points.
+pub const HINT_SCROLL: f32 = 240.0
 
 priv fn sign_out() -> Action {
     entry(.SignOut, [Chord { key: ui.KeyIn.Char { ch: 'O' }, mods: ui.Mods { cmd: true, shift: true } }, Chord { key: ui.KeyIn.Char { ch: 'o' }, mods: ui.Mods { cmd: true, shift: true } }], "ctrl+shift+o", "sign out", 8, "ctrl+shift+o", "sign out")
@@ -244,6 +267,7 @@ pub fn catalog(live: bool) -> Vec<Listed> {
     let reader: Vec<Action> = []
     mail_actions(Inbox { reading: true }, mut reader)
     reader.push(html_action())
+    reader.push(links_action())
     attachment_entries(mut reader, true)
     add(mut out, move reader, "Reader")
     let drained: Vec<Action> = []
@@ -331,7 +355,11 @@ pub fn actions(s: State) -> Vec<Action> {
         out.push(entry(.Help, upper('?'), "?", "close", 1, "", ""))
         return out
     }
-    screen_actions(s, mut out)
+    if s.hints.is_some() && has_links(s) {
+        hint_entries(s, mut out)
+    } else {
+        screen_actions(s, mut out)
+    }
     let typing = s.ai.screen == .Edit || s.search.editing
     out.push(palette_entry(typing))
     // In a field `?` is just a character, so the row being typed in takes it with Ctrl.
@@ -418,6 +446,7 @@ pub fn twin(s: State, msg: Msg) -> Msg {
     match msg {
         .OpenAt(_) | .SearchAt(_) => .Open
         .AttachmentAt(_) => .AttachmentNext
+        .LinkAt(_) | .LinkHover(_) | .LinkLeave(_) => .Links
         .ToggleAt(_) | .PaintStart(_) | .PaintTo(_) => .Toggle
         .RangeTo(_) => .ExtendDown
         .ScrollBy(_) | .ScrollTo(_) => if s.palette { .Down } else { .PageDown }

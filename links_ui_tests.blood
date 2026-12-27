@@ -1,0 +1,210 @@
+/// The links of an HTML mail through drain's real `draw` and `on`, with no window.
+namespace drain
+
+priv struct Run {
+    s: State
+    got: Vec<Msg> = []
+}
+
+priv fn view(r: Run, mut v: ui.View<Msg>) { draw(r.s, mut v) }
+
+priv fn act_on(mut r: Run, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    r.got.push(m.clone())
+    on(mut r.s, move m, mut cmds)
+    cmds
+}
+
+priv fn link_scene(width: f32) -> ui.Scene<Msg> { ui.Scene.open<Msg>(256, width, 720.0) }
+
+priv fn link_input(mut w: ui.Scene<Msg>, mut r: Run, ev: ui.Input) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, view)
+    w.input_with(mut r, ev, view, { mut st, move m, move c => act_on(mut st, move m, move c) })
+}
+
+priv fn hit(mut w: ui.Scene<Msg>, mut r: Run, c: u32) {
+    link_input(mut w, mut r, .Key { key: ui.KeyIn.Char { ch: c }, mods: ui.Mods {} })
+}
+
+priv fn tap(mut w: ui.Scene<Msg>, mut r: Run, key: ui.KeyIn) { link_input(mut w, mut r, .Key { key, mods: ui.Mods {} }) }
+
+priv fn link(url: str, x: u64, y: u64, w: u64, h: u64) -> drain.links.Link {
+    drain.links.Link { url: url.clone(), rects: [drain.links.Rect { x, y, w, h }] }
+}
+
+/// A Gmail account's HTML mail open, its picture 300 CSS pixels tall, with `links` in it.
+priv fn reading(mut w: ui.Scene<Msg>, move links: Vec<drain.links.Link>) -> Run {
+    let mails: Vec<drain.inbox.Mail> = []
+    mails.push(drain.inbox.Mail { id: 2, gmail_id: "a1", from: "A", subject: "One", preview: "snippet", when: "now" })
+    mails.push(drain.inbox.Mail { id: 3, gmail_id: "a2", from: "B", subject: "Two", preview: "snippet", when: "now" })
+    let r = Run { s: State { inbox: drain.inbox.Inbox.new(move mails) } }
+    tap(mut w, mut r, ui.KeyIn.Enter)
+    apply_event(mut r.s, .Message(drain.gmail.FullMessage { id: "a1", html: "<p>hi</p>", body: "hi" }))
+    r.s.html_image = ui.ImageId { raw: 7u32 }
+    r.s.html_height = 300.0
+    r.s.links = links
+    r
+}
+
+priv fn two(mut w: ui.Scene<Msg>) -> Run {
+    reading(mut w, [link("https://a.example/", 100, 40, 200, 40), link("mailto:b@b.example", 0, 200, 100, 20)])
+}
+
+/// The box of the window's points from which a click reaches link `i`: left, top, right, bottom.
+priv fn clickable_box(mut w: ui.Scene<Msg>, mut r: Run, i: u64, width: f32) -> (f32, f32, f32, f32) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, view)
+    let found = (10000.0, 10000.0, 0.0, 0.0)
+    for row in 0..360u64 {
+        for col in 0..(width / 2.0).to_u64() {
+            let x = col.to_f32() * 2.0 + 1.0
+            let y = row.to_f32() * 2.0 + 1.0
+            let .Some(pick) = w.pick(.Control, x, y) else { continue }
+            let msg: Vec<Msg> = []
+            w.dispatch_pick_with(mut msg, pick, { _, mut v => view(r, mut v) }, { mut got, move m, move c =>
+                got.push(move m)
+                c
+            })
+            if msg.len() == 1 && msg[0] == .LinkAt(i) {
+                let (l, t, right, bottom) = found
+                found = (std.num.min(l, x - 1.0), std.num.min(t, y - 1.0), std.num.max(right, x + 1.0), std.num.max(bottom, y + 1.0))
+            }
+        }
+    }
+    found
+}
+
+priv fn near(a: f32, b: f32) -> bool { a - b < 3.0 && b - a < 3.0 }
+
+test "links lie over the picture and scale with it" {
+    let widths: Vec<f32> = [960.0, 440.0]
+    for width in widths {
+        let w = link_scene(width)
+        let r = two(mut w)
+        let k = std.num.min(width - 80.0, 680.0) / 680.0
+        let (left, top, right, bottom) = clickable_box(mut w, mut r, 0, width)
+        assert near(right - left, 200.0 * k) && near(bottom - top, 40.0 * k)
+        let (l2, t2, r2, b2) = clickable_box(mut w, mut r, 1, width)
+        assert near(left - l2, 100.0 * k) && near(t2 - top, 160.0 * k)
+    }
+}
+
+test "a click opens the link, the pointer on it names it, and scrolling keeps them in place" {
+    let w = link_scene(960.0)
+    let r = two(mut w)
+    let (left, top, right, bottom) = clickable_box(mut w, mut r, 0, 960.0)
+    let x = (left + right) / 2.0
+    let y = (top + bottom) / 2.0
+    link_input(mut w, mut r, .Move { x, y })
+    assert r.s.link_hover == .Some(0) && link_target(r.s) == "https://a.example/"
+    assert r.s.open_url.is_empty()
+    link_input(mut w, mut r, .Down { x, y })
+    link_input(mut w, mut r, .Up { x, y })
+    assert r.s.open_url == "https://a.example/"
+    link_input(mut w, mut r, .Move { x: 2.0, y: 2.0 })
+    assert r.s.link_hover.is_none()
+    r.s.html_height = 1500.0
+    let (_, before, _, _) = clickable_box(mut w, mut r, 0, 960.0)
+    link_input(mut w, mut r, .Wheel { x, y, dy: 50.0, precise: true })
+    let (_, after, _, _) = clickable_box(mut w, mut r, 0, 960.0)
+    assert near(before - after, 50.0)
+}
+
+test "f shows hints and a label opens its link" {
+    let w = link_scene(960.0)
+    let r = two(mut w)
+    assert has_links(r.s)
+    hit(mut w, mut r, 'f')
+    assert r.s.hints == .Some("")
+    hit(mut w, mut r, 's')
+    assert r.s.open_url == "mailto:b@b.example" && r.s.hints.is_none() && r.s.reading
+}
+
+test "esc and f put the hints away, and no other key does anything meanwhile" {
+    let w = link_scene(960.0)
+    let r = two(mut w)
+    for close in [ui.KeyIn.Escape, ui.KeyIn.Char { ch: 'f' }] {
+        hit(mut w, mut r, 'f')
+        hit(mut w, mut r, 'e')
+        hit(mut w, mut r, 'h')
+        hit(mut w, mut r, 'v')
+        assert r.s.hints == .Some("") && r.s.inbox.len() == 2 && !r.s.html_original
+        tap(mut w, mut r, close)
+        assert r.s.hints.is_none() && r.s.reading && r.s.open_url.is_empty()
+    }
+}
+
+test "tab goes from link to link, names each and enter opens it; j and k scroll" {
+    let w = link_scene(960.0)
+    let r = two(mut w)
+    hit(mut w, mut r, 'f')
+    tap(mut w, mut r, ui.KeyIn.Tab)
+    assert link_target(r.s) == "https://a.example/"
+    tap(mut w, mut r, ui.KeyIn.Tab)
+    assert link_target(r.s) == "mailto:b@b.example"
+    hit(mut w, mut r, 'j')
+    assert r.s.reader_scroll == HINT_SCROLL && r.s.inbox.cursor == 0
+    hit(mut w, mut r, 'k')
+    assert r.s.reader_scroll == 0.0
+    tap(mut w, mut r, ui.KeyIn.Enter)
+    assert r.s.open_url == "mailto:b@b.example" && r.s.hints.is_none()
+}
+
+test "many links take two letters" {
+    let w = link_scene(960.0)
+    let links: Vec<drain.links.Link> = []
+    for i in 0..30u64 { links.push(link("https://a.example/$i", 0, i * 10, 100, 9)) }
+    let r = reading(mut w, move links)
+    hit(mut w, mut r, 'f')
+    hit(mut w, mut r, 's')
+    assert r.s.hints == .Some("s") && r.s.open_url.is_empty()
+    hit(mut w, mut r, 'd')
+    assert r.s.open_url == "https://a.example/25"
+}
+
+test "a mail without links offers no f" {
+    let w = link_scene(960.0)
+    let r = reading(mut w, [])
+    assert !has_links(r.s) && find(actions(r.s), .Links).is_none()
+    hit(mut w, mut r, 'f')
+    assert r.s.hints.is_none()
+    let with = two(mut w)
+    assert find(actions(with.s), .Links).is_some()
+    assert footer(actions(with.s), 114).contains(find(actions(with.s), .Links) ?? 999)
+}
+
+test "the hints go when the mail changes" {
+    let w = link_scene(960.0)
+    let r = two(mut w)
+    hit(mut w, mut r, 'f')
+    hit(mut w, mut r, '?')
+    assert r.s.help && r.s.hints.is_none()
+    hit(mut w, mut r, '?')
+    hit(mut w, mut r, 'f')
+    apply_event(mut r.s, .SignInNeeded("again"))
+    assert r.s.hints.is_none() && !has_links(r.s)
+}
+
+test "links work in the search reader too" {
+    let w = link_scene(960.0)
+    let r = two(mut w)
+    let found: Vec<drain.inbox.Mail> = [drain.inbox.Mail { id: 2, gmail_id: "a1", from: "A", subject: "One", preview: "snippet", when: "now" }]
+    r.s.reading = false
+    r.s.search = Search { active: true, reading: true, query: "one", mails: move found }
+    assert has_links(r.s)
+    let (left, top, right, bottom) = clickable_box(mut w, mut r, 1, 960.0)
+    assert near(right - left, 100.0) && near(bottom - top, 20.0)
+    hit(mut w, mut r, 'f')
+    hit(mut w, mut r, 'a')
+    assert r.s.open_url == "https://a.example/" && r.s.search.reading
+}
+
+test "an address that is not safe is never handed on" {
+    let w = link_scene(960.0)
+    let r = reading(mut w, [link("file:///etc/passwd", 0, 0, 100, 20)])
+    hit(mut w, mut r, 'f')
+    hit(mut w, mut r, 'a')
+    assert r.s.open_url.is_empty()
+}

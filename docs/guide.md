@@ -2,7 +2,7 @@
 
 ## Keys
 
-`j` `k` move · `x` select · `J` `K` extend · `s` same sender · `Ctrl+A` all · `e` archive · `r` read · `u` undo · `Enter` open · `c` category · `?` all keys
+`j` `k` move · `x` select · `J` `K` extend · `s` same sender · `Ctrl+A` all · `e` archive · `r` read · `u` undo · `Enter` open · `f` links · `c` category · `?` all keys
 
 The mouse works too: click a mail to open it, click or drag its checkbox to select, Shift-click for a range, Ctrl- or right-click to tick one, scroll or drag the scrollbar, and click the words in the footer.
 
@@ -14,7 +14,11 @@ Press `:`, `Ctrl+K`, or `Cmd+K` to open the command palette, and `?` for the key
 
 Press `/` to search Gmail history with Gmail query syntax. Enter opens a result, `n` loads another page, and `Ctrl+F` switches between the inbox and the results. Search results are read-only.
 
-Drain shows formatted HTML inside the message reader when available, with plain text as a fallback. Press `h` to toggle between Drain’s colors and the email’s original colors. The renderer blocks scripts and remote resources. Use `a` to choose an attachment, `o` to open a supported file with the system viewer, or `d` to save it to Downloads.
+Drain shows formatted HTML inside the message reader when available, with plain text as a fallback. Press `h` to toggle between Drain’s colors and the email’s original colors. The renderer blocks scripts and remote resources.
+
+Click a link in formatted mail to open it in your browser; the footer names where it goes while the pointer is on it. Without the mouse, press `f` and type a link’s label. While the labels are up, `Tab` and `Shift+Tab` go from link to link, naming each (`Enter` opens it), `j` and `k` scroll the mail, and `Esc` cancels. Only web and mail addresses open. Links in plain-text mail can’t be opened yet.
+
+Use `a` to choose an attachment, `o` to open a supported file with the system viewer, or `d` to save it to Downloads.
 
 ## AI categories (optional, off by default)
 

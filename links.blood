@@ -1,0 +1,140 @@
+/// The links of an HTML mail: what the reader helper reports beside its picture, which of them
+/// may be opened, and how they are named on screen. Mail is hostile, so what the helper already
+/// filtered is checked again here.
+namespace drain.links
+
+/// The most links, and rectangles over all of them, that one mail offers.
+pub const MAX_LINKS: u64 = 200
+pub const MAX_RECTS: u64 = 500
+/// A longer address is not opened.
+pub const MAX_URL: u64 = 2048
+/// The helper's header is smaller than this even with every link at its longest.
+const MAX_HEADER: u64 = 600_000
+/// No picture is wider or taller than this, in the reader's CSS pixels.
+const MAX_AT: u64 = 20_000
+
+/// The hint letters: without `j` and `k`, which scroll, and `f`, which closes the hints.
+const LETTERS: str = "asdghlqwertyuiopzxcvbnm"
+
+/// Where a link is in the mail's picture, in CSS pixels of the reader's 680 wide page.
+@derive(Copy, Eq)
+pub struct Rect {
+    pub x: u64
+    pub y: u64
+    pub w: u64
+    pub h: u64
+}
+
+/// One link: a wrapped one has a rectangle per line.
+pub struct Link {
+    pub url: str
+    pub rects: Vec<Rect>
+}
+
+/// What the reader helper printed.
+pub struct Page {
+    /// The picture, still base64.
+    pub png: str
+    pub links: Vec<Link>
+}
+
+/// Whether `url` may be handed to the desktop's opener: a web or mail address in printable ASCII,
+/// with nothing before the host that could pass for it.
+pub fn safe(url: str) -> bool {
+    if url.len() > MAX_URL { return false }
+    for b in std.bytes.of_str(url) { if b < 0x21 || b > 0x7e { return false } }
+    let lower = std.text.ascii_lower_str(url)
+    if lower.starts_with("mailto:") { return url.len() > 7 }
+    let start: u64 = if lower.starts_with("https://") { 8 } else if lower.starts_with("http://") { 7 } else { return false }
+    let host = url[start..host_end(url, start)]
+    !host.is_empty() && !host.contains("@") && !host.contains("\\")
+}
+
+priv fn host_end(url: str, start: u64) -> u64 {
+    let end = url.len()
+    for stop in ["/", "?", "#"] {
+        let at = url[start..].find(stop) catch { NotFound => continue }
+        end = std.num.min(end, start + at)
+    }
+    end
+}
+
+/// `drain-reader 2`, then `link URL` each followed by its `rect X Y W H` lines, then `png` and the
+/// picture. Anything else is refused.
+pub fn parse(out: str) -> Option<Page> {
+    let end = out.find("\npng\n") catch { NotFound => return .None }
+    if end > MAX_HEADER { return .None }
+    let links: Vec<Link> = []
+    let rects: u64 = 0
+    let first = true
+    let header = out[0..end].clone()
+    for line in header.split("\n") {
+        if first {
+            if line != "drain-reader 2" { return .None }
+            first = false
+        } else if line.starts_with("link ") {
+            let url = line[5..]
+            if !safe(url) || links.len() == MAX_LINKS { return .None }
+            if links.len() > 0 && links[links.len() - 1].rects.is_empty() { return .None }
+            links.push(Link { url: url.clone(), rects: [] })
+        } else if line.starts_with("rect ") {
+            let .Some(r) = rect(line[5..]) else { return .None }
+            if links.is_empty() || rects == MAX_RECTS { return .None }
+            rects += 1
+            let at = links.len() - 1
+            links[at].rects.push(r)
+        } else {
+            return .None
+        }
+    }
+    if first || links.len() > 0 && links[links.len() - 1].rects.is_empty() { return .None }
+    .Some(Page { png: out[end + 5..].clone(), links })
+}
+
+priv fn rect(text: str) -> Option<Rect> {
+    let n: Vec<u64> = []
+    for word in text.split(" ") {
+        if n.len() == 4 || word.len() > 5 { return .None }
+        let .Some(v) = (try std.num.parse_u64(word)).ok() else { return .None }
+        if v > MAX_AT { return .None }
+        n.push(v)
+    }
+    if n.len() != 4 || n[2] == 0 || n[3] == 0 { return .None }
+    .Some(Rect { x: n[0], y: n[1], w: n[2], h: n[3] })
+}
+
+/// The labels typed to open `n` links: one letter each while they last, else two for all, so that
+/// none begins another.
+pub fn labels(n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let count = LETTERS.len()
+    let total = std.num.min(n, count * count)
+    for i in 0..total {
+        out.push(if total <= count { LETTERS[i..i + 1].clone() } else { "${LETTERS[i / count..i / count + 1]}${LETTERS[i % count..i % count + 1]}" })
+    }
+    out
+}
+
+/// The letters the labels are made of.
+pub fn letters() -> Vec<u32> {
+    let out: Vec<u32> = []
+    for b in std.bytes.of_str(LETTERS) { out.push(b.to_u32()) }
+    out
+}
+
+/// `url` in at most `cells` monospace cells. What names the destination is what stays: the start
+/// of the address, or, when the host alone is too long, the host's end.
+pub fn shown(url: str, cells: u64) -> str {
+    if url.len() <= cells { return url.clone() }
+    if cells < 2 { return "" }
+    let lower = std.text.ascii_lower_str(url)
+    let start: u64 = if lower.starts_with("https://") { 8 } else if lower.starts_with("http://") { 7 } else { 0 }
+    let end = if start > 0 { host_end(url, start) } else {
+        url.find("?") catch { NotFound => url.len() }
+    }
+    if end < cells {
+        "${url[0..cells - 1]}…"
+    } else {
+        "…${url[end - (cells - 1)..end]}"
+    }
+}

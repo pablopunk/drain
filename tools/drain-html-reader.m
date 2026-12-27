@@ -1,7 +1,8 @@
 /* Render untrusted email HTML without creating a visible window: the macOS reader.
  *
  * The same protocol as drain-html-reader.c (WebKitGTK):
- *   drain-html-reader MODE SCHEME BACKGROUND TEXT ACCENT MUTED < email.html > base64(png)
+ *   drain-html-reader MODE SCHEME BACKGROUND TEXT ACCENT MUTED < email.html
+ * prints `drain-reader 2`, `link URL` and `rect X Y W H` lines, `png`, and the base64 picture.
  * Scripts in the email never run and nothing it points at is fetched. */
 #import <Cocoa/Cocoa.h>
 #import <Network/Network.h>
@@ -10,6 +11,47 @@
 static const CGFloat WIDTH = 680, MIN_HEIGHT = 200, MAX_HEIGHT = 7000;
 static const NSUInteger MAX_EMAIL = 8388608;
 static NSURL *rulesDirectory;
+
+/* Where the links are, for drain to lay over the picture. The same script as
+ * drain-html-reader.c's. */
+static NSString *const LINKS =
+    @"(function () {\n"
+     "  var D = Document.prototype, E = Element.prototype;\n"
+     "  var all = function (from, of, what) { return Array.prototype.slice.call(of.querySelectorAll.call(from, what)); };\n"
+     "  var found = all(document, D, 'a[href]');\n"
+     "  var out = 'drain-reader 2\\n', links = 0, rects = 0;\n"
+     "  for (var i = 0; i < found.length && links < 200 && rects < 500; i++) {\n"
+     "    var a = found[i];\n"
+     "    if (!(a instanceof HTMLAnchorElement)) continue;\n"
+     "    var url = a.href;\n"
+     "    if (url.length > 2048 || !/^(https?:\\/\\/[^\\/?#@\\\\]+([\\/?#]|$)|mailto:.)/i.test(url) || /[^\\x21-\\x7e]/.test(url)) continue;\n"
+     "    if (getComputedStyle(a).visibility !== 'visible') continue;\n"
+     "    var boxes = [];\n"
+     "    [a].concat(all(a, E, '*').slice(0, 50)).forEach(function (e) {\n"
+     "      Array.prototype.forEach.call(E.getClientRects.call(e), function (r) {\n"
+     "        var x = Math.max(0, Math.floor(r.left)), y = Math.max(0, Math.floor(r.top));\n"
+     "        var right = Math.min(680, Math.ceil(r.right)), bottom = Math.min(7000, Math.ceil(r.bottom));\n"
+     "        if (right - x < 3 || bottom - y < 3) return;\n"
+     "        var covers = function (p, q) { return p[0] <= q[0] && p[1] <= q[1] && p[2] >= q[2] && p[3] >= q[3]; };\n"
+     "        var box = [x, y, right, bottom];\n"
+     "        if (boxes.some(function (o) { return covers(o, box); })) return;\n"
+     "        boxes = boxes.filter(function (o) { return !covers(box, o); });\n"
+     "        boxes.push(box);\n"
+     "      });\n"
+     "    });\n"
+     "    boxes = boxes.slice(0, 500 - rects);\n"
+     "    if (!boxes.length) continue;\n"
+     "    links++;\n"
+     "    rects += boxes.length;\n"
+     "    out += 'link ' + url + '\\n';\n"
+     "    boxes.forEach(function (b) { out += 'rect ' + b[0] + ' ' + b[1] + ' ' + (b[2] - b[0]) + ' ' + (b[3] - b[1]) + '\\n'; });\n"
+     "  }\n"
+     "  return out + 'png\\n';\n"
+     "})()\n";
+
+/* drain's own scripts run in a world apart, so nothing in the email can stand in for what they
+ * call. The email's scripts never run at all. */
+static WKContentWorld *world(void) { return [WKContentWorld worldWithName:@"drain"]; }
 
 static void finish(int status) {
     if (rulesDirectory) [NSFileManager.defaultManager removeItemAtURL:rulesDirectory error:nil];
@@ -30,6 +72,7 @@ static NSString *color(const char *text) {
 @property(nonatomic) NSWindow *window;
 @property(nonatomic) BOOL theme;
 @property(nonatomic) BOOL navigated;
+@property(nonatomic) NSString *header;
 @end
 
 @implementation Reader
@@ -50,20 +93,30 @@ static NSString *color(const char *text) {
      * attribute would beat the theme, so in theme mode those are dropped. Then the height. */
     NSString *script = [NSString stringWithFormat:
         @"(function () {"
-         "  if (%d) document.querySelectorAll('[style]').forEach(function (e) {"
+         "  if (%d) Document.prototype.querySelectorAll.call(document, '[style]').forEach(function (e) {"
          "    ['color','background-color','background-image','border-top-color','border-right-color',"
          "     'border-bottom-color','border-left-color','text-shadow','box-shadow'].forEach(function (p) {"
          "      if (e.style.getPropertyPriority(p) === 'important') e.style.removeProperty(p);"
          "    });"
          "  });"
-         "  return Math.ceil(document.documentElement.scrollHeight);"
+         "  var root = Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(document);"
+         "  return Math.ceil(root.scrollHeight);"
          "})()", self.theme ? 1 : 0];
-    [view evaluateJavaScript:script completionHandler:^(id value, NSError *error) {
+    [view evaluateJavaScript:script inFrame:nil inContentWorld:world() completionHandler:^(id value, NSError *error) {
         if (error || ![value isKindOfClass:NSNumber.class]) finish(1);
         CGFloat height = MIN(MAX([value doubleValue], MIN_HEIGHT), MAX_HEIGHT);
         [self.window setContentSize:NSMakeSize(WIDTH, height)];
         self.view.frame = NSMakeRect(0, 0, WIDTH, height);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self snapshot:height]; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self links:height]; });
+    }];
+}
+
+/* Read after the last change of size, so the rectangles are those of the picture. */
+- (void)links:(CGFloat)height {
+    [self.view evaluateJavaScript:LINKS inFrame:nil inContentWorld:world() completionHandler:^(id value, NSError *error) {
+        if (error || ![value isKindOfClass:NSString.class] || [value length] > 600000) finish(1);
+        self.header = value;
+        [self snapshot:height];
     }];
 }
 
@@ -89,7 +142,7 @@ static NSString *color(const char *text) {
         CGImageDestinationAddImage(destination, drawn, NULL);
         if (!CGImageDestinationFinalize(destination)) finish(1);
         NSData *encoded = [png base64EncodedDataWithOptions:0];
-        finish(fwrite(encoded.bytes, 1, encoded.length, stdout) == encoded.length && fflush(stdout) == 0 ? 0 : 1);
+        finish(fputs(self.header.UTF8String, stdout) >= 0 && fwrite(encoded.bytes, 1, encoded.length, stdout) == encoded.length && fflush(stdout) == 0 ? 0 : 1);
     }];
 }
 @end

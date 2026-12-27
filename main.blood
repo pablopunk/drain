@@ -223,6 +223,8 @@ pub fn main() -> u8 {
         let gmail = drain.gmail.Client.new(home)
         let html_job: Option<drain.job.Job> = .None
         let html_key = ""
+        // Whether the pointer is a hand, over a link.
+        let pointing = false
         let refresh_interval: u64 = 120_000_000_000
         let refresh_at = std.sys.Clock.now() + refresh_interval
         while r.next(
@@ -261,6 +263,7 @@ pub fn main() -> u8 {
                     let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(previous_image) }
                 }
                 state.html_image = ui.ImageId.none()
+                drop_links(mut state)
                 stop_html(move std.mem.replace(mut html_job, .None))
                 if !html.is_empty() {
                     let adjacent = if dir.is_empty() { "" } else { std.path.join(dir, "drain-html-reader") }
@@ -280,18 +283,39 @@ pub fn main() -> u8 {
                     .None => stop_html(move std.mem.replace(mut html_job, .Some(move active)))
                     .Some(done) => {
                         active.kill()
-                        if done.code == 0 {
-                            if (try std.enc.base64_decode_vec(std.bytes.of_str(done.out), .Standard)) is .Ok(bytes) {
+                        if done.code == 0 && drain.links.parse(done.out) is .Some(page) {
+                            if (try std.enc.base64_decode_vec(std.bytes.of_str(page.png), .Standard)) is .Ok(bytes) {
                                 if (try image.decode(bytes, image.Caps { max_pixels: 16000000 })) is .Ok(img) {
                                     let id = ui.ImageId.none()
                                     let _ = r.with_window(ui.app.MAIN) { mut w => id = w.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64()) }
                                     state.html_image = id
                                     state.html_height = 680.0 * img.h.to_f32() / img.w.to_f32()
+                                    state.links = page.links.clone()
                                     r.invalidate_all()
                                 }
                             }
                         }
                     }
+                }
+            }
+            if !state.open_url.is_empty() {
+                let url = std.mem.take(mut state.open_url)
+                state.alert = if drain.signin.open_browser(drain.signin.default_opener(), url) {
+                    "Opened ${drain.links.shown(url, 48)}"
+                } else {
+                    "Couldn't open a browser"
+                }
+                r.invalidate_all()
+            }
+            if state.reader_scroll != 0.0 {
+                let dy = std.mem.take(mut state.reader_scroll)
+                scroll_reader(mut r, mut state, dy)
+            }
+            let hand = !link_target(state).is_empty() && state.link_hover.is_some()
+            if hand != pointing {
+                pointing = hand
+                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                    let _ = w.set_cursor(if hand { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default })
                 }
             }
             if !offline {
@@ -386,6 +410,23 @@ pub fn main() -> u8 {
     }
 }
 
+
+/// Scrolls the open mail by `dy` points, as the wheel over the middle of the window would: the
+/// toolkit has no other way to move a scrolled view.
+priv fn scroll_reader(mut r: ui.app.Runner<ui.app.Main, Msg>, mut state: State, dy: f32) needs { ui.WindowHost } {
+    let .Some(info) = r.window(ui.app.MAIN) else { return }
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    if r.take_slot(ix) is .Some(lw) {
+        lw.session.scene.input_with(mut state, .Wheel { x: info.w / 2.0, y: info.h / 2.0, dy, precise: true }, draw) { mut s, move m, move c =>
+            let cmds = move c
+            on(mut s, move m, mut cmds)
+            move cmds
+        }
+        lw.session.dirty = true
+        r.restore_slot(ix, move lw)
+    }
+    r.invalidate_all()
+}
 
 priv fn stop_html(move job: Option<drain.job.Job>) needs { std.sys.Process } {
     match move job {

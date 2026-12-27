@@ -60,7 +60,7 @@ sleep 3
 export WAYLAND_DISPLAY=wayland-1
 # The installed reader, on its own: a failure here would only show as plain text in the window.
 printf '<p>hello</p>' | .local/lib/drain/current/drain-html-reader original dark 'rgb(0,0,0)' 'rgb(1,1,1)' 'rgb(2,2,2)' 'rgb(3,3,3)' 2>/tmp/reader.log |
-  head -c 5 | grep -q iVBOR || { cat /tmp/reader.log; echo "the HTML reader failed"; exit 1; }
+  grep -q '^drain-reader 2$' || { cat /tmp/reader.log; echo "the HTML reader failed"; exit 1; }
 
 # The number of different pixel values on screen: a window that drew nothing has one.
 colors() { grim -t ppm - | python3 -I -c 'import sys; d = sys.stdin.buffer.read().split(b"\n", 3)[3]; print(len({d[i:i+3] for i in range(0, len(d), 3)}))'; }
