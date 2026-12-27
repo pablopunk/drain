@@ -15,12 +15,14 @@ pub struct Mail {
     pub when: str
     /// When the provider received it, in milliseconds since 1970; 0 in the made-up inbox.
     pub sent_ms: u64 = 0
-    pub has_attachment: bool = false
-    pub thread_id: str = ""
+    /// "direct", "cc" or "bcc-or-list": where the account's address is among the recipients.
+    /// Empty when unknown.
+    pub to_me: str = ""
+    /// Gmail's own importance mark.
+    pub important: bool = false
     pub gmail_categories: Vec<str> = []
     pub list_id: str = ""
     pub list_unsubscribe: bool = false
-    pub precedence: str = ""
     pub unread: bool = true
     pub starred: bool = false
     /// The ids of its Gmail user labels.

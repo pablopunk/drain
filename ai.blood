@@ -85,6 +85,8 @@ pub struct Ai {
     /// The probability that a mail belongs to a category, under `key_for`.
     pub cache: Map<str, f64> = Map.new()
     pub todo: Vec<Todo> = []
+    /// The user's Gmail labels, to name a mail's to the model.
+    pub labels: Vec<drain.labels.Label> = []
     /// Mails in the inbox still to sort, and whether requests for them are under way.
     pub pending: u64 = 0
     pub sorting: bool = false

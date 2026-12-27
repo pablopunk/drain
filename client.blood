@@ -9,7 +9,7 @@ const EXPIRY_MARGIN_S: u64 = 60
 /// What the running job is for.
 @derive(Copy, Eq)
 priv enum Stage {
-    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, ReadMessage, ReadBody, ReadAttachment, Modify, Labels, LabelColors, FindLater, CreateLater
+    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, ReadMessage, ReadBody, ReadAttachment, Modify, Labels, LabelColors, FindLater, CreateLater, Profile
 }
 
 pub linear struct Client {
@@ -44,6 +44,9 @@ pub linear struct Client {
     priv looked: bool = false
     /// The id of the `Later` label, or empty while none is known.
     priv later: str = ""
+    /// The account's address, to tell how a mail reached it, and whether it was asked for.
+    priv account: str = ""
+    priv asked_account: bool = false
     priv message: Option<FullMessage> = .None
     priv body_is_html: bool = false
 }
@@ -68,6 +71,7 @@ pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.
         .Load => c.queue.push(.Load)
         .Apply(change) => c.queue.push(.Apply(move change))
         .Labels => c.queue.push(.Labels)
+        .Profile => c.queue.push(.Profile)
         .Search { query, page_token } => c.queue.push(.Search { query, page_token })
         .ReadMessage(id) => c.queue.push(.ReadMessage(id))
         .Attachment { id, part, open } => c.queue.push(.Attachment { id, part, open })
@@ -113,11 +117,15 @@ priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, s
             pop(mut c)
             begin_sign_in(mut c)
         }
+        .Load if c.account.is_empty() && !c.asked_account => {
+            c.asked_account = true
+            let _ = (try c.queue.insert(0, .Profile)).is_ok()
+        }
         .Load if !c.labelled && !c.looked => {
             c.looked = true
             let _ = (try c.queue.insert(0, .Labels)).is_ok()
         }
-        .Load | .Apply(_) | .Labels | .ReadMessage(_) | .Search { .. } | .Attachment { .. } => begin_call(mut c)
+        .Load | .Apply(_) | .Profile | .Labels | .ReadMessage(_) | .Search { .. } | .Attachment { .. } => begin_call(mut c)
         .CancelSignIn | .SignOut => pop(mut c)
     }
 }
@@ -130,7 +138,8 @@ priv fn pop(mut c: Client) {
 /// Reports that the current request did not work, and drops it.
 priv fn fail_front(mut c: Client, why: str) {
     // Without the labels the rows only lack their chips, so that is not worth a message.
-    if c.queue.get_view(0) is .Some(.Labels) {
+    // Nor, without the address, do requests to the model only say less.
+    if c.queue.get_view(0) is .Some(.Labels) || c.queue.get_view(0) is .Some(.Profile) {
         pop(mut c)
         return
     }
@@ -162,6 +171,8 @@ priv fn need_sign_in(mut c: Client, why: str) {
     c.labelled = false
     c.looked = false
     c.later = ""
+    c.account = ""
+    c.asked_account = false
     c.events.push(.SignInNeeded(why.clone()))
 }
 
@@ -270,6 +281,7 @@ priv fn finish(mut c: Client, stage: Stage, move done: drain.job.Done) needs { s
         .Labels => labels_listed(mut c, done)
         .LabelColors => labels_colored(mut c, done)
         .FindLater => later_listed(mut c, done)
+        .Profile => profiled(mut c, done)
         .CreateLater => later_created(mut c, done)
     }
 }
@@ -454,6 +466,8 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock, std.sy
     } else if c.queue.get_view(0) is .Some(.Attachment { id, part, .. }) {
         if !valid_id(id) || !drain.attachments.valid_id(part.id) { fail_front(mut c, "invalid attachment id"); return }
         curl(mut c, .ReadAttachment, drain.curl.get(attachment_url(id, part.id), c.access))
+    } else if c.queue.get_view(0) is .Some(.Profile) {
+        curl(mut c, .Profile, drain.curl.get(PROFILE_URL, c.access))
     } else if c.queue.get_view(0) is .Some(.Labels) {
         curl(mut c, .Labels, drain.curl.get(drain.labels.URL, c.access))
     } else if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
@@ -591,6 +605,7 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
                 let offset = std.sys.Clock.zone_offset(sent) ?? now_offset
                 let mail = to_mail(m, i + 1, now, now_offset, offset)
                 mail.later = !c.later.is_empty() && mail.labels.contains(c.later)
+                mail.to_me = to_me(m.to, m.cc, c.account)
                 mails.push(mail)
             }
             .Err(_) => {
@@ -621,6 +636,15 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
 
 priv fn want_labels(mut c: Client) {
     if !c.labelled { c.queue.push(.Labels) }
+}
+
+priv fn profiled(mut c: Client, done: drain.job.Done) {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) { return }
+    if r.status == 200 {
+        if (try parse_profile(r.body)) is .Ok(address) { c.account = address.clone() }
+    }
+    pop(mut c)
 }
 
 /// What a change to `Later` does once the labels have been looked through.

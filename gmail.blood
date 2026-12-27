@@ -25,7 +25,7 @@ pub fn search_url(query: str, page_token: str) -> str {
 }
 
 pub fn message_url(id: str) -> str {
-    "$API/$id?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=List-Id&metadataHeaders=List-Unsubscribe&metadataHeaders=Precedence"
+    "$API/$id?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=List-Id&metadataHeaders=List-Unsubscribe&metadataHeaders=To&metadataHeaders=Cc"
 }
 
 pub fn modify_url() -> str {
@@ -109,12 +109,13 @@ pub struct Message {
     pub snippet: str = ""
     /// Milliseconds since 1970, when Gmail received it.
     pub sent_ms: u64 = 0
-    pub has_attachment: bool = false
-    pub thread_id: str = ""
+    /// The `To` and `Cc` headers, only to tell how the mail reached the account.
+    pub to: str = ""
+    pub cc: str = ""
+    pub important: bool = false
     pub gmail_categories: Vec<str> = []
     pub list_id: str = ""
     pub list_unsubscribe: bool = false
-    pub precedence: str = ""
     pub unread: bool = false
     pub in_inbox: bool = false
     pub starred: bool = false
@@ -129,7 +130,6 @@ pub fn parse_message(json: str) -> Message fails { std.json.Bad } {
     let id = root.field("id")?.as_str()?
     let m = Message { id }
     m.snippet = root.str_or("snippet", "")?
-    m.thread_id = root.str_or("threadId", "")?
     m.sent_ms = std.num.parse_u64(root.str_or("internalDate", "0")?) ?? 0
     if root.get_field("labelIds")? is .Some(found) {
         let labels = found
@@ -139,11 +139,11 @@ pub fn parse_message(json: str) -> Message fails { std.json.Bad } {
             if name == "UNREAD" { m.unread = true }
             if name == "INBOX" { m.in_inbox = true }
             if name == "STARRED" { m.starred = true }
+            if name == "IMPORTANT" { m.important = true }
             if !drain.labels.system(name) && drain.labels.valid_id(name) { m.labels.push(name.clone()) }
         }
     }
     if root.get_field("payload")? is .Some(payload) {
-        m.has_attachment = has_attachment(payload, 0)?
         if payload.get_field("headers")? is .Some(found) {
             let headers = found
             while headers.next_elem()? is .Some(h) {
@@ -152,23 +152,43 @@ pub fn parse_message(json: str) -> Message fails { std.json.Bad } {
                 if name == "subject" { m.subject = h.str_or("value", "")? }
                 if name == "list-id" { m.list_id = clean(h.str_or("value", "")?) }
                 if name == "list-unsubscribe" { m.list_unsubscribe = !h.str_or("value", "")?.is_empty() }
-                if name == "precedence" { m.precedence = clean(h.str_or("value", "")?) }
+                if name == "to" { m.to = h.str_or("value", "")? }
+                if name == "cc" { m.cc = h.str_or("value", "")? }
             }
         }
     }
     m
 }
 
-priv fn has_attachment(part: std.json.Cursor, depth: u64) -> bool fails { std.json.Bad } {
-    if depth > 30 { return false }
-    if !part.str_or("filename", "")?.is_empty() { return true }
-    if part.get_field("parts")? is .Some(found) {
-        let parts = found
-        while parts.next_elem()? is .Some(child) {
-            if has_attachment(child, depth + 1)? { return true }
+/// Whether `header`, a list of recipients, names `address`, whatever its case.
+priv fn names_address(header: str, address: str) -> bool {
+    let list = std.text.ascii_lower_str(header)
+    let want = std.text.ascii_lower_str(address)
+    for part in list.split(",") {
+        for word in part.split(" ") {
+            let w = word.trim()
+            let start: u64 = if w.starts_with("<") { 1 } else { 0 }
+            let end = if w.ends_with(">") { w.len() - 1 } else { w.len() }
+            if start < end && w[start..end] == want { return true }
+            // `Name<address>` with no space between.
+            if w.ends_with("<$want>") { return true }
         }
     }
     false
+}
+
+/// How a mail with these headers reached `account`; empty when the account isn't known.
+pub fn to_me(to: str, cc: str, account: str) -> str {
+    if account.is_empty() { return "" }
+    if names_address(to, account) { "direct" } else if names_address(cc, account) { "cc" } else { "bcc-or-list" }
+}
+
+pub const PROFILE_URL: str = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
+
+/// The account's address in a `users.getProfile` answer.
+pub fn parse_profile(json: str) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    std.json.Cursor.new(bytes).str_or("emailAddress", "")?
 }
 
 pub struct Sender {
@@ -405,12 +425,10 @@ pub fn to_mail(m: Message, id: u64, now: std.time.Timestamp, now_offset: i64, se
         preview: clean(unescape(m.snippet))
         when: when_label(std.time.at_offset(sent, sent_offset), std.time.at_offset(now, now_offset))
         sent_ms: m.sent_ms
-        has_attachment: m.has_attachment
-        thread_id: m.thread_id.clone()
+        important: m.important
         gmail_categories: m.gmail_categories.clone()
         list_id: m.list_id.clone()
         list_unsubscribe: m.list_unsubscribe
-        precedence: m.precedence.clone()
         unread: m.unread
         starred: m.starred
         labels: m.labels.clone()

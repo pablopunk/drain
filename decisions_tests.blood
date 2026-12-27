@@ -7,12 +7,18 @@ priv fn cats() -> Vec<drain.categories.Category> {
     ]
 }
 
+/// `request_at` with no clock and no label names.
+priv fn request(model: str, categories: [drain.categories.Category], mail: drain.inbox.Mail) -> str {
+    let labels: Vec<drain.labels.Label> = []
+    request_at(model, categories, mail, 0, labels.view_of())
+}
+
 priv fn mail(preview: str) -> drain.inbox.Mail {
     drain.inbox.Mail { id: 1, from: "Parcelbox", address: "shipping@parcelbox.example", subject: "Your \"order\"", preview: preview.clone(), when: "09:00" }
 }
 
 test "the request asks one noul question per category, keyed by id, under ZDR" {
-    let body = request_at("openai/gpt-6-luna-decisions", cats().view_of(), mail("Order #48213\n is on its way."), 0)
+    let body = request("openai/gpt-6-luna-decisions", cats().view_of(), mail("Order #48213\n is on its way."))
     let want = "{\"model\":\"openai/gpt-6-luna-decisions\",\"state\":{\"from\":\"Parcelbox <shipping@parcelbox.example>\",\"subject\":\"Your \\\"order\\\"\",\"snippet\":\"Order #48213 is on its way.\"},\"questions\":{\"k1\":{\"type\":\"noul\",\"instructions\":\"Does this email belong to Receipts: order confirmations, invoices? $INSTRUCTIONS\"},\"k2\":{\"type\":\"noul\",\"instructions\":\"Does this email belong to Work? $INSTRUCTIONS\"}},\"provider\":{\"zdr\":true,\"data_collection\":\"deny\"}}"
     assert body == want
 }
@@ -21,7 +27,7 @@ test "only the start of the preview is sent" {
     let long = ""
     for _ in 0..50u64 { long.push("ábcde fghij ") }
     long.push("SECRET-TAIL")
-    let body = request_at("m", cats().view_of(), mail(long), 0)
+    let body = request("m", cats().view_of(), mail(long))
     assert !body.contains("SECRET-TAIL")
     let bytes = std.bytes.of_str(body)
     let cur = std.json.Cursor.new(bytes).field("state")?.field("snippet")?
@@ -74,25 +80,47 @@ test "an error response gives its message" {
     assert error_message("nonsense") == ""
 }
 
-test "metadata is included when known and age is calculated at request time" {
+test "the state carries the metadata, names labels and words the age" {
     let m = mail("hello")
-    m.sent_ms = 86400000
-    m.thread_id = "abc"
-    m.list_id = "news.example"
-    m.list_unsubscribe = true
-    m.precedence = "bulk"
-    m.gmail_categories.push("CATEGORY_UPDATES")
-    m.labels.push("Label_1")
-    m.has_attachment = true
-    let body = request_at("m", cats().view_of(), m, 259200000)
-    assert body.contains("\"received_ms\":86400000")
-    assert body.contains("\"age_days\":2")
-    assert body.contains("\"thread_id\":\"abc\"")
-    assert body.contains("\"list_id\":\"news.example\"")
-    assert body.contains("\"list_unsubscribe\":true")
-    assert body.contains("\"precedence\":\"bulk\"")
-    assert body.contains("\"gmail_categories\":[\"CATEGORY_UPDATES\"]")
-    assert body.contains("\"gmail_label_ids\":[\"Label_1\"]")
-    assert body.contains("\"has_attachment\":true")
-    assert !body.contains("authentication")
+    m.gmail_id = "abc"
+    m.sent_ms = 86_400_000
+    m.to_me = "cc"
+    m.list_id = "<news.example>"
+    m.gmail_categories = ["CATEGORY_PROMOTIONS"]
+    m.labels = ["Label_1", "Label_2"]
+    m.starred = true
+    m.important = true
+    m.later = true
+    let labels: Vec<drain.labels.Label> = [drain.labels.Label { id: "Label_1", name: "Work" }, drain.labels.Label { id: "Label_2", name: "Later" }]
+    let body = request_at("m", cats().view_of(), m, 4 * 86_400_000, labels.view_of())
+    assert body.contains(",\"date\":\"1970-01-02T00:00:00Z\",\"age\":\"3 days\",\"to_me\":\"cc\",\"list\":true,\"list_id\":\"<news.example>\",\"gmail_category\":\"promotions\",\"labels\":[\"Work\",\"starred\",\"important\",\"later\"]},")
+    assert !body.contains("Label_")
+    // A day later only the age differs, and the age is no part of a cache key.
+    let later = request_at("m", cats().view_of(), m, 5 * 86_400_000, labels.view_of())
+    assert later == body.replace("3 days", "4 days")
+}
+
+test "mail that is from no list says so, and unknown fields are left out" {
+    let m = mail("hello")
+    m.gmail_id = "abc"
+    let body = request("m", cats().view_of(), m)
+    assert body.contains("\"list\":false}")
+    assert !body.contains("to_me") && !body.contains("date") && !body.contains("labels")
+}
+
+test "a state full of long values stays small" {
+    let long = ""
+    for _ in 0..100u64 { long.push("wordy ") }
+    let m = mail(long)
+    m.from = long.clone()
+    m.subject = long.clone()
+    m.list_id = long.clone()
+    let labels: Vec<drain.labels.Label> = []
+    for i in 0..30u64 {
+        labels.push(drain.labels.Label { id: "L$i", name: long.clone() })
+        m.labels.push("L$i")
+    }
+    let none: Vec<drain.categories.Category> = []
+    // Under about 400 tokens, at four characters each.
+    assert request_at("m", none.view_of(), m, 0, labels.view_of()).len() < 1600
 }

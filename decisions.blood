@@ -45,52 +45,86 @@ priv fn question(cat: drain.categories.Category) -> str {
     "Does this email belong to $what? $INSTRUCTIONS"
 }
 
-/// Asks one yes/no question per category using the preview and available metadata.
-/// The timestamp is for the request only. It stays out of the answer cache key.
-pub fn request_at(model: str, categories: [drain.categories.Category], mail: drain.inbox.Mail, now_ms: u64) -> str {
+/// The most user labels named in one request, and the longest each name is sent.
+const MOST_LABELS: u64 = 10
+const LABEL_CHARS: u64 = 40
+const LIST_ID_CHARS: u64 = 100
+
+/// What the model is told about one mail: its sender, subject and a snippet of the preview, and
+/// for Gmail mail when it came, how old it is, how it was addressed, whether it is from a list,
+/// Gmail's tab for it and the labels on it. Never the body.
+priv fn put_state(mut b: std.bytes.Bytes, mail: drain.inbox.Mail, now_ms: u64, labels: [drain.labels.Label]) {
     let sender = if mail.address.is_empty() { mail.from.clone() } else { "${mail.from} <${mail.address}>" }
-    let b = std.bytes.Bytes.new()
-    b.push_str("{\"model\":")
-    put(mut b, model)
-    b.push_str(",\"state\":{\"from\":")
+    b.push_str("{\"from\":")
     put(mut b, snippet(sender, SNIPPET_CHARS))
     b.push_str(",\"subject\":")
     put(mut b, snippet(mail.subject, SNIPPET_CHARS))
     b.push_str(",\"snippet\":")
     put(mut b, snippet(mail.preview, SNIPPET_CHARS))
-    if mail.sent_ms > 0 { b.push_str(",\"received_ms\":${mail.sent_ms}") }
-    if mail.sent_ms > 0 && now_ms >= mail.sent_ms { b.push_str(",\"age_days\":${(now_ms - mail.sent_ms) / 86_400_000}") }
-    if mail.has_attachment { b.push_str(",\"has_attachment\":true") }
-    if !mail.thread_id.is_empty() {
-        b.push_str(",\"thread_id\":")
-        put(mut b, snippet(mail.thread_id, SNIPPET_CHARS))
+    if mail.sent_ms > 0 {
+        let at = std.time.Timestamp { ns: std.num.min(mail.sent_ms, 9_000_000_000_000).to_i64() * 1_000_000 }
+        b.push_str(",\"date\":")
+        put(mut b, std.time.format_civil(std.time.at_offset(at, 0), "%Y-%m-%dT%H:%M:%SZ"))
+        if now_ms >= mail.sent_ms {
+            let days = (now_ms - mail.sent_ms) / 86_400_000
+            b.push_str(",\"age\":")
+            put(mut b, if days == 1 { "1 day" } else { "$days days" })
+        }
+    }
+    if !mail.to_me.is_empty() {
+        b.push_str(",\"to_me\":")
+        put(mut b, mail.to_me)
+    }
+    if !mail.gmail_id.is_empty() {
+        let list = !mail.list_id.is_empty() || mail.list_unsubscribe
+        b.push_str(if list { ",\"list\":true" } else { ",\"list\":false" })
     }
     if !mail.list_id.is_empty() {
         b.push_str(",\"list_id\":")
-        put(mut b, snippet(mail.list_id, SNIPPET_CHARS))
+        put(mut b, snippet(mail.list_id, LIST_ID_CHARS))
     }
-    if mail.list_unsubscribe { b.push_str(",\"list_unsubscribe\":true") }
-    if !mail.precedence.is_empty() {
-        b.push_str(",\"precedence\":")
-        put(mut b, snippet(mail.precedence, SNIPPET_CHARS))
+    for c in mail.gmail_categories {
+        // Gmail has one tab per mail; its own names are CATEGORY_PROMOTIONS and the like.
+        if !c.starts_with("CATEGORY_") { continue }
+        b.push_str(",\"gmail_category\":")
+        let tab = c[9..].clone()
+        put(mut b, std.text.ascii_lower_str(tab))
+        break
     }
-    if !mail.gmail_categories.is_empty() {
-        b.push_str(",\"gmail_categories\":[")
-        for i in 0..mail.gmail_categories.len() {
+    let names: Vec<str> = []
+    for id in mail.labels {
+        for l in labels {
+            // `Later` is said below, from the mail's own mark.
+            if l.id == id && !drain.labels.is_later(l.name) && names.len() < MOST_LABELS {
+                names.push(snippet(l.name, LABEL_CHARS))
+            }
+        }
+    }
+    if mail.starred { names.push("starred") }
+    if mail.important { names.push("important") }
+    if mail.later { names.push("later") }
+    if !names.is_empty() {
+        b.push_str(",\"labels\":[")
+        for i in 0..names.len() {
             if i > 0 { b.push_str(",") }
-            put(mut b, mail.gmail_categories[i])
+            put(mut b, names[i])
         }
         b.push_str("]")
     }
-    if !mail.labels.is_empty() {
-        b.push_str(",\"gmail_label_ids\":[")
-        for i in 0..mail.labels.len() {
-            if i > 0 { b.push_str(",") }
-            put(mut b, mail.labels[i])
-        }
-        b.push_str("]")
-    }
-    b.push_str("},\"questions\":{")
+    b.push_str("}")
+}
+
+/// The JSON body asking, for each of `categories`, whether one mail belongs to it: one yes/no
+/// question each, keyed by the category's id. `now_ms` only words the mail's age; answers are
+/// cached by mail and category, so it never asks again. Routing is restricted to zero data
+/// retention endpoints from providers that do not collect data.
+pub fn request_at(model: str, categories: [drain.categories.Category], mail: drain.inbox.Mail, now_ms: u64, labels: [drain.labels.Label]) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"model\":")
+    put(mut b, model)
+    b.push_str(",\"state\":")
+    put_state(mut b, mail, now_ms, labels)
+    b.push_str(",\"questions\":{")
     for i in 0..categories.len {
         let cat = categories[i]
         if i > 0 { b.push_str(",") }

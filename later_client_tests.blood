@@ -47,6 +47,11 @@ test "a load asks for the labels first, so it knows the Later one" {
         let c = marking(.Later)
         c.queue.clear()
         c.queue.push(.Load)
+        // The address first, then the labels.
+        begin(mut c)
+        assert c.queue.len() == 2 && c.queue[0] is .Profile && c.queue[1] is .Load
+        profiled(mut c, reply("{\"emailAddress\":\"me@example.org\"}"))
+        assert c.account == "me@example.org"
         begin(mut c)
         assert c.queue.len() == 2 && c.queue[0] is .Labels && c.queue[1] is .Load
         c.close()

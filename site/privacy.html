@@ -29,6 +29,7 @@
 <p>You sign in with Google in your web browser (OAuth for installed apps, with PKCE and a redirect back to your own computer). drain never sees your password. It requests the scope <code>https://www.googleapis.com/auth/gmail.modify</code>.</p>
 <ul>
 <li><strong>Messages</strong> (sender, recipients, subject, date, snippet, body and labels): to show your inbox and the messages you open.</li>
+<li><strong>Your address</strong>: to tell whether a message was sent to you directly, in copy or through a list.</li>
 <li><strong>Labels and read state</strong>: to archive, mark read or unread, set mail aside for later (drain creates a Gmail label called <code>Later</code> and adds it to or removes it from the messages you choose), and undo.</li>
 <li><strong>Sign-in tokens</strong>: to keep you signed in.</li>
 </ul>
@@ -39,7 +40,7 @@
 <ul>
 <li><strong>OAuth tokens</strong>: in your operating system's keyring.</li>
 <li><strong>Mail</strong>: handled on your computer. It is not uploaded to the developer.</li>
-<li><strong>Inbox cache</strong>: so the app opens without waiting, the last-known inbox is saved in <code>~/.cache/drain/inbox.json</code> (or under <code>$XDG_CACHE_HOME</code>), readable only by your user. It holds each message's identifier, sender name and address, subject, snippet, date, unread and starred state and label identifiers, plus the names and colors of your Gmail labels, not message bodies or attachments. It is never uploaded, it is removed when you sign out, and you can delete it at any time.</li>
+<li><strong>Inbox cache</strong>: so the app opens without waiting, the last-known inbox is saved in <code>~/.cache/drain/inbox.json</code> (or under <code>$XDG_CACHE_HOME</code>), readable only by your user. It holds each message's identifier, sender name and address, subject, snippet, date, unread, starred and important state, label and Gmail category identifiers, newsletter (list) headers, how it was addressed to you (To, Cc or neither), plus the names and colors of your Gmail labels, not message bodies or attachments. It is never uploaded, it is removed when you sign out, and you can delete it at any time.</li>
 <li><strong>Attachments</strong>: when you save a file it goes to Downloads. When you open a supported file with the system viewer it is written to a private temporary directory. HTML messages are displayed in a local WebKit viewer with scripts and remote resources blocked.</li>
 <li><strong>Sender icons</strong>: cached in <code>~/.cache/drain/favicons</code>. The file names are sender domain names.</li>
 </ul>
@@ -54,9 +55,13 @@
 <ul>
 <li>the sender's <strong>name and email address</strong>;</li>
 <li>the <strong>subject</strong> (the first 200 characters at most);</li>
-<li>the Gmail receipt timestamp and age, known attachment presence, thread ID, Gmail category and user label IDs, and available List-Id, List-Unsubscribe presence and Precedence newsletter headers;</li>
 <li>a <strong>snippet</strong> of the message preview (about 200 characters);</li>
-<li>your <strong>category names and descriptions</strong>.</li>
+<li>your <strong>category names and descriptions</strong>;</li>
+<li>the <strong>date</strong> the mail arrived and its <strong>age</strong> in days;</li>
+<li>whether your address is in <strong>To</strong>, in <strong>Cc</strong> or in neither (the recipient addresses themselves are not sent);</li>
+<li>whether it is from a <strong>mailing list</strong> (it has a List-Id or List-Unsubscribe header), and the List-Id;</li>
+<li>Gmail's <strong>tab</strong> for it (promotions, social, updates, forums or personal);</li>
+<li>the <strong>names of your Gmail labels</strong> on it, and whether it is starred, important or set aside as later.</li>
 </ul>
 <p>Along with them go the name of the model (by default <code>openai/gpt-6-luna-decisions</code>), drain's fixed yes/no question for each category, and your OpenRouter key to authorize the request. Message bodies beyond the snippet, and attachments, are never sent.</p>
 <ul>

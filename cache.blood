@@ -19,12 +19,11 @@ priv struct Row {
     // Optional, so a cache written before labels still reads.
     starred: Option<bool>
     labels: Option<Vec<str>>
-    has_attachment: Option<bool>
-    thread_id: Option<str>
+    to_me: Option<str>
+    important: Option<bool>
     gmail_categories: Option<Vec<str>>
     list_id: Option<str>
     list_unsubscribe: Option<bool>
-    precedence: Option<str>
     later: Option<bool>
 }
 
@@ -55,12 +54,11 @@ pub fn encode(mails: Vec<drain.inbox.Mail>, more: bool, labels: Vec<drain.labels
             unread: m.unread
             starred: .Some(m.starred)
             labels: .Some(m.labels.clone())
-            has_attachment: .Some(m.has_attachment)
-            thread_id: .Some(m.thread_id.clone())
+            to_me: .Some(m.to_me.clone())
+            important: .Some(m.important)
             gmail_categories: .Some(m.gmail_categories.clone())
             list_id: .Some(m.list_id.clone())
             list_unsubscribe: .Some(m.list_unsubscribe)
-            precedence: .Some(m.precedence.clone())
             later: .Some(m.later)
         })
     }
@@ -86,12 +84,11 @@ pub fn decode(text: str, now: std.time.Timestamp, offset: i64) -> Option<Saved> 
             unread: row.unread
             starred: row.starred ?? false
             labels: row.labels.clone() ?? []
-            has_attachment: row.has_attachment ?? false
-            thread_id: row.thread_id.clone() ?? ""
+            to_me: row.to_me.clone() ?? ""
+            important: row.important ?? false
             gmail_categories: row.gmail_categories.clone() ?? []
             list_id: row.list_id.clone() ?? ""
             list_unsubscribe: row.list_unsubscribe ?? false
-            precedence: row.precedence.clone() ?? ""
             later: row.later ?? false
         })
     }

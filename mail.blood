@@ -35,6 +35,8 @@ pub enum Request {
     SignOut
     /// Load the inbox again.
     Load
+    /// Fetch the account's address; the provider asks itself before the first load.
+    Profile
     /// Fetch the label names and colors; the provider asks itself once the inbox is in.
     Labels
     Search { query: str, page_token: str }

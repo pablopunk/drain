@@ -135,7 +135,7 @@ test "a mail is classified once, cached on disk, and tagged" {
         assert request.starts_with("POST /api/v1/decisions HTTP/1.1\r\n")
         assert request.contains("Authorization: Bearer sk-or-v1-feedface\r\n")
         // What arrived is byte for byte what was built, quotes and backslashes included.
-        let body = drain.decisions.request_at(ai.config.model, ai.config.categories.view_of(), box.mails[0], 0)
+        let body = drain.decisions.request_at(ai.config.model, ai.config.categories.view_of(), box.mails[0], 0, ai.labels.view_of())
         assert request.ends_with("\r\n\r\n$body")
 
         pump_until(mut n, mut ai, box) { _, flying => flying == 0 }

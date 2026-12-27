@@ -161,14 +161,21 @@ test "search URL encodes Gmail syntax and opaque page tokens" {
     assert search_url("in:anywhere", "a+b/=") == "$API?maxResults=100&q=in%3Aanywhere&includeSpamTrash=true&pageToken=a%2Bb%2F%3D"
 }
 
-test "metadata keeps newsletter, category, thread and known attachment information" {
-    let m = parse_message(r#"{"id":"abc","threadId":"def","internalDate":"86400000","labelIds":["CATEGORY_UPDATES","Label_1"],"payload":{"headers":[{"name":"List-Id","value":"News <news.example>"},{"name":"List-Unsubscribe","value":"<https://example.test/unsubscribe>"},{"name":"Precedence","value":"bulk"}],"parts":[{"filename":"report.pdf"}]}}"#)?
-    assert m.thread_id == "def"
+test "metadata keeps the recipients, list headers, tab and importance" {
+    let m = parse_message(r#"{"id":"abc","internalDate":"86400000","labelIds":["CATEGORY_UPDATES","IMPORTANT","Label_1"],"payload":{"headers":[{"name":"To","value":"me@example.org"},{"name":"Cc","value":"you@example.org"},{"name":"List-Id","value":"News <news.example>"},{"name":"List-Unsubscribe","value":"<https://example.test/unsubscribe>"}]}}"#)?
     assert m.sent_ms == 86400000
     assert m.gmail_categories.len() == 1
-    assert m.labels.len() == 1
+    assert m.labels.len() == 1 && m.important
+    assert m.to == "me@example.org" && m.cc == "you@example.org"
     assert m.list_id == "News <news.example>"
     assert m.list_unsubscribe
-    assert m.precedence == "bulk"
-    assert m.has_attachment
+    assert parse_profile(r#"{"emailAddress":"me@example.org","messagesTotal":1}"#)? == "me@example.org"
+}
+
+test "to_me tells direct from copy from a list" {
+    assert to_me("Me <me@example.org>, you@example.org", "", "ME@example.org") == "direct"
+    assert to_me("list@example.org", "Me<me@example.org>", "me@example.org") == "cc"
+    assert to_me("list@example.org", "", "me@example.org") == "bcc-or-list"
+    assert to_me("notme@example.org", "", "me@example.org") == "bcc-or-list"
+    assert to_me("me@example.org", "", "") == ""
 }

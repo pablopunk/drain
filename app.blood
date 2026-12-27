@@ -144,6 +144,7 @@ pub fn has_news(s: State) -> bool { !s.inbox.incoming.is_empty() || s.sync_faile
 /// Opens on the cached inbox, with no loading screen, while the sync runs.
 pub fn show_cached(mut s: State, move saved: drain.cache.Saved) {
     let drain.cache.Saved { mails, more, labels } = move saved
+    s.ai.labels = labels.clone()
     s.labels = labels
     s.inbox = drain.inbox.Inbox.new(move mails)
     s.more = more
@@ -369,6 +370,7 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
         .MessageFailed { id, why } => { if s.reader_id == id { s.reader_error = why } }
         .AttachmentNotice(notice) => s.alert = notice
         .Labels(labels) => {
+            s.ai.labels = labels.clone()
             s.labels = labels
             s.cache_stale = true
         }
@@ -407,6 +409,7 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.later_tab = false
     s.paint = .None
     s.labels = []
+    s.ai.labels = []
     s.syncing = false
     s.sync_failed = false
     s.partial = false
