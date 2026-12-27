@@ -5,6 +5,9 @@ namespace drain.ai
 
 /// Requests in flight at once, one mail each.
 pub const PARALLEL: u64 = 6
+/// Only this many mails, from the top of the inbox, are ever sorted: each one costs the user
+/// money, and the privacy page promises it.
+pub const SORT_LIMIT: u64 = 100
 const REQUEST_NS: u64 = 45_000_000_000
 /// `curl`'s own limit, inside `REQUEST_NS`.
 const CURL_SECONDS: u64 = 30
@@ -375,8 +378,9 @@ priv fn start(mut n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) needs { std.sys.
     for i in 0..std.Vec.len_linear(n.jobs) {
         if n.jobs[i].kind is .Classify { mail, .. } { busy.insert(mail.clone()) }
     }
-    // Only the mails in the loaded inbox, and only the questions with no cached answer.
-    for m in inbox.mails {
+    // Only the top of the inbox, and only the questions with no cached answer.
+    for at in 0..std.num.min(SORT_LIMIT, inbox.mails.len()) {
+        let m = inbox.mails[at]
         if std.Vec.len_linear(n.jobs) >= PARALLEL { break }
         let mail = mail_key(m)
         if busy.contains(mail) { continue }
@@ -501,7 +505,8 @@ priv fn halt(mut n: Net, mut ai: Ai, why: str) {
 priv fn progress(n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) -> bool {
     let pending: u64 = 0
     if ai.on() {
-        for m in inbox.mails {
+        for at in 0..std.num.min(SORT_LIMIT, inbox.mails.len()) {
+            let m = inbox.mails[at]
             for i in 0..ai.config.categories.len() {
                 let key = ai.key_for(m, i)
                 if !ai.cache.contains(key) && !n.failed.contains(key) {

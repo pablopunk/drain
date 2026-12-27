@@ -141,6 +141,9 @@ pub struct State {
     pub labels: Vec<drain.labels.Label> = []
     /// The provider's inbox holds more than what was loaded.
     pub more: bool = false
+    /// Where the provider's history continues from, and whose it is, to be cached.
+    pub history: str = ""
+    pub history_account: str = ""
     /// A change is on its way to the provider; the next one waits for the answer.
     pub saving: bool = false
     pub save_error: str = ""
@@ -178,7 +181,9 @@ pub fn has_news(s: State) -> bool { !s.inbox.incoming.is_empty() || s.sync_faile
 
 /// Opens on the cached inbox, with no loading screen, while the sync runs.
 pub fn show_cached(mut s: State, move saved: drain.cache.Saved) {
-    let drain.cache.Saved { mails, more, labels } = move saved
+    let drain.cache.Saved { mails, more, labels, history, account } = move saved
+    s.history = history
+    s.history_account = account
     s.ai.labels = labels.clone()
     s.labels = labels
     s.inbox = drain.inbox.Inbox.new(move mails)
@@ -334,10 +339,13 @@ pub fn outgoing(mut s: State) -> Vec<drain.mail.Request> {
 /// Puts what the provider reports on screen.
 pub fn apply_event(mut s: State, move ev: drain.mail.Event) {
     let before = drain.anim.capture(s)
+    // Older mails fill in without moving anything.
+    let older = ev is .Older { .. }
     take_event(mut s, move ev)
-    if refilter(mut s) { reveal(mut s) }
+    if refilter(mut s) && !older { reveal(mut s) }
     request_reader(mut s)
-    drain.anim.observe(mut s, move before, false)
+    let before = if older { drain.anim.capture(s) } else { before }
+    drain.anim.observe(mut s, move before, older)
 }
 
 priv fn take_event(mut s: State, move ev: drain.mail.Event) {
@@ -372,6 +380,27 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             s.sync_failed = false
             s.partial = false
             s.cache_stale = true
+        }
+        .Older { mails, more } => {
+            take_older(mut s, move mails)
+            s.more = more
+            s.syncing = false
+            s.sync_failed = false
+            s.cache_stale = true
+        }
+        .Unchanged => {
+            s.syncing = false
+            s.sync_failed = false
+        }
+        .Synced { history, account } => {
+            s.history = history.clone()
+            s.history_account = account.clone()
+            s.cache_stale = true
+        }
+        .OtherAccount => {
+            leave_inbox(mut s, .Loading)
+            s.status = "Loading inbox…"
+            s.cache_forget = true
         }
         .LoadFailed(why) => {
             if s.screen == .Inbox {
@@ -441,6 +470,16 @@ priv fn take_sync(mut s: State, move mails: Vec<drain.inbox.Mail>) {
     clamp_scroll(mut s)
 }
 
+/// Older mails under the ones on screen: the cursor stays on its mail, and on its line.
+priv fn take_older(mut s: State, move mails: Vec<drain.inbox.Mail>) {
+    let line = s.inbox.position(s.inbox.cursor).to_f32() * ROW_H - s.scroll
+    s.inbox.older(move mails)
+    s.paint = .None
+    let _ = refilter(mut s)
+    s.scroll = s.inbox.position(s.inbox.cursor).to_f32() * ROW_H - line
+    clamp_scroll(mut s)
+}
+
 /// Drops the loaded mail and shows `screen`.
 priv fn leave_inbox(mut s: State, screen: Screen) {
     let empty: Vec<drain.inbox.Mail> = []
@@ -453,6 +492,8 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.palette = false
     s.search = Search {}
     s.more = false
+    s.history = ""
+    s.history_account = ""
     s.saving = false
     s.save_error = ""
     s.load_failed = false
@@ -965,7 +1006,8 @@ priv fn act(mut s: State, msg: Msg) {
         }
         .Open => {
             if drained(s) && s.more {
-                reload(mut s)
+                // The rest comes in under what is here, so the list stays.
+                let _ = refresh_inbox(mut s)
             } else {
                 s.reading = !s.reading && s.inbox.current().is_some()
             }

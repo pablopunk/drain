@@ -35,6 +35,8 @@ pub enum Request {
     SignOut
     /// Load the inbox again.
     Load
+    /// The cached inbox, and where its history continues, so a load asks only what changed.
+    Resume { mails: Vec<drain.inbox.Mail>, more: bool, history: str, account: str }
     /// Fetch the account's address; the provider asks itself before the first load.
     Profile
     /// Fetch the label names and colors; the provider asks itself once the inbox is in.
@@ -66,6 +68,14 @@ pub enum Event {
     Incomplete
     Loaded { mails: Vec<drain.inbox.Mail>, more: bool }
     LoadFailed(str)
+    /// Older mails of a load still under way, to go below the ones already told.
+    Older { mails: Vec<drain.inbox.Mail>, more: bool }
+    /// A load found nothing changed.
+    Unchanged
+    /// Where the history continues from, to be saved with the mails; empty while not all are in.
+    Synced { history: str, account: str }
+    /// The mails on screen are another account's: they go.
+    OtherAccount
     /// Some of a page, in the provider's order, before its `SearchResults`.
     SearchPart { query: str, page_token: str, found: Vec<Found> }
     SearchResults { query: str, page_token: str, mails: Vec<drain.inbox.Mail>, next_page_token: str }

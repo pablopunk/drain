@@ -2,8 +2,8 @@ namespace drain.gmail
 
 /// The Gmail REST API: what drain sends and how it reads the answers. No I/O here.
 pub const API: str = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
-/// How many of the newest inbox messages drain loads.
-pub const PAGE_SIZE: u64 = 100
+/// How many ids a page of the inbox listing holds, the most Gmail gives.
+pub const PAGE_SIZE: u64 = 500
 
 /// How many search results a page holds: fewer than the inbox's, so a page is done sooner.
 pub const SEARCH_PAGE_SIZE: u64 = 50
@@ -14,7 +14,29 @@ priv const LIST_FIELDS: str = "&fields=messages/id,nextPageToken"
 pub fn list_url() -> str { list_page_url("") }
 
 pub fn list_page_url(page_token: str) -> str {
-    let url = "$API?labelIds=INBOX&maxResults=$PAGE_SIZE$LIST_FIELDS"
+    paged("$API?labelIds=INBOX&maxResults=$PAGE_SIZE$LIST_FIELDS", page_token)
+}
+
+/// The ids of the inbox mails that also carry `label`.
+pub fn ids_url(label: str, page_token: str) -> str {
+    let url = "$API?labelIds=INBOX&labelIds="
+    std.enc.push_percent(mut url, label, .Component)
+    url.push("&maxResults=$PAGE_SIZE$LIST_FIELDS")
+    paged(url, page_token)
+}
+
+priv const HISTORY_API: str = "https://gmail.googleapis.com/gmail/v1/users/me/history"
+priv const HISTORY_FIELDS: str = "&fields=history(messagesAdded/message(id,labelIds),messagesDeleted/message/id,labelsAdded(message/id,labelIds),labelsRemoved(message/id,labelIds)),historyId,nextPageToken"
+
+/// What changed in the mailbox since `start`.
+pub fn history_url(start: str, page_token: str) -> str {
+    let url = "$HISTORY_API?maxResults=$PAGE_SIZE$HISTORY_FIELDS&startHistoryId="
+    std.enc.push_percent(mut url, start, .Component)
+    paged(url, page_token)
+}
+
+priv fn paged(move base: str, page_token: str) -> str {
+    let url = base
     if !page_token.is_empty() {
         url.push("&pageToken=")
         std.enc.push_percent(mut url, page_token, .Component)
@@ -170,6 +192,15 @@ pub fn final_refusal(json: str) -> bool {
     }
 }
 
+/// The `error.code` of a refused request's body, or 0.
+pub fn error_code(json: str) -> u64 {
+    let found = try read_code(std.json.Cursor.new(std.bytes.of_str(json)))
+    match move found {
+        .Ok(code) => code
+        .Err(_) => 0
+    }
+}
+
 priv fn read_code(root: std.json.Cursor) -> u64 fails { std.json.Bad } {
     root.field("error")?.u64_or("code", 0)?
 }
@@ -235,6 +266,69 @@ pub fn to_me(to: str, cc: str, account: str) -> str {
 }
 
 pub const PROFILE_URL: str = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
+
+/// The mailbox's history id in a `users.getProfile` answer.
+pub fn parse_history_id(json: str) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    std.json.Cursor.new(bytes).str_or("historyId", "")?
+}
+
+@derive(Copy, Eq)
+pub enum HistoryKind { Added, Deleted, Labelled, Unlabelled }
+
+/// One thing that happened to one message.
+pub struct HistoryChange {
+    pub kind: HistoryKind
+    pub id: str
+    /// The message's labels when added; else the ones put on or taken off.
+    pub labels: Vec<str> = []
+}
+
+pub struct HistoryPage {
+    pub changes: Vec<HistoryChange>
+    pub history_id: str
+    pub next_page_token: str
+}
+
+/// Reads a `history.list` answer. With nothing to tell there is no `history` field.
+pub fn parse_history(json: str) -> HistoryPage fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    let root = std.json.Cursor.new(bytes)
+    let changes: Vec<HistoryChange> = []
+    if root.get_field("history")? is .Some(found) {
+        let records = found
+        while records.next_elem()? is .Some(record) {
+            if record.get_field("messagesAdded")? is .Some(list) { read_changes(list, .Added, mut changes)? }
+            if record.get_field("labelsAdded")? is .Some(list) { read_changes(list, .Labelled, mut changes)? }
+            if record.get_field("labelsRemoved")? is .Some(list) { read_changes(list, .Unlabelled, mut changes)? }
+            if record.get_field("messagesDeleted")? is .Some(list) { read_changes(list, .Deleted, mut changes)? }
+        }
+    }
+    let history_id = root.str_or("historyId", "")?
+    let next_page_token = root.str_or("nextPageToken", "")?
+    HistoryPage { changes, history_id, next_page_token }
+}
+
+priv fn read_changes(move found: std.json.Cursor, kind: HistoryKind, mut out: Vec<HistoryChange>) -> () fails { std.json.Bad } {
+    let list = found
+    while list.next_elem()? is .Some(item) {
+        let labels: Vec<str> = []
+        let id = ""
+        if item.get_field("message")? is .Some(message) {
+            id = message.str_or("id", "")?
+            if kind == .Added && message.get_field("labelIds")? is .Some(names) { read_names(names, mut labels)? }
+        }
+        if kind == .Labelled || kind == .Unlabelled {
+            if item.get_field("labelIds")? is .Some(names) { read_names(names, mut labels)? }
+        }
+        if valid_id(id) { out.push(HistoryChange { kind, id, labels }) }
+    }
+}
+
+priv fn read_names(move found: std.json.Cursor, mut out: Vec<str>) -> () fails { std.json.Bad } {
+    let list = found
+    while list.next_elem()? is .Some(name) { out.push(name.as_str()?) }
+}
 
 /// The account's address in a `users.getProfile` answer.
 pub fn parse_profile(json: str) -> str fails { std.json.Bad } {

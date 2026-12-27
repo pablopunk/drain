@@ -3,13 +3,14 @@ namespace drain.gmail
 /// Gmail as a mail provider (see `drain.mail`): it signs in, keeps the tokens, and runs one `curl` or
 /// keyring call at a time in the background. Nothing here waits, so the window stays live.
 const SIGN_IN_WAIT_NS: u64 = 300_000_000_000
+const MODIFY_LIMIT: u64 = 1000
 /// A new access token is fetched this long before the old one runs out.
 const EXPIRY_MARGIN_S: u64 = 60
 
 /// What the running job is for.
 @derive(Copy, Eq)
 priv enum Stage {
-    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, ReadMessage, ReadBody, ReadAttachment, Modify, Labels, LabelColors, FindLater, CreateLater, Profile
+    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, ReadMessage, ReadBody, ReadAttachment, Modify, Labels, LabelColors, FindLater, CreateLater, Profile, History, Baseline, Flags
 }
 
 pub linear struct Client {
@@ -31,16 +32,27 @@ pub linear struct Client {
     priv state: str = ""
     priv verifier: str = ""
     priv deadline: u64 = 0
-    // The inbox being loaded.
+    // The inbox.
+    priv held: Held = Held {}
+    priv pass: Pass = Pass {}
+    priv ceiling: u64 = 3000
+    /// The history id the last profile reply gave, for a first load to follow from.
+    priv baseline: str = ""
+    /// How many of the change at the front have been sent; `batchModify` takes 1,000 at a time.
+    priv sent: u64 = 0
+    priv label_ids: Vec<str> = []
+    // Rate limits: nothing in the background goes before `wait_until`, or without quota units.
+    priv wait_until: u64 = 0
+    priv strikes: u64 = 0
+    /// How long a second of backing off lasts; shorter in tests.
+    priv beat_ns: u64 = 1_000_000_000
+    priv paced: bool = true
+    priv units: u64 = 4000
+    priv refilled: u64 = 0
     priv dir: str = ""
     priv ids: Vec<str> = []
-    priv more: bool = false
     priv next_page_token: str = ""
     priv loaded: u64 = 0
-    priv inbox_page: str = ""
-    priv inbox_tokens: Vec<str> = []
-    priv inbox_mails: Vec<drain.inbox.Mail> = []
-    priv inbox_partial: bool = false
     /// How far into `ids` a search's results have been handed over, and into the files fetched.
     priv released: u64 = 0
     priv file: u64 = 0
@@ -72,13 +84,14 @@ pub fn Client.new(home: str) -> Client needs { std.sys.Fs } {
 }
 
 /// Queues a request; see `drain.mail`.
-pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
     match move request {
         .CancelSignIn => cancel_sign_in(mut c)
         .SignOut => sign_out(mut c)
         .Start => c.queue.push(.Start)
         .SignIn => c.queue.push(.SignIn)
-        .Load => c.queue.push(.Load)
+        .Load => load(mut c)
+        .Resume { mails, more, history, account } => resume(mut c, move mails, more, history, account)
         .Apply(change) => urgent(mut c, .Apply(move change))
         .Labels => c.queue.push(.Labels)
         .Profile => c.queue.push(.Profile)
@@ -88,6 +101,22 @@ pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.
         .Attachment { id, part, open } => urgent(mut c, .Attachment { id, part, open })
         .InlineImage { id, cid, part } => urgent(mut c, .InlineImage { id, cid, part })
     }
+}
+
+/// One load at a time: asked again while one is under way, it looks at what changed first.
+priv fn load(mut c: Client) {
+    for r in c.queue {
+        if r is .Load {
+            if c.pass.active && !c.pass.from.is_empty() { c.pass.check = true }
+            return
+        }
+    }
+    c.queue.push(.Load)
+}
+
+/// Takes up what was cached, so the first load asks only for what changed since.
+priv fn resume(mut c: Client, move mails: Vec<drain.inbox.Mail>, more: bool, history: str, account: str) {
+    c.held = Held { mails, more, history: history.clone(), told: history.clone(), owner: account.clone() }
 }
 
 /// Work the app repeats on its own, which can wait, and be stopped and started over.
@@ -102,11 +131,14 @@ priv fn searching(r: drain.mail.Request) -> bool { r is .Search { .. } }
 
 /// Stops the call under way for the first request, which stays queued. A token being fetched or
 /// a change being made is never stopped.
-priv fn interrupt(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
+priv fn interrupt(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     if c.job.is_none() { return }
     match c.stage {
-        .List | .Fetch | .Labels | .LabelColors | .Profile => {
+        .List | .Fetch | .Labels | .LabelColors | .Profile | .History | .Baseline | .Flags => {
+            let fetching = c.stage == .Fetch && c.queue.get_view(0) is .Some(.Load)
             stop_job(mut c)
+            // The messages already in are not asked for again.
+            if fetching { take_batch(mut c, false, 0) }
             remove_dir(mut c)
             c.retried = false
         }
@@ -116,7 +148,7 @@ priv fn interrupt(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
 
 /// Queues `next` in place of any search: after what the user changed or is waiting for, and ahead
 /// of background work, which is stopped if it is running. `.None` only drops the search.
-priv fn search(mut c: Client, move next: Option<drain.mail.Request>) needs { std.sys.Process, std.sys.Fs } {
+priv fn search(mut c: Client, move next: Option<drain.mail.Request>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     if c.queue.get_view(0) is .Some(front) && (searching(front) || (next.is_some() && background(front))) {
         interrupt(mut c)
     }
@@ -133,20 +165,23 @@ priv fn search(mut c: Client, move next: Option<drain.mail.Request>) needs { std
     for r in move later { c.queue.push(r) }
 }
 
-/// Queues a change, or something the user is waiting for, ahead of any search. A search under way
-/// is stopped and done again afterwards, without fetching what it already handed over.
-priv fn urgent(mut c: Client, move request: drain.mail.Request) needs { std.sys.Process, std.sys.Fs } {
+/// Queues a change, or something the user is waiting for, ahead of any search and of background
+/// work, which is stopped and picked up afterwards. A search does not fetch again what it
+/// already handed over.
+priv fn urgent(mut c: Client, move request: drain.mail.Request) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let i: u64 = 0
-    while i < c.queue.len() && !(c.queue.get_view(i) is .Some(r) && searching(r)) { i += 1 }
+    while i < c.queue.len() && !(c.queue.get_view(i) is .Some(r) && (searching(r) || background(r))) { i += 1 }
     if i == c.queue.len() { c.queue.push(request); return }
     if i == 0 {
         interrupt(mut c)
-        let delivered = std.mem.take(mut c.delivered)
-        let removed = try c.queue.remove(0)
-        if move removed is .Ok(front) {
-            if move front is .Search { query, page_token, known } {
-                for id in move delivered { known.push(id) }
-                let _ = (try c.queue.insert(0, .Search { query, page_token, known })).is_ok()
+        if c.queue.get_view(0) is .Some(.Search { .. }) {
+            let delivered = std.mem.take(mut c.delivered)
+            let removed = try c.queue.remove(0)
+            if move removed is .Ok(front) {
+                if move front is .Search { query, page_token, known } {
+                    for id in move delivered { known.push(id) }
+                    let _ = (try c.queue.insert(0, .Search { query, page_token, known })).is_ok()
+                }
             }
         }
     }
@@ -188,6 +223,8 @@ pub fn Client.close(move c: Client) needs { std.sys.Process, std.sys.Net, std.sy
 
 priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
     let .Some(front) = c.queue.get_view(0) else { return }
+    // Backing off from a rate limit. What is being read or searched for is still tried.
+    if (background(front) || front is .Apply(_)) && std.sys.Clock.now() < c.wait_until { return }
     match front {
         .Start => begin_lookup(mut c)
         .SignIn => {
@@ -203,16 +240,14 @@ priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, s
             let _ = (try c.queue.insert(0, .Labels)).is_ok()
         }
         .Load | .Apply(_) | .Profile | .Labels | .ReadMessage(_) | .Search { .. } | .Attachment { .. } | .InlineImage { .. } => begin_call(mut c)
-        .CancelSignIn | .SignOut | .CancelSearch => pop(mut c)
+        .CancelSignIn | .SignOut | .CancelSearch | .Resume { .. } => pop(mut c)
     }
 }
 
 priv fn pop(mut c: Client) {
-    c.inbox_page = ""
-    c.inbox_tokens.clear()
-    c.inbox_mails.clear()
-    c.inbox_partial = false
+    if c.queue.get_view(0) is .Some(.Load) { c.pass = Pass {} }
     c.retried = false
+    c.sent = 0
     let _ = (try c.queue.remove(0)).is_ok()
 }
 
@@ -252,10 +287,10 @@ priv fn fail_front(mut c: Client, why: str) {
 
 priv fn need_sign_in(mut c: Client, why: str) {
     c.queue.clear()
-    c.inbox_page = ""
-    c.inbox_tokens.clear()
-    c.inbox_mails.clear()
-    c.inbox_partial = false
+    c.sent = 0
+    forget_held(mut c)
+    c.wait_until = 0
+    c.strikes = 0
     c.retried = false
     c.access = ""
     c.labelled = false
@@ -342,7 +377,7 @@ priv fn collect(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Cloc
                 .None => {
                     put_job(mut c, move running)
                     if c.stage == .Fetch {
-                        if c.queue.get_view(0) is .Some(.Search { .. }) { release(mut c, false) } else { progress(mut c) }
+                        if c.queue.get_view(0) is .Some(.Search { .. }) { release(mut c, false) } else if c.pass.first { progress(mut c) }
                     }
                 }
                 .Some(done) => {
@@ -377,6 +412,9 @@ priv fn finish(mut c: Client, stage: Stage, move done: drain.job.Done) needs { s
         .LabelColors => labels_colored(mut c, done)
         .FindLater => later_listed(mut c, done)
         .Profile => profiled(mut c, done)
+        .History => history_read(mut c, done)
+        .Baseline => baselined(mut c, done)
+        .Flags => flags_listed(mut c, done)
         .CreateLater => later_created(mut c, done)
     }
 }
@@ -558,7 +596,8 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock, std.sy
             curl(mut c, .FindLater, drain.curl.get(drain.labels.URL, c.access))
             return
         }
-        body = modify_body(change, c.later)
+        let end = std.num.min(c.sent + MODIFY_LIMIT, change.ids.len())
+        body = modify_body(drain.mail.Change { action: change.action, ids: change.ids.slice(c.sent, end) }, c.later)
     }
     if c.queue.get_view(0) is .Some(.ReadMessage(id)) {
         if !valid_id(id) { fail_front(mut c, "invalid message id"); return }
@@ -576,9 +615,9 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock, std.sy
     } else if c.queue.get_view(0) is .Some(.Search { query, page_token, .. }) {
         curl(mut c, .List, drain.curl.get(search_url(query, page_token), c.access))
     } else if body.is_empty() {
-        c.events.push(.Progress("Loading inbox…"))
-        curl(mut c, .List, drain.curl.get(list_page_url(c.inbox_page), c.access))
+        sync_step(mut c)
     } else {
+        spend(mut c, 50)
         curl(mut c, .Modify, drain.curl.post_json(modify_url(), body, c.access))
     }
 }
@@ -620,6 +659,10 @@ priv fn refusal(done: drain.job.Done, r: drain.curl.Response) -> str {
 priv fn listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
     let r = drain.curl.response(done.out)
     if retry(mut c, r.status) { return }
+    if c.queue.get_view(0) is .Some(.Load) {
+        listed_inbox(mut c, r, done)
+        return
+    }
     if r.status != 200 {
         fail_front(mut c, refusal(done, r))
         return
@@ -628,16 +671,12 @@ priv fn listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std
     match move parsed {
         .Err(_) => fail_front(mut c, "unreadable reply from Gmail")
         .Ok(page) => {
-            c.more = page.more
             c.next_page_token = page.next_page_token.clone()
             c.ids = page.ids.clone()
             c.loaded = 0
             if c.ids.is_empty() {
                 if c.queue.get_view(0) is .Some(.Search { query, page_token, .. }) {
                     c.events.push(.SearchResults { query: query.clone(), page_token: page_token.clone(), mails: [], next_page_token: c.next_page_token.clone() })
-                } else {
-                    inbox_page_done(mut c, [], false)
-                    return
                 }
                 pop(mut c)
                 want_labels(mut c)
@@ -687,6 +726,7 @@ priv fn fetch(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Env, s
         searched(mut c, 0)
         return
     }
+    spend(mut c, urls.len() * 20)
     curl(mut c, .Fetch, drain.curl.get_many(urls, c.dir, c.access))
     // What comes before the first message to fetch is ready now.
     if c.queue.get_view(0) is .Some(.Search { .. }) { release(mut c, false) }
@@ -769,13 +809,14 @@ priv fn searched(mut c: Client, code: u8) needs { std.sys.Fs, std.sys.Clock } {
 }
 
 priv fn progress(mut c: Client) needs { std.sys.Fs } {
+    let total = c.pass.batch.len()
     let n: u64 = 0
-    for i in 0..c.ids.len() {
+    for i in 0..total {
         if std.sys.Fs.exists(std.path.join(c.dir, "$i.json")) ?? false { n += 1 }
     }
     if n != c.loaded {
         c.loaded = n
-        c.events.push(.Progress("Loading $n of ${c.ids.len()}…"))
+        c.events.push(.Progress("Loading $n of $total…"))
     }
 }
 
@@ -784,64 +825,7 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
         searched(mut c, done.code)
         return
     }
-    let mails: Vec<drain.inbox.Mail> = []
-    let failed: u64 = 0
-    let why = ""
-    let expired = false
-    for i in 0..c.ids.len() {
-        let text = std.sys.Fs.read_text(std.path.join(c.dir, "$i.json")) ?? ""
-        let parsed = try parse_message(text)
-        match move parsed {
-            .Ok(m) => {
-                // It can leave the inbox between the list and this call.
-                if !m.in_inbox { continue }
-                mails.push(row(c, m, i))
-            }
-            .Err(_) => {
-                failed += 1
-                why = error_message(text)
-                if why.contains("authentication") { expired = true }
-            }
-        }
-    }
-    remove_dir(mut c)
-    if mails.is_empty() && failed > 0 {
-        if expired && retry(mut c, 401) { return }
-        fail_front(mut c, if !why.is_empty() { why } else { drain.curl.failure(done.code) })
-        return
-    }
-    if failed > 0 {
-        c.events.push(.Warning("$failed messages couldn't be loaded"))
-    }
-    inbox_page_done(mut c, move mails, failed > 0)
-}
-
-// Keep a single snapshot across pages so sync never removes older loaded mail.
-priv fn inbox_page_done(mut c: Client, move mails: Vec<drain.inbox.Mail>, partial: bool) {
-    for m in move mails {
-        let duplicate = for old in c.inbox_mails {
-            if old.gmail_id == m.gmail_id { break true }
-        } else { false }
-        if !duplicate {
-            m.id = c.inbox_mails.len() + 1
-            c.inbox_mails.push(m)
-        }
-    }
-    c.inbox_partial = c.inbox_partial || partial
-    if !c.next_page_token.is_empty() {
-        if c.inbox_tokens.contains(c.next_page_token) {
-            fail_front(mut c, "Gmail repeated an inbox page token")
-            return
-        }
-        c.inbox_page = c.next_page_token.clone()
-        c.inbox_tokens.push(c.inbox_page.clone())
-        return
-    }
-    if c.inbox_partial { c.events.push(.Incomplete) }
-    let snapshot = std.mem.take(mut c.inbox_mails)
-    c.events.push(.Loaded { mails: snapshot, more: false })
-    pop(mut c)
-    want_labels(mut c)
+    take_batch(mut c, true, done.code)
 }
 
 priv fn want_labels(mut c: Client) {
@@ -852,7 +836,15 @@ priv fn profiled(mut c: Client, done: drain.job.Done) {
     let r = drain.curl.response(done.out)
     if retry(mut c, r.status) { return }
     if r.status == 200 {
-        if (try parse_profile(r.body)) is .Ok(address) { c.account = address.clone() }
+        if (try parse_profile(r.body)) is .Ok(address) && !address.is_empty() {
+            if !c.held.owner.is_empty() && c.held.owner != address {
+                forget_held(mut c)
+                c.events.push(.OtherAccount)
+            }
+            c.held.owner = address.clone()
+            c.account = address.clone()
+        }
+        if (try parse_history_id(r.body)) is .Ok(id) { c.baseline = id.clone() }
     }
     pop(mut c)
 }
@@ -905,6 +897,7 @@ priv fn later_created(mut c: Client, done: drain.job.Done) {
         .Ok(l) => {
             if drain.labels.valid_id(l.id) {
                 c.later = l.id.clone()
+                c.label_ids.push(l.id.clone())
             } else {
                 fail_front(mut c, "unreadable reply from Gmail")
             }
@@ -916,6 +909,8 @@ priv fn later_created(mut c: Client, done: drain.job.Done) {
 priv fn labels_done(mut c: Client) {
     c.labelled = true
     c.later = drain.labels.later_id(c.labels)
+    c.label_ids = []
+    for l in c.labels { c.label_ids.push(l.id.clone()) }
     c.events.push(.Labels(std.mem.take(mut c.labels)))
     pop(mut c)
 }
@@ -963,10 +958,18 @@ priv fn labels_colored(mut c: Client, done: drain.job.Done) needs { std.sys.Fs }
     labels_done(mut c)
 }
 
-priv fn modified(mut c: Client, done: drain.job.Done) {
+priv fn modified(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
     let r = drain.curl.response(done.out)
-    if retry(mut c, r.status) { return }
+    if retry(mut c, r.status) || throttled(mut c, r) { return }
     if done.code == 0 && (r.status == 200 || r.status == 204) {
+        c.strikes = 0
+        if c.queue.get_view(0) is .Some(.Apply(change)) {
+            if change.ids.len() > c.sent + MODIFY_LIMIT {
+                c.sent += MODIFY_LIMIT
+                return
+            }
+            settle(mut c, change)
+        }
         c.events.push(.Applied)
         pop(mut c)
     } else {

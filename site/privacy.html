@@ -41,6 +41,7 @@
 <li><strong>OAuth tokens</strong>: in your operating system's keyring.</li>
 <li><strong>Mail</strong>: handled on your computer. It is not uploaded to the developer.</li>
 <li><strong>Inbox cache</strong>: so the app opens without waiting, the last-known inbox is saved in <code>~/.cache/drain/inbox.json</code> (or under <code>$XDG_CACHE_HOME</code>), readable only by your user. It holds each message's identifier, sender name and address, subject, snippet, date, unread, starred and important state, label and Gmail category identifiers, newsletter (list) headers, how it was addressed to you (To, Cc or neither), plus the names and colors of your Gmail labels, not message bodies or attachments. It is never uploaded, it is removed when you sign out, and you can delete it at any time.</li>
+<li><strong>Later and unsaved changes</strong>: the mails you marked Later are listed in <code>~/.config/drain/followups.json</code>, and changes Gmail has not confirmed yet in <code>~/.config/drain/outbox.json</code>. They hold your account's address, message identifiers, and the time or action, not mail content.</li>
 <li><strong>Attachments</strong>: when you save a file it goes to Downloads. When you open a supported file with the system viewer it is written to a private temporary directory. HTML messages are displayed in a local WebKit viewer with scripts and remote resources blocked. Remote images are off until you ask for a message's images; loading them shows each image's host your IP address and that you opened the message.</li>
 <li><strong>Sender icons</strong>: cached in <code>~/.cache/drain/favicons</code>. The file names are sender domain names.</li>
 </ul>
@@ -51,7 +52,7 @@
 
 <h2>Optional AI categories (off by default)</h2>
 <p>drain can sort your inbox into categories that you name. This is <strong>off by default</strong>, and nothing about your mail is sent until you enable it: drain first shows you what will be sent, you connect <strong>your own OpenRouter account</strong> (you sign in at OpenRouter in your browser, which gives drain an API key for your account), and you add at least one category.</p>
-<p>While it is on, drain sends one request for each mail in the loaded inbox (at most 100) that it has not sorted yet. The request asks, for each of your categories, whether the mail belongs to it. Answers are cached: a mail is sent again only when you add a category, change what one means (its description, or its name if it has none) or change the model, and then only about the categories affected. Each request holds:</p>
+<p>While it is on, drain sends one request for each of the first 100 mails in your inbox that it has not sorted yet. The request asks, for each of your categories, whether the mail belongs to it. Answers are cached: a mail is sent again only when you add a category, change what one means (its description, or its name if it has none) or change the model, and then only about the categories affected. Each request holds:</p>
 <ul>
 <li>the sender's <strong>name and email address</strong>;</li>
 <li>the <strong>subject</strong> (the first 200 characters at most);</li>
@@ -82,7 +83,7 @@
 <ol>
 <li>Remove drain's access on your <a href="https://myaccount.google.com/permissions">Google Account permissions page</a>.</li>
 <li>Delete drain's entry from your operating system's keyring.</li>
-<li>Delete the cache: <code>rm -rf ~/.cache/drain</code></li>
+<li>Delete the cache and settings: <code>rm -rf ~/.cache/drain ~/.config/drain</code></li>
 <li>If you used the AI feature, also delete the API key in your OpenRouter account.</li>
 </ol>
 <p>The developer holds no copy of your data, so there is nothing to delete on their side.</p>

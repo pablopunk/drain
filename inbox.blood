@@ -545,6 +545,47 @@ pub fn Inbox.overlay_pending(b: Inbox, move row: Mail) -> Mail {
     m
 }
 
+/// `new` below `old`, unread ones after the last unread and read ones at the end.
+priv fn appended(old: Vec<Mail>, new: Vec<Mail>) -> Vec<Mail> {
+    let split: u64 = 0
+    for i in 0..old.len() { if old[i].unread { split = i + 1 } }
+    let out: Vec<Mail> = []
+    for i in 0..split { out.push(old[i].clone()) }
+    for m in new { if m.unread { out.push(m.clone()) } }
+    for i in split..old.len() { out.push(old[i].clone()) }
+    for m in new { if !m.unread { out.push(m.clone()) } }
+    out
+}
+
+/// Takes in older mails of a load still under way. None of the list's mails moves against
+/// another, and the cursor and the selection stay on theirs.
+pub fn Inbox.older(mut b: Inbox, move older: Vec<Mail>) {
+    let held: Set<str> = Set.new()
+    for m in b.mails { held.insert(m.gmail_id.clone()) }
+    for m in b.incoming { held.insert(m.gmail_id.clone()) }
+    let all = b.unsaved.len()
+    let new: Vec<Mail> = []
+    for row in move older {
+        let m = row
+        let p = pending(b.unsaved, all, m.gmail_id)
+        if p.archived || !held.insert(m.gmail_id.clone()) { continue }
+        m.unread = p.unread ?? m.unread
+        m.later = p.later ?? m.later
+        m.id = b.next_id
+        b.next_id += 1
+        new.push(m)
+    }
+    if new.is_empty() { return }
+    b.remote = true
+    let here: u64 = if b.cursor < b.mails.len() { b.mails[b.cursor].id } else { 0 }
+    for i in 0..all {
+        let before = appended(b.unsaved[i].before.mails, new)
+        b.unsaved[i].before.mails = before
+    }
+    b.mails = appended(b.mails, new)
+    for i in 0..b.mails.len() { if b.mails[i].id == here { b.cursor = i } }
+}
+
 /// `mails` as they should be now: each one as the provider has it, in its old place, without the
 /// ones that left. A partial list removes nothing.
 priv fn refreshed(mails: Vec<Mail>, fresh: Vec<Mail>, unsaved: Vec<Unsaved>, upto: u64, partial: bool) -> Vec<Mail> {
@@ -583,8 +624,10 @@ pub fn Inbox.sync(mut b: Inbox, fresh: Vec<Mail>, partial: bool) {
     }
     b.mails = next
     let incoming: Vec<Mail> = []
+    let listed: Set<str> = Set.new()
+    for m in b.mails { listed.insert(m.gmail_id.clone()) }
     for m in fresh {
-        if !holds(b.mails, m.gmail_id) && !pending(b.unsaved, all, m.gmail_id).archived { incoming.push(m.clone()) }
+        if !listed.contains(m.gmail_id) && !pending(b.unsaved, all, m.gmail_id).archived { incoming.push(m.clone()) }
     }
     // Mails already set aside don't wait behind the new-mail row: All never shows them.
     let aside: Vec<Mail> = []

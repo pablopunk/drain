@@ -1,0 +1,529 @@
+/// Syncing against a fake mailbox on the loopback interface: real `curl`, real sockets, drain's
+/// real window state. Nothing leaves the machine and every mail is made up.
+namespace drain.gmail
+
+/// A connection with a reply to send.
+priv linear struct Waiting {
+    fd: std.os.Fd
+    reply: str
+}
+
+/// The mailbox the fake serves, and what it was asked.
+priv struct Post {
+    address: str = "me@example.org"
+    /// Newest first, and each one's labels.
+    ids: Vec<str> = []
+    labels: Map<str, Vec<str>> = Map.new()
+    sent: Map<str, u64> = Map.new()
+    /// What happened, as `history.list` records, numbered from 1.
+    records: Vec<str> = []
+    /// History ids below this are gone.
+    floor: u64 = 0
+    /// This many of the next requests are refused for going too fast.
+    limit: u64 = 0
+    made: u64 = 0
+    log: Vec<str> = []
+}
+
+priv fn pad(n: u64) -> str {
+    let s = "$n"
+    while s.len() < 6 { s = "0$s" }
+    "m$s"
+}
+
+/// Puts a new message on top of the inbox.
+priv fn deliver(mut p: Post) -> str {
+    p.made += 1
+    let id = pad(p.made)
+    p.ids.insert(0, id.clone()) catch { NotFound => p.ids.push(id.clone()) }
+    p.labels.insert(id.clone(), ["INBOX", "UNREAD"])
+    p.sent.insert(id.clone(), 1_600_000_000_000 + p.made * 60_000)
+    p.records.push("{\"messagesAdded\":[{\"message\":{\"id\":\"$id\",\"labelIds\":[\"INBOX\",\"UNREAD\"]}}]}")
+    id
+}
+
+/// A mailbox of `n` messages; message 1 is the oldest.
+priv fn mailbox(n: u64) -> Post {
+    let p = Post {}
+    for i in 1..n + 1 {
+        let id = pad(i)
+        p.labels.insert(id.clone(), ["INBOX", "UNREAD"])
+        p.sent.insert(id.clone(), 1_600_000_000_000 + i * 60_000)
+    }
+    for k in 0..n { p.ids.push(pad(n - k)) }
+    p.made = n
+    p
+}
+
+priv fn has(p: Post, id: str, label: str) -> bool {
+    if p.labels.get_view(id) is .Some(l) { l.contains(label) } else { false }
+}
+
+/// Puts a label on or takes it off, as another client would.
+priv fn mark(mut p: Post, id: str, label: str, on: bool) {
+    let old = p.labels.lookup(id) ?? []
+    let new: Vec<str> = []
+    for l in old { if l != label { new.push(l.clone()) } }
+    if on { new.push(label.clone()) }
+    p.labels.insert(id.clone(), new)
+    let kind = if on { "labelsAdded" } else { "labelsRemoved" }
+    p.records.push("{\"$kind\":[{\"message\":{\"id\":\"$id\"},\"labelIds\":[\"$label\"]}]}")
+}
+
+priv fn param(path: str, name: str) -> str {
+    for part in path.split("?") {
+        for pair in part.split("&") {
+            if pair.starts_with("$name=") { return pair[name.len() + 1..].clone() }
+        }
+    }
+    ""
+}
+
+priv fn answered(status: str, body: str) -> str {
+    "HTTP/1.1 $status\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+}
+
+priv fn handle(mut p: Post, request: str) -> str {
+    let line = if request.lines().len() > 0 { request.lines()[0].clone() } else { "" }
+    let words = line.split(" ")
+    let path = if words.len() > 1 { words[1].clone() } else { "" }
+    p.log.push(path.clone())
+    if p.limit > 0 {
+        p.limit -= 1
+        return answered("403 Forbidden", "{\"error\":{\"code\":403,\"message\":\"slow down\",\"errors\":[{\"reason\":\"userRateLimitExceeded\"}]}}")
+    }
+    let now = p.records.len()
+    if path.contains("/profile") {
+        return answered("200 OK", "{\"emailAddress\":\"${p.address}\",\"historyId\":\"$now\"}")
+    }
+    if path.contains("/history?") {
+        let start = std.num.parse_u64(param(path, "startHistoryId")) ?? 0
+        if start < p.floor { return answered("404 Not Found", "{\"error\":{\"code\":404,\"message\":\"gone\"}}") }
+        let found = ""
+        let from = std.num.parse_u64(param(path, "pageToken")) ?? start
+        let to = std.num.min(now, from + 500)
+        for i in from..to {
+            if !found.is_empty() { found.push(",") }
+            found.push(p.records[i])
+        }
+        let next = if to < now { ",\"nextPageToken\":\"$to\"" } else { "" }
+        return answered("200 OK", "{\"history\":[$found],\"historyId\":\"$now\"$next}")
+    }
+    if path.contains("/messages/batchModify") {
+        let body = request[(request.find("\r\n\r\n") catch { NotFound => request.len() })..].trim()
+        let removes = body.contains("removeLabelIds")
+        let ids: Vec<str> = []
+        for id in p.ids { if body.contains("\"$id\"") { ids.push(id.clone()) } }
+        for label in ["INBOX", "UNREAD"] {
+            if !body.contains("\"$label\"") { continue }
+            for id in ids { mark(mut p, id, label, !removes) }
+        }
+        return answered("204 No Content", "")
+    }
+    if path.contains("/messages?") {
+        let labels: Vec<str> = []
+        for pair in path.split("&") {
+            let at = pair.find("labelIds=") catch { NotFound => continue }
+            labels.push(pair[at + 9..].clone())
+        }
+        let size = std.num.parse_u64(param(path, "maxResults")) ?? 100
+        let after = std.num.parse_u64(param(path, "pageToken")) ?? 0
+        let out = ""
+        let seen: u64 = 0
+        let taken: u64 = 0
+        let next = ""
+        for id in p.ids {
+            let fits = for l in labels { if !has(p, id, l) { break false } } else { true }
+            if !fits { continue }
+            seen += 1
+            if seen <= after { continue }
+            if taken == size { next = ",\"nextPageToken\":\"${after + size}\""; break }
+            if !out.is_empty() { out.push(",") }
+            out.push("{\"id\":\"$id\"}")
+            taken += 1
+        }
+        return answered("200 OK", "{\"messages\":[$out]$next}")
+    }
+    let at = path.find("/messages/") catch { NotFound => return answered("404 Not Found", "{}") }
+    let end = path.find("?") catch { NotFound => path.len() }
+    let id = path[at + 10..end].clone()
+    let .Some(labels) = p.labels.lookup(id) else { return answered("404 Not Found", "{\"error\":{\"code\":404,\"message\":\"gone\"}}") }
+    let names = ""
+    for l in labels {
+        if !names.is_empty() { names.push(",") }
+        names.push("\"$l\"")
+    }
+    let sent = p.sent.lookup(id) ?? 0
+    answered("200 OK", "{\"id\":\"$id\",\"labelIds\":[$names],\"snippet\":\"about $id\",\"internalDate\":\"$sent\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Sender <s@example.org>\"},{\"name\":\"Subject\",\"value\":\"subject $id\"}]}}")
+}
+
+priv fn serve_post(server: std.os.Fd, mut p: Post, mut waiting: Vec<Waiting>) needs { std.sys.Net } {
+    loop {
+        let got = try std.sys.Net.accept_nonblocking(server)
+        let .Ok(client) = move got else { break }
+        let _ = (try std.sys.Net.set_nonblocking(client, false)).is_ok()
+        let buf = std.bytes.Bytes.new()
+        let request = ""
+        loop {
+            let n = std.sys.Net.recv_upto(client, mut buf, 4096) ?? 0
+            request = std.text.from_utf8_slice(buf.view_of()) ?? ""
+            // A POST's body follows its headers.
+            if n == 0 || request.contains("\r\n\r\n") && (!request.starts_with("POST") || request.ends_with("}")) { break }
+        }
+        waiting.push(Waiting { fd: client, reply: handle(mut p, request) })
+    }
+    while !waiting.is_empty() {
+        let taken = try waiting.remove(0)
+        if move taken is .Ok(w) {
+            let Waiting { fd, reply } = move w
+            let _ = (try std.sys.Net.send(fd, std.bytes.of_str(reply))).is_ok()
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+}
+
+/// drain's window state and Gmail client, and the fake, turned over together.
+priv linear struct World {
+    server: std.os.Fd
+    post: Post
+    waiting: Vec<Waiting>
+    c: Client
+    s: drain.State
+}
+
+/// A drain opening on `cache`, the text of its cache file, or on nothing.
+priv fn world(move post: Post, cache: str) -> World needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let _ = (try std.sys.Net.set_nonblocking(server, true)).is_ok()
+    let port = std.sys.Net.local_port(server) ?? 0
+    let c = Client {
+        home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, loopback: drain.signin.Listener.new(),
+        api: "http://127.0.0.1:$port", refresh: "r", access: "t", expires: 18_000_000_000_000_000_000,
+        labelled: true, looked: true, paced: false, beat_ns: 20_000_000
+    }
+    let none: Vec<drain.inbox.Mail> = []
+    let s = drain.State { inbox: drain.inbox.Inbox.new(move none), live: true, screen: .Checking }
+    if drain.cache.decode(cache, std.time.Timestamp { ns: 0 }, 0) is .Some(saved) {
+        c.send(drain.cache.resume(saved))
+        drain.show_cached(mut s, move saved)
+    }
+    World { server, post, waiting: [], c, s }
+}
+
+priv fn spin(mut w: World) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    serve_post(w.server, mut w.post, mut w.waiting)
+    let requests = drain.outgoing(mut w.s)
+    for request in move requests { w.c.send(move request) }
+    let events = w.c.poll()
+    for ev in move events { drain.apply_event(mut w.s, move ev) }
+    std.sys.Clock.sleep(std.time.millis(1))
+}
+
+priv fn settle_down(mut w: World) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let until = std.sys.Clock.now() + 120_000_000_000
+    loop {
+        spin(mut w)
+        if !w.c.busy() && w.s.requests.is_empty() && (w.s.inbox.unsaved_count() == 0 || !w.s.save_error.is_empty()) { break }
+        assert std.sys.Clock.now() < until
+    }
+}
+
+/// Turns until the window has at least `n` mails.
+priv fn until_holding(mut w: World, n: u64) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let until = std.sys.Clock.now() + 60_000_000_000
+    while w.s.inbox.len() < n {
+        assert std.sys.Clock.now() < until
+        spin(mut w)
+    }
+}
+
+priv fn sync(mut w: World) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    w.post.log.clear()
+    w.c.send(.Load)
+    settle_down(mut w)
+}
+
+priv fn saved(w: World) -> str {
+    drain.cache.encode(w.s.inbox.known(), w.s.more, w.s.labels, w.s.history, w.s.history_account)
+}
+
+/// Closes the window and hands back the mailbox, to open another on.
+priv fn shut(move w: World) -> Post needs { std.sys.Net, std.sys.Process, std.sys.Fs } {
+    let World { server, post, waiting, c, .. } = move w
+    for item in move waiting {
+        let Waiting { fd, .. } = move item
+        std.sys.Net.close_quiet(move fd)
+    }
+    c.close()
+    std.sys.Net.close_quiet(move server)
+    post
+}
+
+priv fn count(p: Post, part: str) -> u64 {
+    let n: u64 = 0
+    for path in p.log { if path.contains(part) { n += 1 } }
+    n
+}
+
+/// Messages asked for by the sync, not by the reader.
+priv fn gets(p: Post) -> u64 { count(p, "format=metadata") }
+
+priv fn mail(w: World, id: str) -> Option<drain.inbox.Mail> {
+    for m in w.s.inbox.mails { if m.gmail_id == id { return .Some(m.clone()) } }
+    .None
+}
+
+priv fn cursor_id(w: World) -> str { if w.s.inbox.current() is .Some(m) { m.gmail_id.clone() } else { "" } }
+
+test "a first load shows the newest page, then adds the rest without moving the user" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(1200), "")?
+        w.c.send(.Load)
+        until_holding(mut w, 100)
+        assert w.s.screen == .Inbox && w.s.inbox.len() == 100 && w.s.more
+        assert count(w.post, "/messages?") == 1 && gets(w.post) == 100
+        for _ in 0..3u64 { w.s.inbox.down() }
+        w.s.inbox.toggle()
+        w.s.reading = true
+        let at = cursor_id(w)
+        settle_down(mut w)
+        assert w.s.inbox.len() == 1200 && !w.s.more && w.s.inbox.incoming.is_empty()
+        assert cursor_id(w) == at && w.s.reading && w.s.inbox.selected_count() == 1
+        assert w.s.inbox.mails[0].gmail_id == pad(1200) && w.s.inbox.mails[1199].gmail_id == pad(1)
+        // The profile, three pages of ids and each message once.
+        assert gets(w.post) == 1200 && count(w.post, "/messages?") == 3 && count(w.post, "/profile") == 1
+        assert !w.s.history.is_empty() && w.s.history_account == "me@example.org"
+        let _ = shut(move w)
+    }
+}
+
+test "a quiet sync is one request" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(40), "")?
+        sync(mut w)
+        w.s.cache_stale = false
+        sync(mut w)
+        assert w.post.log.len() == 1 && count(w.post, "/history?") == 1
+        assert w.s.inbox.len() == 40 && !w.s.syncing && !w.s.cache_stale
+        let _ = shut(move w)
+    }
+}
+
+test "a sync brings new mail to the n row and applies what left or changed" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(40), "")?
+        sync(mut w)
+        w.s.inbox.down()
+        let at = cursor_id(w)
+        let fresh = deliver(mut w.post)
+        mark(mut w.post, pad(10), "INBOX", false)
+        mark(mut w.post, pad(20), "UNREAD", false)
+        mark(mut w.post, pad(21), "STARRED", true)
+        sync(mut w)
+        assert w.s.inbox.incoming.len() == 1 && w.s.inbox.incoming[0].gmail_id == fresh
+        assert mail(w, pad(10)).is_none() && cursor_id(w) == at
+        assert mail(w, pad(20)) is .Some(a) && !a.unread
+        assert mail(w, pad(21)) is .Some(b) && b.starred
+        assert w.post.log.len() == 2 && gets(w.post) == 1
+        // Brought back elsewhere: it is fetched and offered again.
+        mark(mut w.post, pad(10), "INBOX", true)
+        sync(mut w)
+        assert gets(w.post) == 1 && w.s.inbox.incoming.len() == 2
+        let _ = shut(move w)
+    }
+}
+
+test "with the history gone the ids are listed and only unknown messages fetched" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(1200), "")?
+        sync(mut w)
+        let fresh = deliver(mut w.post)
+        mark(mut w.post, pad(10), "INBOX", false)
+        mark(mut w.post, pad(20), "UNREAD", false)
+        mark(mut w.post, pad(21), "STARRED", true)
+        w.post.floor = w.post.records.len()
+        sync(mut w)
+        assert gets(w.post) == 1 && count(w.post, "/history?") == 1
+        assert w.s.inbox.len() == 1199 && mail(w, pad(10)).is_none()
+        assert w.s.inbox.incoming.len() == 1 && w.s.inbox.incoming[0].gmail_id == fresh
+        assert mail(w, pad(20)) is .Some(a) && !a.unread
+        assert mail(w, pad(21)) is .Some(b) && b.starred
+        assert mail(w, pad(22)) is .Some(c) && c.unread && !c.starred
+        sync(mut w)
+        assert w.post.log.len() == 1
+        let _ = shut(move w)
+    }
+}
+
+test "a first load cut short by closing goes on where it was" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(700), "")?
+        w.c.send(.Load)
+        until_holding(mut w, 200)
+        let cache = saved(w)
+        let had = w.s.inbox.len()
+        assert had < 700 && w.s.history.is_empty()
+        let post = shut(move w)
+        post.log.clear()
+        let next = world(move post, cache)?
+        next.c.send(.Load)
+        settle_down(mut next)
+        assert next.s.inbox.len() + next.s.inbox.incoming.len() == 700 && gets(next.post) == 700 - had
+        assert next.s.inbox.incoming.is_empty() && !next.s.history.is_empty()
+        let _ = shut(move next)
+    }
+}
+
+test "a cached launch asks who it is and what changed, and nothing else" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(300), "")?
+        sync(mut w)
+        let cache = saved(w)
+        let post = shut(move w)
+        post.log.clear()
+        let next = world(move post, cache)?
+        assert next.s.inbox.len() == 300 && next.s.screen == .Inbox
+        next.c.send(.Load)
+        settle_down(mut next)
+        assert next.post.log.len() == 2 && count(next.post, "/profile") == 1 && count(next.post, "/history?") == 1
+        let _ = shut(move next)
+    }
+}
+
+test "a cache from before history ids still loads, and its messages are not fetched again" {
+    provide { std.sys.Host } {
+        let post = mailbox(30)
+        mark(mut post, pad(5), "UNREAD", false)
+        let old = "{\"more\":false,\"mails\":[{\"gmail_id\":\"m000005\",\"from\":\"S\",\"address\":\"s@example.org\",\"subject\":\"old\",\"preview\":\"\",\"sent_ms\":1600000300000,\"unread\":true},{\"gmail_id\":\"m999999\",\"from\":\"S\",\"address\":\"s@example.org\",\"subject\":\"gone\",\"preview\":\"\",\"sent_ms\":1,\"unread\":true}]}"
+        assert drain.cache.decode(old, std.time.Timestamp { ns: 0 }, 0) is .Some(back) && back.history.is_empty() && back.mails.len() == 2
+        let w = world(move post, old)?
+        sync(mut w)
+        assert gets(w.post) == 29 && w.s.inbox.len() + w.s.inbox.incoming.len() == 30
+        assert mail(w, "m999999").is_none()
+        assert mail(w, pad(5)) is .Some(m) && !m.unread && m.subject == "old"
+        assert !w.s.history.is_empty()
+        let _ = shut(move w)
+    }
+}
+
+test "an archive made while older mail loads goes first and stays made" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(700), "")?
+        w.c.send(.Load)
+        until_holding(mut w, 100)
+        let gone = cursor_id(w)
+        assert w.s.inbox.archive_current() == 1
+        let asked = w.post.log.len()
+        settle_down(mut w)
+        let at: u64 = 0
+        for i in 0..w.post.log.len() { if w.post.log[i].contains("batchModify") { at = i } }
+        assert at < asked + 60
+        assert w.s.inbox.len() == 699 && mail(w, gone).is_none() && w.s.inbox.incoming.is_empty()
+        // Stopping for the archive did not start the load over.
+        assert gets(w.post) <= 700 + 8 && count(w.post, "/profile") == 1
+        sync(mut w)
+        assert w.s.inbox.len() == 699 && mail(w, gone).is_none() && w.s.inbox.incoming.is_empty()
+        let _ = shut(move w)
+    }
+}
+
+test "a sync never brings back a pending archive, and undo returns it" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(10), "")?
+        sync(mut w)
+        let gone = cursor_id(w)
+        assert w.s.inbox.archive_current() == 1
+        w.s.save_error = "offline"
+        deliver(mut w.post)
+        w.post.floor = w.post.records.len()
+        sync(mut w)
+        assert mail(w, gone).is_none() && w.s.inbox.incoming.len() == 1
+        w.s.save_error = ""
+        settle_down(mut w)
+        sync(mut w)
+        assert mail(w, gone).is_none()
+        assert w.s.inbox.undo()
+        settle_down(mut w)
+        sync(mut w)
+        assert mail(w, gone).is_some() && w.s.inbox.len() == 10 && w.s.inbox.incoming.len() == 1
+        let _ = shut(move w)
+    }
+}
+
+test "another account's cache is dropped, not merged" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(20), "")?
+        sync(mut w)
+        let cache = saved(w)
+        let _ = shut(move w)
+        let other = mailbox(3)
+        other.address = "you@example.org"
+        let next = world(move other, cache)?
+        next.c.send(.Load)
+        settle_down(mut next)
+        assert next.s.inbox.len() == 3 && next.s.inbox.incoming.is_empty()
+        assert next.s.history_account == "you@example.org"
+        assert count(next.post, "/history?") == 0 && gets(next.post) == 3
+        let _ = shut(move next)
+    }
+}
+
+test "a rate limit is waited out and nothing is lost" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(150), "")?
+        w.post.limit = 3
+        sync(mut w)
+        assert w.s.inbox.len() == 150 && !w.s.sync_failed && w.s.alert.is_empty()
+        w.post.limit = 1
+        deliver(mut w.post)
+        let start = std.sys.Clock.now()
+        sync(mut w)
+        assert std.sys.Clock.now() - start >= 40_000_000 && w.s.inbox.incoming.len() == 1
+        let _ = shut(move w)
+    }
+}
+
+test "past the ceiling there is more, and room made below it is filled" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(1600), "")?
+        w.c.ceiling = 1000
+        sync(mut w)
+        assert w.s.inbox.len() == 1000 && w.s.more && gets(w.post) == 1000
+        sync(mut w)
+        assert w.post.log.len() == 1
+        for _ in 0..600u64 { let _ = w.s.inbox.archive_current() }
+        settle_down(mut w)
+        sync(mut w)
+        assert w.s.inbox.len() == 1000 && !w.s.more && gets(w.post) == 600
+        let _ = shut(move w)
+    }
+}
+
+test "quota units hold background requests back" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(400), "")?
+        w.c.paced = true
+        w.c.units = 2100
+        w.c.refilled = std.sys.Clock.now()
+        w.c.send(.Load)
+        let until = std.sys.Clock.now() + 500_000_000
+        while std.sys.Clock.now() < until { spin(mut w) }
+        assert w.s.inbox.len() >= 100 && w.s.inbox.len() < 200 && w.c.busy()
+        let _ = shut(move w)
+    }
+}
+
+test "a change to thousands of mails goes in pieces Gmail accepts" {
+    provide { std.sys.Host } {
+        let w = world(mailbox(1500), "")?
+        sync(mut w)
+        w.post.log.clear()
+        w.s.inbox.select_all()
+        assert w.s.inbox.archive() == 1500
+        settle_down(mut w)
+        assert count(w.post, "batchModify") == 2 && w.s.inbox.unsaved_count() == 0
+        sync(mut w)
+        assert w.s.inbox.is_empty() && w.s.inbox.incoming.is_empty()
+        let _ = shut(move w)
+    }
+}

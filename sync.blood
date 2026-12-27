@@ -1,0 +1,713 @@
+/// Keeping the inbox up to date. drain holds the inbox as Gmail last had it and, after the first
+/// load, asks only what changed since (`users.history.list`). Without a history id, or with one
+/// Gmail no longer has, it lists the ids and fetches only the messages it lacks.
+///
+/// A load is a `Pass` of single requests, so it can be stopped for something the user does and
+/// picked up where it was.
+namespace drain.gmail
+
+/// The newest mails drain loads; past this the list says there are more.
+pub const CEILING: u64 = 3000
+/// Messages fetched in one go: the newest page first, then smaller ones.
+const FIRST_BATCH: u64 = 100
+const BATCH: u64 = 50
+/// A long load also asks what changed this often.
+const CHECK_NS: u64 = 120_000_000_000
+
+// Gmail allows 6,000 quota units a minute for each user. Background requests wait for theirs.
+const BURST: u64 = 4000
+const UNITS_PER_SECOND: u64 = 90
+const HISTORY_COST: u64 = 2
+const LIST_COST: u64 = 5
+const GET_COST: u64 = 20
+/// Rate-limited this many times in a row, a load gives up until the next one.
+const STRIKES: u64 = 8
+
+/// One load under way.
+struct Pass {
+    active: bool = false
+    /// The ids have to be listed; otherwise the history alone says what changed.
+    full: bool = false
+    /// The history id to follow is known.
+    based: bool = false
+    /// The history has to be read before anything else.
+    check: bool = false
+    checked: u64 = 0
+    from: str = ""
+    history_page: str = ""
+    /// Labels whose members are still to be listed, to bring the held mails up to date.
+    flags: Vec<str> = []
+    flag_page: str = ""
+    flagged: Map<str, Set<str>> = Map.new()
+    /// The mails held when the pass began, which the lists above say the state of.
+    had: Set<str> = Set.new()
+    listed: Set<str> = Set.new()
+    listed_all: bool = false
+    pruned: bool = false
+    page: str = ""
+    tokens: Vec<str> = []
+    /// Ids to fetch, newest first, and the ones being fetched.
+    todo: Vec<str> = []
+    batch: Vec<str> = []
+    /// Ids the history brought, which arrive as new mail.
+    fresh: Set<str> = Set.new()
+    /// When the newest mail held at the start was sent: anything later is new.
+    newest: u64 = 0
+    /// Nothing was held, so the first page is shown as soon as it is in.
+    first: bool = false
+    /// Gmail has more than the ceiling.
+    capped: bool = false
+    failed: u64 = 0
+    /// The window was told something.
+    said: bool = false
+}
+
+/// What drain holds of the inbox between loads.
+struct Held {
+    mails: Vec<drain.inbox.Mail> = []
+    /// Where the history continues from; empty while the mails are not all in.
+    history: str = ""
+    /// The account the mails are of.
+    owner: str = ""
+    more: bool = false
+    /// Changed since the window last heard.
+    dirty: bool = false
+    /// Archived here, kept in case the archive is undone.
+    shelved: Vec<drain.inbox.Mail> = []
+    /// The history id the window was last told.
+    told: str = ""
+    /// The day the times in the list were worded for.
+    day: i64 = 0
+}
+
+// Rate limits
+
+/// Whether Gmail is asking drain to slow down.
+pub fn rate_limited(status: u64, body: str) -> bool {
+    status == 429 || (status == 403 || status == 0) && (body.contains("ateLimitExceeded") || body.contains("RATE_LIMIT_EXCEEDED"))
+}
+
+fn back_off(mut c: Client) needs { std.sys.Clock } {
+    c.strikes += 1
+    let seconds: u64 = 1
+    for _ in 0..std.num.min(c.strikes, 6) { seconds *= 2 }
+    c.wait_until = std.sys.Clock.now() + seconds * c.beat_ns
+}
+
+/// Leaves the request queued, to be made again later, when Gmail asks for that.
+fn throttled(mut c: Client, r: drain.curl.Response) -> bool needs { std.sys.Clock } {
+    if !rate_limited(r.status, r.body) { return false }
+    back_off(mut c)
+    if c.strikes > STRIKES {
+        c.strikes = 0
+        fail_front(mut c, "Gmail is limiting requests; try again later")
+    }
+    true
+}
+
+fn refill(mut c: Client) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let earned = std.num.min((now - c.refilled) / 1_000_000, 600_000) * UNITS_PER_SECOND / 1000
+    // Left to add up until it is worth a unit.
+    if earned == 0 { return }
+    c.units = std.num.min(c.units + earned, BURST)
+    c.refilled = now
+}
+
+/// Takes `cost` quota units, or says they are not there yet.
+fn afford(mut c: Client, cost: u64) -> bool needs { std.sys.Clock } {
+    if !c.paced { return true }
+    refill(mut c)
+    if c.units < std.num.min(cost, BURST) { return false }
+    c.units -= std.num.min(cost, c.units)
+    true
+}
+
+/// What the user waits for goes at once, and still counts.
+fn spend(mut c: Client, cost: u64) { c.units -= std.num.min(cost, c.units) }
+
+// Steps
+
+fn today() -> i64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    std.time.days_from_civil(std.time.at_offset(now, std.sys.Clock.zone_offset(now) ?? 0).date)
+}
+
+fn start_pass(mut c: Client) needs { std.sys.Clock } {
+    let held = c.held.mails.len()
+    // Room under the ceiling again, after much was archived.
+    let refill = c.held.more && held + 500 <= c.ceiling
+    let full = c.held.history.is_empty() || refill
+    let p = Pass { active: true, full, checked: std.sys.Clock.now(), first: held == 0 }
+    p.from = c.held.history.clone()
+    p.check = !p.from.is_empty()
+    p.based = p.check
+    // The profile's id is only good for a load that starts from it.
+    if !full { c.baseline = "" }
+    if full {
+        p.newest = if held == 0 { std.u64.MAX } else { 0 }
+        for m in c.held.mails {
+            p.had.insert(m.gmail_id.clone())
+            p.newest = std.num.max(p.newest, m.sent_ms)
+        }
+        // With a history to read, only room is being filled.
+        if held > 0 && !p.check {
+            p.flags = ["UNREAD", "STARRED", "IMPORTANT", "CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS"]
+            for id in c.label_ids { p.flags.push(id.clone()) }
+        }
+    }
+    c.pass = p
+}
+
+/// Makes the next request of the load at the front of the queue, or ends it.
+fn sync_step(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    if !c.pass.active {
+        if c.account.is_empty() && !c.held.owner.is_empty() {
+            c.asked_account = false
+            fail_front(mut c, "couldn't check the account")
+            return
+        }
+        start_pass(mut c)
+        if c.pass.full { c.events.push(.Progress("Loading inbox…")) }
+        if c.held.history.is_empty() { tell(mut c) }
+    }
+    if c.pass.full && c.pass.based && !c.pass.from.is_empty() && std.sys.Clock.now() >= c.pass.checked + CHECK_NS { c.pass.check = true }
+    loop {
+        if c.pass.check {
+            if !afford(mut c, HISTORY_COST) { return }
+            curl(mut c, .History, drain.curl.get(history_url(c.pass.from, c.pass.history_page), c.access))
+            return
+        }
+        if c.pass.full && !c.pass.based {
+            if !c.baseline.is_empty() {
+                c.pass.from = std.mem.take(mut c.baseline)
+                c.pass.based = true
+                continue
+            }
+            curl(mut c, .Baseline, drain.curl.get(PROFILE_URL, c.access))
+            return
+        }
+        if c.pass.full && !c.pass.flags.is_empty() {
+            if !afford(mut c, LIST_COST) { return }
+            curl(mut c, .Flags, drain.curl.get(ids_url(c.pass.flags[0], c.pass.flag_page), c.access))
+            return
+        }
+        if c.pass.full && !c.pass.listed_all && !(c.pass.first && !c.pass.todo.is_empty()) {
+            if !afford(mut c, LIST_COST) { return }
+            curl(mut c, .List, drain.curl.get(list_page_url(c.pass.page), c.access))
+            return
+        }
+        if c.pass.full && c.pass.listed_all && !c.pass.pruned {
+            prune(mut c)
+            continue
+        }
+        if !c.pass.todo.is_empty() {
+            fetch_batch(mut c)
+            return
+        }
+        finish_pass(mut c)
+        return
+    }
+}
+
+fn fetch_batch(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let n = std.num.min(if c.pass.first { FIRST_BATCH } else { BATCH }, c.pass.todo.len())
+    if !afford(mut c, n * GET_COST) { return }
+    remove_dir(mut c)
+    if !make_dir(mut c) {
+        fail_front(mut c, "couldn't make a temporary directory")
+        return
+    }
+    c.pass.batch = c.pass.todo.slice(0, n)
+    c.loaded = 0
+    let urls: Vec<str> = []
+    for id in c.pass.batch { urls.push(message_url(id)) }
+    curl(mut c, .Fetch, drain.curl.get_many(urls, c.dir, c.access))
+}
+
+/// Takes in the fetched messages. Unfinished, only the files already whole are taken, so a load
+/// that is stopped does not ask for them again.
+fn take_batch(mut c: Client, finished: bool, code: u8) needs { std.sys.Fs, std.sys.Clock } {
+    let got: Vec<drain.inbox.Mail> = []
+    let done: Set<str> = Set.new()
+    let failed: u64 = 0
+    let ok: u64 = 0
+    let why = ""
+    let expired = false
+    let slow = false
+    for i in 0..c.pass.batch.len() {
+        let id = c.pass.batch[i].clone()
+        let text = std.sys.Fs.read_text(std.path.join(c.dir, "$i.json")) ?? ""
+        if !finished && !complete_json(text) { continue }
+        match try parse_message(text) {
+            .Ok(m) => {
+                ok += 1
+                done.insert(move id)
+                // It can leave the inbox between the list and this call.
+                if m.in_inbox { got.push(row(c, m, 0)) }
+            }
+            .Err(_) => {
+                if rate_limited(error_code(text), text) { slow = true; continue }
+                if !finished && !final_refusal(text) { continue }
+                let status = error_code(text)
+                // Deleted since it was listed.
+                if status == 404 || status == 400 { done.insert(move id); continue }
+                why = error_message(text)
+                if why.contains("authentication") { expired = true }
+                failed += 1
+                done.insert(move id)
+            }
+        }
+    }
+    if finished {
+        remove_dir(mut c)
+        if expired && retry(mut c, 401) { return }
+        if failed > 0 && ok == 0 {
+            fail_front(mut c, if why.is_empty() { drain.curl.failure(code) } else { why.clone() })
+            return
+        }
+        c.pass.batch = []
+    }
+    c.pass.failed += failed
+    if !done.items_view().is_empty() {
+        let left: Vec<str> = []
+        for id in c.pass.todo { if !done.contains(id) { left.push(id.clone()) } }
+        c.pass.todo = left
+    }
+    admit(mut c, move got)
+    if !finished { return }
+    if ok > 0 { c.strikes = 0 }
+    if slow {
+        let r = drain.curl.Response { status: 429 }
+        let _ = throttled(mut c, r)
+    }
+}
+
+/// Puts fetched mails with the held ones and tells the window: the first page and new mail as the
+/// whole list, older ones as an addition.
+priv fn admit(mut c: Client, move got: Vec<drain.inbox.Mail>) needs { std.sys.Clock } {
+    if got.is_empty() { return }
+    let newer: Vec<drain.inbox.Mail> = []
+    let older: Vec<drain.inbox.Mail> = []
+    for m in move got {
+        if c.pass.first || c.pass.fresh.contains(m.gmail_id) || (c.pass.full && m.sent_ms > c.pass.newest) { newer.push(m) }
+        else if c.pass.full { older.push(m) }
+        else { newer.push(m) }
+    }
+    if !newer.is_empty() {
+        hold(mut c, move newer)
+        c.held.dirty = true
+    }
+    let first = c.pass.first
+    c.pass.first = false
+    // Without a full load, the history's mails are told together at the end.
+    if c.held.dirty && (first || c.pass.full) {
+        c.held.more = still_more(c)
+        publish(mut c)
+    }
+    if !older.is_empty() {
+        let mails = older.clone()
+        hold(mut c, move older)
+        c.held.more = still_more(c)
+        c.pass.said = true
+        c.events.push(.Older { mails, more: c.held.more })
+    }
+}
+
+priv fn still_more(c: Client) -> bool {
+    if !c.pass.full { return c.held.more }
+    c.pass.capped || !c.pass.listed_all || !c.pass.todo.is_empty()
+}
+
+/// Adds `mails`, each replacing one held under the same id.
+priv fn hold(mut c: Client, move mails: Vec<drain.inbox.Mail>) {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..c.held.mails.len() { at.insert(c.held.mails[i].gmail_id.clone(), i) }
+    for m in move mails {
+        if at.lookup(m.gmail_id) is .Some(i) {
+            c.held.mails[i] = m
+        } else {
+            at.insert(m.gmail_id.clone(), c.held.mails.len())
+            c.held.mails.push(m)
+        }
+    }
+}
+
+/// The whole inbox as held, newest first, with its times worded for now.
+fn publish(mut c: Client) needs { std.sys.Clock } {
+    c.held.mails.sort_by_key { m => std.u64.MAX - m.sent_ms }
+    let now = std.sys.Clock.wall()
+    let now_offset = std.sys.Clock.zone_offset(now) ?? 0
+    let mails = c.held.mails.clone()
+    for i in 0..mails.len() {
+        mails[i].id = i + 1
+        if mails[i].sent_ms > 0 {
+            let sent = std.time.Timestamp { ns: std.num.min(mails[i].sent_ms, 9_000_000_000_000).to_i64() * 1_000_000 }
+            let offset = std.sys.Clock.zone_offset(sent) ?? now_offset
+            mails[i].when = when_label(std.time.at_offset(sent, offset), std.time.at_offset(now, now_offset))
+        }
+    }
+    c.held.dirty = false
+    c.held.day = today()
+    c.pass.said = true
+    c.events.push(.Loaded { mails, more: c.held.more })
+}
+
+/// Tells the window the history id to save, when it changed.
+fn tell(mut c: Client) {
+    if c.held.history == c.held.told { return }
+    c.held.told = c.held.history.clone()
+    c.events.push(.Synced { history: c.held.history.clone(), account: c.held.owner.clone() })
+}
+
+/// The listing is done: drops what is no longer in the inbox and brings the rest up to date.
+priv fn prune(mut c: Client) needs { std.sys.Clock } {
+    c.pass.pruned = true
+    let kept: Vec<drain.inbox.Mail> = []
+    let flags = !c.pass.flagged.keys_view().is_empty()
+    let before = std.mem.take(mut c.held.mails)
+    for held in move before {
+        let m = held
+        if !c.pass.listed.contains(m.gmail_id) {
+            c.held.dirty = true
+            continue
+        }
+        if flags && c.pass.had.contains(m.gmail_id) && reflag(c, mut m) { c.held.dirty = true }
+        kept.push(m)
+    }
+    c.held.mails = kept
+    let more = still_more(c)
+    if more != c.held.more { c.held.dirty = true }
+    c.held.more = more
+    // With nothing held there is nothing to say until the first page is in.
+    if c.held.dirty && !c.pass.first { publish(mut c) }
+}
+
+priv fn member(c: Client, label: str, id: str) -> bool {
+    if c.pass.flagged.get_view(label) is .Some(ids) { ids.contains(id) } else { false }
+}
+
+priv fn holds_all(names: Vec<str>, wanted: Vec<str>) -> bool {
+    for n in wanted { if !names.contains(n) { return false } }
+    true
+}
+
+/// Sets `m`'s marks and labels from the listed members of each. Returns whether any changed.
+priv fn reflag(c: Client, mut m: drain.inbox.Mail) -> bool {
+    let unread = member(c, "UNREAD", m.gmail_id)
+    let starred = member(c, "STARRED", m.gmail_id)
+    let important = member(c, "IMPORTANT", m.gmail_id)
+    let categories: Vec<str> = []
+    for name in ["CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS"] {
+        if member(c, name, m.gmail_id) { categories.push(name.clone()) }
+    }
+    // Labels drain doesn't know of were not listed, so they stay as they are.
+    let labels: Vec<str> = []
+    for id in m.labels { if !c.label_ids.contains(id) { labels.push(id.clone()) } }
+    for id in c.label_ids { if member(c, id, m.gmail_id) { labels.push(id.clone()) } }
+    let same_labels = labels.len() == m.labels.len() && holds_all(m.labels, labels)
+    let changed = unread != m.unread || starred != m.starred || important != m.important || !same_labels || categories.len() != m.gmail_categories.len()
+    m.unread = unread
+    m.starred = starred
+    m.important = important
+    m.gmail_categories = categories
+    m.labels = labels
+    m.later = !c.later.is_empty() && m.labels.contains(c.later)
+    changed
+}
+
+priv fn finish_pass(mut c: Client) needs { std.sys.Clock } {
+    if c.pass.failed == 0 { c.held.history = c.pass.from.clone() }
+    else {
+        if c.pass.full { c.held.history = "" }
+        c.events.push(.Warning("${c.pass.failed} messages couldn't be loaded"))
+    }
+    if c.pass.full {
+        let more = c.pass.capped
+        if more != c.held.more { c.held.dirty = true }
+        c.held.more = more
+    }
+    // New mail piles up between full loads; the oldest past the ceiling go.
+    if c.held.mails.len() > c.ceiling + 500 {
+        c.held.mails.sort_by_key { m => std.u64.MAX - m.sent_ms }
+        c.held.mails = c.held.mails.slice(0, c.ceiling)
+        c.held.more = true
+        c.held.dirty = true
+    }
+    // "09:41" becomes "Yesterday" overnight.
+    if c.held.day != today() && !c.held.mails.is_empty() { c.held.dirty = true }
+    // A first load of an empty inbox still has to say so.
+    if c.held.dirty || (c.pass.full && c.pass.first) { publish(mut c) }
+    if !c.pass.said { c.events.push(.Unchanged) }
+    tell(mut c)
+    c.strikes = 0
+    pop(mut c)
+    want_labels(mut c)
+}
+
+// Replies
+
+fn listed_inbox(mut c: Client, r: drain.curl.Response, done: drain.job.Done) needs { std.sys.Clock } {
+    if throttled(mut c, r) { return }
+    if r.status != 200 {
+        fail_front(mut c, refusal(done, r))
+        return
+    }
+    let parsed = try parse_list(r.body)
+    let .Ok(page) = move parsed else {
+        fail_front(mut c, "unreadable reply from Gmail")
+        return
+    }
+    c.strikes = 0
+    let held: Set<str> = Set.new()
+    for m in c.held.mails { held.insert(m.gmail_id.clone()) }
+    for id in c.pass.todo { held.insert(id.clone()) }
+    let count = c.pass.listed.len()
+    let over = for id in page.ids {
+        if c.pass.listed.contains(id) { continue }
+        if count == c.ceiling { break true }
+        c.pass.listed.insert(id.clone())
+        count += 1
+        if !held.contains(id) && !c.pass.fresh.contains(id) { c.pass.todo.push(id.clone()) }
+    } else { false }
+    if over || (count >= c.ceiling && page.more) {
+        c.pass.capped = true
+        c.pass.listed_all = true
+    } else if !page.more {
+        c.pass.listed_all = true
+    } else if c.pass.tokens.contains(page.next_page_token) {
+        fail_front(mut c, "Gmail repeated an inbox page token")
+    } else {
+        c.pass.page = page.next_page_token.clone()
+        c.pass.tokens.push(page.next_page_token.clone())
+    }
+}
+
+fn flags_listed(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) || throttled(mut c, r) { return }
+    if r.status != 200 {
+        fail_front(mut c, refusal(done, r))
+        return
+    }
+    let parsed = try parse_list(r.body)
+    let .Ok(page) = move parsed else {
+        fail_front(mut c, "unreadable reply from Gmail")
+        return
+    }
+    if c.pass.flags.is_empty() { return }
+    c.strikes = 0
+    let label = c.pass.flags[0].clone()
+    let ids: Set<str> = c.pass.flagged.remove(label) ?? Set.new()
+    for id in page.ids { ids.insert(id.clone()) }
+    let count = ids.len()
+    c.pass.flagged.insert(label, move ids)
+    // Members past the ceiling's worth can't be among the mails held.
+    if page.more && count < c.ceiling && page.next_page_token != c.pass.flag_page {
+        c.pass.flag_page = page.next_page_token.clone()
+    } else {
+        c.pass.flag_page = ""
+        let _ = (try c.pass.flags.remove(0)).is_ok()
+    }
+}
+
+/// The profile's history id, to follow from before the ids are listed.
+fn baselined(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) || throttled(mut c, r) { return }
+    // Without one the next load lists the ids again.
+    if r.status == 200 {
+        if (try parse_history_id(r.body)) is .Ok(id) { c.pass.from = id.clone() }
+    }
+    c.pass.based = true
+}
+
+fn history_read(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) || throttled(mut c, r) { return }
+    if r.status == 404 {
+        // Too old, or unknown: list the ids again.
+        c.held.history = ""
+        c.pass = Pass {}
+        return
+    }
+    if r.status != 200 {
+        fail_front(mut c, refusal(done, r))
+        return
+    }
+    let parsed = try parse_history(r.body)
+    let .Ok(page) = move parsed else {
+        fail_front(mut c, "unreadable reply from Gmail")
+        return
+    }
+    c.strikes = 0
+    replay(mut c, page.changes)
+    if !page.next_page_token.is_empty() && page.next_page_token != c.pass.history_page {
+        c.pass.history_page = page.next_page_token.clone()
+        return
+    }
+    c.pass.history_page = ""
+    if !page.history_id.is_empty() { c.pass.from = page.history_id.clone() }
+    c.pass.check = false
+    c.pass.checked = std.sys.Clock.now()
+}
+
+/// Marks or unmarks one held mail with a label.
+priv fn relabel(c: Client, mut m: drain.inbox.Mail, name: str, on: bool) {
+    if name == "UNREAD" { m.unread = on }
+    else if name == "STARRED" { m.starred = on }
+    else if name == "IMPORTANT" { m.important = on }
+    else if name.starts_with("CATEGORY_") { toggle(mut m.gmail_categories, name, on) }
+    else if !drain.labels.system(name) && drain.labels.valid_id(name) {
+        toggle(mut m.labels, name, on)
+        m.later = !c.later.is_empty() && m.labels.contains(c.later)
+    }
+}
+
+priv fn toggle(mut names: Vec<str>, name: str, on: bool) {
+    if on {
+        if !names.contains(name) { names.push(name.clone()) }
+    } else {
+        let kept: Vec<str> = []
+        for n in names { if n != name { kept.push(n.clone()) } }
+        names = kept
+    }
+}
+
+/// Applies what happened to the held mails, and notes the ones now in the inbox to be fetched.
+/// Replaying the same changes again does no harm.
+priv fn replay(mut c: Client, changes: Vec<HistoryChange>) {
+    if changes.is_empty() { return }
+    let at: Map<str, u64> = Map.new()
+    for i in 0..c.held.mails.len() { at.insert(c.held.mails[i].gmail_id.clone(), i) }
+    let gone: Set<str> = Set.new()
+    let wanted: Vec<str> = []
+    let want: Set<str> = Set.new()
+    let left: Set<str> = Set.new()
+    for h in changes {
+        let inbox = h.labels.contains("INBOX")
+        let held = at.lookup(h.id)
+        match h.kind {
+            .Added => {
+                if inbox && held.is_none() && want.insert(h.id.clone()) { wanted.push(h.id.clone()) }
+            }
+            .Deleted => {
+                gone.insert(h.id.clone())
+                left.insert(h.id.clone())
+                let _ = want.remove(h.id)
+            }
+            .Labelled | .Unlabelled => {
+                let on = h.kind == .Labelled
+                if held is .Some(i) {
+                    if inbox {
+                        if on { let _ = gone.remove(h.id); let _ = left.remove(h.id) }
+                        else { gone.insert(h.id.clone()); left.insert(h.id.clone()) }
+                    }
+                    for name in h.labels {
+                        let m = c.held.mails[i].clone()
+                        relabel(c, mut m, name, on)
+                        c.held.mails[i] = m
+                    }
+                    c.held.dirty = true
+                } else if inbox {
+                    if on {
+                        let _ = left.remove(h.id)
+                        if want.insert(h.id.clone()) { wanted.push(h.id.clone()) }
+                    } else {
+                        left.insert(h.id.clone())
+                        let _ = want.remove(h.id)
+                    }
+                }
+            }
+        }
+    }
+    if !gone.items_view().is_empty() {
+        let kept: Vec<drain.inbox.Mail> = []
+        let before = std.mem.take(mut c.held.mails)
+        for m in move before {
+            if gone.contains(m.gmail_id) { c.held.dirty = true } else { kept.push(m) }
+        }
+        c.held.mails = kept
+    }
+    for id in left.items_view() {
+        let _ = c.pass.listed.remove(id)
+        let _ = c.pass.fresh.remove(id)
+    }
+    if !left.items_view().is_empty() { relist(mut c) }
+    let todo: Vec<str> = []
+    let queued: Set<str> = Set.new()
+    for id in wanted {
+        if !want.contains(id) || !valid_id(id) { continue }
+        c.pass.fresh.insert(id.clone())
+        c.pass.listed.insert(id.clone())
+        queued.insert(id.clone())
+        todo.push(id.clone())
+    }
+    for id in c.pass.todo { if !left.contains(id) && !queued.contains(id) { todo.push(id.clone()) } }
+    c.pass.todo = todo
+}
+
+/// Mails left the inbox while its ids were being listed: the pages have moved, so one could be
+/// stepped over. The pages are listed again; what is listed or held is not fetched again.
+priv fn relist(mut c: Client) {
+    if c.pass.listed_all { return }
+    c.pass.page = ""
+    c.pass.tokens = []
+}
+
+/// Gmail took a change drain made: the held mails follow, so a list told before the history says
+/// the same does not take it back.
+fn settle(mut c: Client, change: drain.mail.Change) {
+    let ids: Set<str> = Set.new()
+    for id in change.ids { ids.insert(id.clone()) }
+    match change.action {
+        .Archive => {
+            let kept: Vec<drain.inbox.Mail> = []
+            let before = std.mem.take(mut c.held.mails)
+            for m in move before {
+                if ids.contains(m.gmail_id) { c.held.shelved.push(m) } else { kept.push(m) }
+            }
+            c.held.mails = kept
+            let todo: Vec<str> = []
+            for id in c.pass.todo { if !ids.contains(id) { todo.push(id.clone()) } }
+            c.pass.todo = todo
+            for id in change.ids { let _ = c.pass.listed.remove(id) }
+            relist(mut c)
+        }
+        .Unarchive => {
+            let back: Vec<drain.inbox.Mail> = []
+            let rest: Vec<drain.inbox.Mail> = []
+            let shelved = std.mem.take(mut c.held.shelved)
+            for m in move shelved {
+                if ids.contains(m.gmail_id) { c.pass.listed.insert(m.gmail_id.clone()); back.push(m) } else { rest.push(m) }
+            }
+            c.held.shelved = rest
+            hold(mut c, move back)
+        }
+        .MarkRead | .MarkUnread | .Later | .Unlater => {
+            let name = if change.action == .MarkRead || change.action == .MarkUnread { "UNREAD" } else { c.later.clone() }
+            let on = change.action == .MarkUnread || change.action == .Later
+            if name.is_empty() { return }
+            for i in 0..c.held.mails.len() {
+                if !ids.contains(c.held.mails[i].gmail_id) { continue }
+                let m = c.held.mails[i].clone()
+                relabel(c, mut m, name, on)
+                c.held.mails[i] = m
+            }
+            if c.pass.flagged.remove(name) is .Some(found) {
+                let members = found
+                for id in change.ids {
+                    if on { members.insert(id.clone()) } else { let _ = members.remove(id) }
+                }
+                c.pass.flagged.insert(name.clone(), move members)
+            }
+        }
+    }
+}
+
+/// The mails are no longer wanted: another account, or signed out.
+fn forget_held(mut c: Client) {
+    c.held = Held {}
+    c.pass = Pass {}
+    c.baseline = ""
+}

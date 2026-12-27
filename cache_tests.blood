@@ -6,7 +6,7 @@ priv fn mail(id: str) -> drain.inbox.Mail {
 }
 
 test "what is written reads back, with times worded for now" {
-    let text = encode([mail("a1")], true, [drain.labels.Label { id: "Label_1", name: "Receipts" }])
+    let text = encode([mail("a1")], true, [drain.labels.Label { id: "Label_1", name: "Receipts" }], "", "")
     let now = std.time.Timestamp { ns: 1798365600000000000 }
     let .Some(saved) = decode(text, now, 0) else { assert false; return }
     assert saved.more && saved.mails.len() == 1
@@ -22,8 +22,8 @@ test "the file is private, replaced whole, and can be removed" {
     provide { std.sys.Host } {
         let dir = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "drain-cache-test-${std.sys.Clock.now()}")
         let file = drain.cache.path("", dir)
-        save(file, encode([mail("a1")], false, []))?
-        save(file, encode([mail("b2")], false, []))?
+        save(file, encode([mail("a1")], false, [], "", ""))?
+        save(file, encode([mail("b2")], false, [], "", ""))?
         assert std.sys.Fs.stat(file)?.mode & 511 == 384
         assert std.sys.Fs.stat(std.path.parent(file)?)?.mode & 511 == 448
         assert !std.sys.Fs.exists("$file.new")?

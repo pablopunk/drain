@@ -150,7 +150,7 @@ priv fn keep_cache(mut s: State, path: str) needs { std.sys.Fs, std.sys.Process 
         drain.cache.remove(path)
     } else if s.cache_stale && s.screen == .Inbox {
         // A cache that can't be written only means a slower start next time.
-        let _ = (try drain.cache.save(path, drain.cache.encode(s.inbox.known(), s.more, s.labels))).is_ok()
+        let _ = (try drain.cache.save(path, drain.cache.encode(s.inbox.known(), s.more, s.labels, s.history, s.history_account))).is_ok()
     }
     s.cache_forget = false
     s.cache_stale = false
@@ -220,7 +220,10 @@ pub fn main() -> u8 {
             state.screen = .Checking
             state.requests.push(.Start)
             // The last-known inbox goes up with the first frame; the sync follows.
-            if drain.cache.load(cache) is .Some(saved) { show_cached(mut state, saved) }
+            if drain.cache.load(cache) is .Some(saved) {
+                state.requests.push(drain.cache.resume(saved))
+                show_cached(mut state, saved)
+            }
         }
         let reduce = std.sys.Env.var("DRAIN_REDUCE_MOTION") ?? ""
         state.anim.on = drain.anim.wanted(reduce, reduce.is_empty() && drain.anim.system_reduces())

@@ -418,3 +418,32 @@ test "an older cache keeps the mails in the category it named" {
         assert !ai.cache.contains(ai.key_for(box.mails[0], 0))
     }
 }
+
+test "only the first 100 mails are ever asked about, however long the inbox is" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-limit")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let server = mock()?
+        defer std.sys.Net.close_quiet(move server)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        n.decisions_url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/api/v1/decisions"
+        n.key = "sk-or-v1-feedface"
+        let ai = Ai { connected: true }
+        ai.set_config(receipts(true))
+        let ids: Vec<str> = []
+        for i in 0..SORT_LIMIT + 50 { ids.push("18c$i") }
+        let box = gmail_inbox(ids)
+        let _ = pump(mut n, mut ai, box)
+        assert ai.pending == SORT_LIMIT
+        // Once those are answered, the rest are left alone.
+        for i in 0..SORT_LIMIT {
+            let key = ai.key_for(box.mails[i], 0)
+            ai.cache.insert(move key, 0.9)
+        }
+        let flying = n.in_flight()
+        let _ = pump(mut n, mut ai, box)
+        assert ai.pending == 0
+        assert n.in_flight() <= flying
+    }
+}

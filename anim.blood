@@ -170,9 +170,11 @@ pub fn capture(s: drain.State) -> Frame {
     }
 }
 
-priv fn has_id(rows: Vec<drain.inbox.Mail>, id: u64) -> bool {
-    for m in rows { if m.id == id { return true } }
-    false
+/// The rows' ids, for lists too long to search row by row.
+priv fn ids_of(rows: Vec<drain.inbox.Mail>) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    for m in rows { out.insert(m.id) }
+    out
 }
 
 priv fn index_of(ids: Vec<u64>, id: u64) -> Option<u64> {
@@ -201,8 +203,10 @@ pub fn observe(mut s: drain.State, move before: Frame, direct: bool) {
     let removed: u64 = 0
     let added: u64 = 0
     if tracking {
-        for m in before.rows { if !has_id(after.rows, m.id) { removed += 1 } }
-        for m in after.rows { if !has_id(before.rows, m.id) { added += 1 } }
+        let had = ids_of(before.rows)
+        let has = ids_of(after.rows)
+        for m in before.rows { if !has.contains(m.id) { removed += 1 } }
+        for m in after.rows { if !had.contains(m.id) { added += 1 } }
     }
     if tracking && (removed > 0 || added > 0) {
         // The news row's mails landing is the one arrival worth a pulse.
@@ -217,14 +221,14 @@ pub fn observe(mut s: drain.State, move before: Frame, direct: bool) {
     }
 
     // Ticks.
+    let ticked: Set<u64> = Set.new()
+    for old in before.rows { if old.selected { ticked.insert(old.id) } }
     for m in after.rows {
         if !m.selected {
             let _ = s.anim.picked.remove(m.id)
             continue
         }
-        let was = false
-        for old in before.rows { if old.id == m.id && old.selected { was = true } }
-        if !was && tracking {
+        if !ticked.contains(m.id) && tracking {
             s.anim.picked.insert(m.id, now)
             start_of(mut s.anim, now + PICK_NS, mut started)
         }
@@ -337,6 +341,7 @@ priv fn sweep_done(mut a: Anim, now: u64) {
 priv fn drawn_order(live: Vec<drain.inbox.Mail>, gone: Vec<Gone>) -> Vec<u64> {
     let out: Vec<u64> = []
     for m in live { out.push(m.id) }
+    // `gone` is short: only the rows a recent change took.
     for g in gone {
         let at: u64 = 0
         if g.prev is .Some(p) {
@@ -352,22 +357,24 @@ priv fn drawn_order(live: Vec<drain.inbox.Mail>, gone: Vec<Gone>) -> Vec<u64> {
 priv fn reshape(mut a: Anim, before: Vec<drain.inbox.Mail>, after: Vec<drain.inbox.Mail>, flash: bool) {
     let now = a.now
     let old = drawn_order(before, a.gone)
+    let had = ids_of(before)
+    let has = ids_of(after)
+    let row: Map<u64, u64> = Map.new()
+    for i in 0..before.len() { row.insert(before[i].id, i) }
     let kept: Vec<Gone> = []
     let above: Option<u64> = .None
     let leaving: u64 = 0
     for id in old {
-        if has_id(after, id) {
+        if has.contains(id) {
             above = .Some(id)
             continue
         }
-        if has_id(before, id) {
-            for m in before {
-                if m.id != id { continue }
+        if had.contains(id) {
+            if row.lookup(id) is .Some(i) {
                 let from_k = if a.entering.lookup(id) is .Some(e) { enter_k(e, now) } else { 1.0 }
                 let start = now + std.num.min(leaving * STAGGER_NS, STAGGER_MAX_NS)
-                kept.push(Gone { mail: m.clone(), prev: above, start, from_k })
+                kept.push(Gone { mail: before[i].clone(), prev: above, start, from_k })
                 leaving += 1
-                break
             }
             let _ = a.entering.remove(id)
             above = .Some(id)
@@ -382,7 +389,7 @@ priv fn reshape(mut a: Anim, before: Vec<drain.inbox.Mail>, after: Vec<drain.inb
     }
     let arriving: u64 = 0
     for m in after {
-        if has_id(before, m.id) { continue }
+        if had.contains(m.id) { continue }
         let from_k: f32 = 0.0
         for g in a.gone { if g.mail.id == m.id { from_k = gone_pose(g, now).k } }
         let start = now + std.num.min(arriving * STAGGER_NS, STAGGER_MAX_NS)

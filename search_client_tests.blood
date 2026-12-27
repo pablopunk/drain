@@ -326,8 +326,8 @@ test "a search goes ahead of a running refresh, but behind an archive" {
         finish_search(mut r)
         assert at(r.fake, "batchModify") < at(r.fake, "&q=invoice")
         assert r.s.search.mails.len() == 6
-        // The refresh was stopped, then done after the search.
-        assert asked(r.fake, "labelIds=INBOX") == 2
+        // The refresh was stopped, then finished after the search without listing again.
+        assert asked(r.fake, "labelIds=INBOX") == 1 && r.s.inbox.incoming.len() + r.s.inbox.len() >= 100
         close(move r)
     }
 }

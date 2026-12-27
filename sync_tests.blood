@@ -118,7 +118,7 @@ test "what is saved holds the archive and the waiting mails, and sign-out forget
     let s = cached()
     apply_event(mut s, .Loaded { mails: listing(["x", "a", "b", "c"]), more: false })
     press(mut w, mut s, char('e'), ui.Mods {})
-    let saved = drain.cache.encode(s.inbox.known(), s.more, s.labels)
+    let saved = drain.cache.encode(s.inbox.known(), s.more, s.labels, "", "")
     let .Some(back) = drain.cache.decode(saved, std.time.Timestamp { ns: 0 }, 0) else { assert false; return }
     assert back.mails.len() == 3 && back.mails[0].gmail_id == "x"
     apply_event(mut s, .Applied)
@@ -132,4 +132,18 @@ test "Ctrl+R refreshes an empty Gmail inbox and coalesces repeated requests" {
     press(mut w, mut s, char('r'), ui.Mods { cmd: true })
     press(mut w, mut s, char('r'), ui.Mods { cmd: true })
     assert s.syncing && s.requests.len() == 1 && s.requests[0] is .Load
+}
+
+
+test "older mails fill in below without moving the cursor, and leave pending archives out" {
+    let w = scene()
+    let s = cached()
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, char('e'), ui.Mods {})
+    let at = s.inbox.mails[s.inbox.cursor].gmail_id.clone()
+    let older = listing(["b", "d", "e"])
+    older[2].unread = false
+    apply_event(mut s, .Older { mails: older, more: true })
+    assert ids(s) == "acde" && s.more && s.inbox.mails[s.inbox.cursor].gmail_id == at
+    assert s.inbox.incoming.is_empty()
 }

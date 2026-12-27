@@ -230,15 +230,11 @@ test "a loaded inbox replaces the loading screen" {
     press(mut w, mut s, char('a'), ui.Mods { cmd: true })
     press(mut w, mut s, char('e'), ui.Mods {})
     assert s.inbox.is_empty()
-    // Loading more waits for the archive to be saved.
+    // Loading more keeps the list on screen; the change still goes first.
     press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
-    assert s.screen == .Inbox
-    let _ = outgoing(mut s)
-    apply_event(mut s, .Applied)
-    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
-    assert s.screen == .Loading
+    assert s.screen == .Inbox && s.syncing
     let asked = outgoing(mut s)
-    assert asked.len() == 1 && asked[0] is .Load
+    assert asked.len() == 2 && asked[0] is .Load && asked[1] is .Apply(_)
 }
 
 test "a failed load can be tried again" {
