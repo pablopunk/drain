@@ -1,0 +1,10 @@
+namespace drain.attachments
+
+test "attachment names cannot contain paths, controls or hidden names" {
+    assert safe_filename("../../invoice.pdf") == "_.._invoice.pdf"
+    assert safe_filename(".profile") == "profile"
+    assert safe_filename("..") == "attachment"
+    assert safe_filename(" report\n.pdf ") == "report_.pdf"
+    assert safe_filename("a\\b.pdf") == "a_b.pdf"
+    assert safe_filename("") == "attachment"
+}

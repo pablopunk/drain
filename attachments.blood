@@ -1,0 +1,23 @@
+namespace drain.attachments
+
+/// Reduce an untrusted attachment name to a single, visible ASCII file name. Path separators,
+/// controls and non-ASCII bytes are replaced so names cannot escape the destination or conceal
+/// their extension with direction controls. The caller must still create files exclusively.
+pub fn safe_filename(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        if out.len() >= 180 { break }
+        let c = name.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ' ' {
+            out.push(name[i..i + 1])
+        } else {
+            out.push("_")
+        }
+    }
+    let trimmed = out.trim()
+    // Leading dots can create hidden files or the special names . and ...
+    let start: u64 = 0
+    while start < trimmed.len() && trimmed.byte(start) == '.' { start += 1 }
+    let result = trimmed[start..].trim()
+    if result.is_empty() { "attachment" } else { result }
+}
