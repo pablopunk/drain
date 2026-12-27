@@ -175,6 +175,8 @@ pub fn main() -> u8 {
         let gmail = drain.gmail.Client.new(home)
         let html_job: Option<drain.job.Job> = .None
         let html_key = ""
+        let refresh_interval: u64 = 120_000_000_000
+        let refresh_at = std.sys.Clock.now() + refresh_interval
         while r.next(
             mut state,
             { _, mut sh => sh.window(ui.app.MAIN, "drain", 960.0, 720.0) },
@@ -246,6 +248,11 @@ pub fn main() -> u8 {
                 }
             }
             if !offline {
+                let now = std.sys.Clock.now()
+                if now >= refresh_at && !gmail.busy() && refresh_inbox(mut state) {
+                    r.invalidate_all()
+                }
+                for request in state.requests { if request is .Load { refresh_at = now + refresh_interval; break } }
                 if exchange(mut state, mut gmail) { r.invalidate_all() }
                 // The list changed: senders not seen until now need their icons.
                 if state.cache_stale {

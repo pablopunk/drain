@@ -34,7 +34,7 @@ pub enum Msg {
     Open, OpenHtml, Help, Close, Quit
     AttachmentNext, AttachmentAt(u64), AttachmentOpen, AttachmentSave
     Ai(drain.ai.Msg)
-    SignIn, CancelSignIn, SignOut, Reload
+    SignIn, CancelSignIn, SignOut, Reload, RefreshInbox
     // The mouse. Rows are positions in the list.
     OpenAt(u64), ToggleAt(u64), RangeTo(u64)
     /// A press on a checkbox, and the drag from it over other rows.
@@ -494,6 +494,10 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         open_palette(mut s, mut cmds)
         return
     }
+    if msg == .RefreshInbox {
+        let _ = refresh_inbox(mut s)
+        return
+    }
     if !s.help && (msg == .AttachmentNext || msg == .AttachmentOpen || msg == .AttachmentSave || (msg is .AttachmentAt(_))) {
         attachment_action(mut s, msg)
         return
@@ -718,10 +722,7 @@ priv fn act(mut s: State, msg: Msg) {
                 let _ = refilter(mut s)
                 reveal(mut s)
             } else if s.sync_failed {
-                s.sync_failed = false
-                s.syncing = true
-                s.alert = ""
-                s.requests.push(.Load)
+                let _ = refresh_inbox(mut s)
             }
         }
         .Archive => {
@@ -1424,4 +1425,14 @@ priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
         }
       }
     }
+}
+
+/// Keep the current inbox visible while asking Gmail for a fresh snapshot.
+pub fn refresh_inbox(mut s: State) -> bool {
+    if !s.live || s.screen != .Inbox || s.syncing { return false }
+    s.sync_failed = false
+    s.syncing = true
+    s.alert = ""
+    s.requests.push(.Load)
+    true
 }

@@ -32,6 +32,7 @@ priv fn ids(s: State) -> str {
 
 test "a cached inbox shows at once, and signing in or loading never hides it" {
     let s = cached()
+    s.live = true
     assert s.screen == .Inbox && s.syncing && ids(s) == "abc"
     apply_event(mut s, .SignedIn)
     apply_event(mut s, .Progress("Loading 1 of 3…"))
@@ -124,4 +125,12 @@ test "what is saved holds the archive and the waiting mails, and sign-out forget
     apply_event(mut s, .Applied)
     press(mut w, mut s, char('O'), ui.Mods { cmd: true, shift: true })
     assert s.screen == .SignIn && s.cache_forget
+}
+
+test "Ctrl+R refreshes an empty Gmail inbox and coalesces repeated requests" {
+    let w = scene()
+    let s = State { inbox: drain.inbox.Inbox.new([]), live: true }
+    press(mut w, mut s, char('r'), ui.Mods { cmd: true })
+    press(mut w, mut s, char('r'), ui.Mods { cmd: true })
+    assert s.syncing && s.requests.len() == 1 && s.requests[0] is .Load
 }
