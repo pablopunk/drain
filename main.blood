@@ -145,8 +145,8 @@ pub fn main() -> u8 {
         let cache = drain.cache.path(home, std.sys.Env.var("XDG_CACHE_HOME") ?? "")
         let net = drain.ai.Net.system(home)
         defer drain.ai.Net.close(move net)
-        drain.ai.load(mut net, mut state.ai)
         if !offline {
+            drain.ai.load(mut net, mut state.ai)
             state.live = true
             state.screen = .Checking
             state.requests.push(.Start)

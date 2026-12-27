@@ -548,6 +548,10 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.screen == .Loading && s.load_failed { reload(mut s) }
         }
         .Ai(m) => {
+            if s.demo && m == .Connect {
+                s.alert = "AI connections are disabled in the demo inbox"
+                return
+            }
             if s.screen == .Inbox {
                 s.reading = false
                 drain.ai.update(mut s.ai, mut s.inbox, m.clone(), mut cmds)
