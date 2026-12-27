@@ -422,6 +422,7 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
         .Loading => { if s.load_failed { out.push(entry(.Reload, [plain(ui.KeyIn.Enter)], "enter", "try again", 1, "", "")) } }
         .Checking => {}
     }
+    if s.screen == .Inbox && !s.save_error.is_empty() { out.push(entry(.RetrySave, [ctrl('s')], "ctrl+s", "retry save", 1, "ctrl+s", "retry saving changes")) }
     out.push(quit(if s.screen != .Inbox { 1 } else { 7 }))
     if s.demo && s.live { out.push(entry(.LeaveSample, [ctrl('g')], "ctrl+g", "return to sign in", 1, "", "")) }
     if s.live && !s.demo && s.screen != .SignIn { out.push(sign_out()) }

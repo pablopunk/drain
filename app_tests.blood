@@ -176,20 +176,23 @@ test "changes go out one at a time, after the last one is answered" {
     assert s.inbox.len() == 1
 }
 
-test "a failed save reverts the list and says so" {
+test "failed saves wait for retry and retain later changes" {
     let w = scene()
     let s = remote_state()
     press(mut w, mut s, char('e'), ui.Mods {})
-    let _ = outgoing(mut s)
-    apply_event(mut s, .ApplyFailed("Gmail said 500"))
-    assert s.inbox.len() == 3
-    assert s.alert == "Not saved, change reverted: Gmail said 500"
-    assert s.note.is_empty()
-    assert outgoing(mut s).is_empty()
-    // The next action clears the message.
+    let first = outgoing(mut s)
+    assert sends_apply(first, .Archive)
     press(mut w, mut s, char('r'), ui.Mods {})
-    assert s.alert.is_empty()
+    apply_event(mut s, .ApplyFailed("Gmail said 500"))
+    assert s.inbox.len() == 2 && s.inbox.unsaved_count() == 2
+    assert s.save_error == "Gmail said 500"
+    assert outgoing(mut s).is_empty()
+    press(mut w, mut s, char('s'), ui.Mods { cmd: true })
+    assert sends_apply(outgoing(mut s), .Archive)
+    apply_event(mut s, .Applied)
     assert sends_apply(outgoing(mut s), .MarkRead)
+    apply_event(mut s, .Applied)
+    assert s.inbox.unsaved_count() == 0
 }
 
 test "enter on the sign-in screen starts signing in and escape cancels" {

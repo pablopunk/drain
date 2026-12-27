@@ -41,7 +41,7 @@ pub enum Msg {
     Open, OpenHtml, Help, Close, Quit
     AttachmentNext, AttachmentAt(u64), AttachmentOpen, AttachmentSave
     Ai(drain.ai.Msg)
-    SignIn, CancelSignIn, SignOut, TrySample, LeaveSample, Reload, RefreshInbox
+    SignIn, CancelSignIn, SignOut, TrySample, LeaveSample, Reload, RefreshInbox, RetrySave
     // The mouse. Rows are positions in the list.
     OpenAt(u64), ToggleAt(u64), RangeTo(u64)
     /// A press on a checkbox, and the drag from it over other rows.
@@ -126,6 +126,7 @@ pub struct State {
     pub more: bool = false
     /// A change is on its way to the provider; the next one waits for the answer.
     pub saving: bool = false
+    pub save_error: str = ""
     pub account: str = ""
     pub followups: Vec<drain.followup.Entry> = []
     pub followups_dirty: bool = false
@@ -305,7 +306,7 @@ priv fn clamp_scroll(mut s: State) {
 pub fn outgoing(mut s: State) -> Vec<drain.mail.Request> {
     let out = std.mem.take(mut s.requests)
     if s.demo && s.live { return [] }
-    if !s.saving && s.inbox.next_change() is .Some(change) {
+    if !s.saving && s.save_error.is_empty() && s.inbox.next_change() is .Some(change) {
         out.push(.Apply(change.clone()))
         s.saving = true
     }
@@ -384,12 +385,8 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             s.saving = false
         }
         .ApplyFailed(why) => {
-            let n = s.inbox.revert()
             s.saving = false
-            s.note = ""
-            if s.inbox.is_empty() { s.reading = false }
-            s.cache_stale = true
-            s.alert = if n > 1 { "Not saved, ${count(n, "change")} reverted: $why" } else { "Not saved, change reverted: $why" }
+            s.save_error = why.clone()
         }
         .Message(m) => {
             if s.reader_id == m.id {
@@ -521,6 +518,10 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if msg == .Palette {
         open_palette(mut s, mut cmds)
+        return
+    }
+    if msg == .RetrySave {
+        s.save_error = ""
         return
     }
     if msg == .RefreshInbox {
@@ -969,7 +970,9 @@ priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
     let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
     let accent = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
     let line = footer_cells(w)
-    let note = if !s.alert.is_empty() {
+    let note = if !s.save_error.is_empty() {
+        "Not saved: ${s.save_error} — ctrl+s retry"
+    } else if !s.alert.is_empty() {
         s.alert.clone()
     } else if s.screen == .Inbox && s.inbox.can_undo() && !s.note.is_empty() {
         s.note.clone()
@@ -989,7 +992,7 @@ priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
         if !note.is_empty() {
             let note = fit(note, room)
             used = note.len() + 3
-            v.text("note", note, if !s.alert.is_empty() { accent } else if s.syncing { muted } else { text })
+            v.text("note", note, if !s.alert.is_empty() || !s.save_error.is_empty() { accent } else if s.syncing { muted } else { text })
         }
         if !ai_note.is_empty() { v.text("ai", fit(ai_note, if room > used { room - used } else { 0 }), muted) }
         v.space()
