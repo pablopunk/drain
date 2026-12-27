@@ -59,15 +59,10 @@ pub enum Todo {
     Retry
 }
 
-/// One cached answer. `category` is empty for "none".
-pub struct Cached {
-    pub category: str = ""
-    pub confidence: f64 = 0.0
-}
-
 pub struct Ai {
     pub config: drain.categories.Config = drain.categories.Config {}
-    pub fingerprint: str = ""
+    /// The end of the cache key for each category, in their order. See `rehash`.
+    pub suffixes: Vec<str> = []
     /// Whether there is an OpenRouter key. The key itself stays with the network side.
     pub connected: bool = false
     pub screen: Screen = Screen.Closed
@@ -87,7 +82,8 @@ pub struct Ai {
     /// `d` and `D` act on the second press.
     pub confirm_remove: bool = false
     pub confirm_disconnect: bool = false
-    pub cache: Map<str, Cached> = Map.new()
+    /// The probability that a mail belongs to a category, under `key_for`.
+    pub cache: Map<str, f64> = Map.new()
     pub todo: Vec<Todo> = []
     /// Mails in the inbox still to sort, and whether requests for them are under way.
     pub pending: u64 = 0
@@ -109,14 +105,19 @@ pub fn Ai.on(ai: Ai) -> bool { ai.config.enabled && ai.connected }
 
 pub fn Ai.open(ai: Ai) -> bool { ai.screen != .Closed }
 
-/// Replaces the settings, with the hash that goes into cache keys.
+/// Replaces the settings, with ids and the hashes that go into cache keys.
 pub fn Ai.set_config(mut ai: Ai, move config: drain.categories.Config) {
     ai.config = config
     ai.rehash()
 }
 
 priv fn Ai.rehash(mut ai: Ai) {
-    ai.fingerprint = drain.categories.fingerprint(ai.config)
+    let _ = drain.categories.assign_ids(mut ai.config)
+    let suffixes: Vec<str> = []
+    for cat in ai.config.categories {
+        suffixes.push(cache_suffix(ai.config.model, cat.id, drain.categories.definition_hash(cat)))
+    }
+    ai.suffixes = suffixes
 }
 
 /// What names a mail between runs: the provider's message id. The made-up inbox has none, and
@@ -125,18 +126,14 @@ pub fn mail_key(mail: drain.inbox.Mail) -> str {
     if mail.gmail_id.is_empty() { "${mail.id}" } else { "gmail-${mail.gmail_id}" }
 }
 
-/// The part of a cache key every answer to the current question shares.
-pub fn cache_suffix(model: str, fingerprint: str) -> str {
-    ":$model:$fingerprint:${drain.decisions.INSTRUCTIONS.len()}"
+/// What follows the mail's name in a cache key: the model, the category and a hash of what it
+/// means (and of the question asked). Change any of them and that one question is asked again.
+pub fn cache_suffix(model: str, category: str, hash: str) -> str {
+    ":$model:$category:$hash:${drain.decisions.INSTRUCTIONS.len()}"
 }
 
-/// The mail, the model, and a hash of the category definitions (and of the question asked):
-/// change any of them and the mail is asked about again.
-pub fn cache_key(mail: str, model: str, fingerprint: str) -> str {
-    "$mail${cache_suffix(model, fingerprint)}"
-}
-
-pub fn Ai.key_for(ai: Ai, mail: drain.inbox.Mail) -> str { cache_key(mail_key(mail), ai.config.model, ai.fingerprint) }
+/// The key for whether `mail` belongs to category `i`.
+pub fn Ai.key_for(ai: Ai, mail: drain.inbox.Mail, i: u64) -> str { "${mail_key(mail)}${ai.suffixes[i]}" }
 
 /// Closes any AI screen, giving up on a sign-in under way: the inbox it was about is gone.
 pub fn Ai.dismiss(mut ai: Ai) {
@@ -146,23 +143,32 @@ pub fn Ai.dismiss(mut ai: Ai) {
     ai.confirm_disconnect = false
 }
 
-/// The category to show on a mail: none while AI is off, when it hasn't been asked yet, or
-/// when the answer was "none" or not sure enough.
-pub fn tag(ai: Ai, mail: drain.inbox.Mail) -> Option<str> {
-    if !ai.on() { return .None }
-    let .Some(c) = ai.cache.get_view(ai.key_for(mail)) else { return .None }
-    let .Some(name) = drain.decisions.pick(c.category, c.confidence, ai.config.threshold) else { return .None }
-    if drain.categories.index_of(ai.config, name).is_none() { return .None }
-    .Some(name)
+/// Whether `mail` is in category `i`: never while AI is off, when it hasn't been asked yet, or
+/// when the model wasn't sure enough.
+pub fn member(ai: Ai, mail: drain.inbox.Mail, i: u64) -> bool {
+    if !ai.on() || i >= ai.suffixes.len() { return false }
+    let .Some(p) = ai.cache.get_view(ai.key_for(mail, i)) else { return false }
+    p >= ai.config.threshold
+}
+
+/// Every category `mail` is in, in the order of the categories.
+pub fn tags(ai: Ai, mail: drain.inbox.Mail) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..ai.config.categories.len() {
+        if member(ai, mail, i) { out.push(ai.config.categories[i].name.clone()) }
+    }
+    out
 }
 
 /// How many mails in the inbox are in each category, in the order of the categories.
 pub fn counts(ai: Ai, inbox: drain.inbox.Inbox) -> Vec<u64> {
     let out: Vec<u64> = []
-    for _ in ai.config.categories { out.push(0) }
-    for m in inbox.mails {
-        let .Some(name) = tag(ai, m) else { continue }
-        if drain.categories.index_of(ai.config, name) is .Some(i) { out[i] += 1 }
+    for i in 0..ai.config.categories.len() {
+        let n: u64 = 0
+        for m in inbox.mails {
+            if member(ai, m, i) { n += 1 }
+        }
+        out.push(n)
     }
     out
 }
@@ -170,17 +176,27 @@ pub fn counts(ai: Ai, inbox: drain.inbox.Inbox) -> Vec<u64> {
 /// Adds every mail in category `i` to the selection and puts the cursor on the first of them,
 /// ready for `e`. Nothing is archived here. Returns how many mails are in the category.
 pub fn select_category(ai: Ai, mut inbox: drain.inbox.Inbox, i: u64) -> u64 {
-    if i >= ai.config.categories.len() { return 0 }
-    let want = ai.config.categories[i].name.clone()
     let n: u64 = 0
     for at in 0..inbox.mails.len() {
-        if tag(ai, inbox.mails[at]) is .Some(name) && name == want {
+        if member(ai, inbox.mails[at], i) {
             inbox.mails[at].selected = true
             if n == 0 { inbox.cursor = at }
             n += 1
         }
     }
     n
+}
+
+/// Drops every cached answer about category `i`.
+priv fn forget(mut ai: Ai, i: u64) {
+    if i >= ai.suffixes.len() { return }
+    let suffix = ai.suffixes[i].clone()
+    let kept: Map<str, f64> = Map.new()
+    for key in ai.cache.keys_view() {
+        if key.ends_with(suffix) { continue }
+        if ai.cache.get_view(key) is .Some(p) { kept.insert(key.clone(), p.to_owned()) }
+    }
+    ai.cache = kept
 }
 
 /// The footer note: progress while sorting, else the last error or message.
@@ -303,6 +319,7 @@ priv fn remove(mut ai: Ai) {
         return
     }
     ai.confirm_remove = false
+    forget(mut ai, ai.cursor)
     let _ = (try ai.config.categories.remove(ai.cursor)).is_ok()
     if ai.cursor > 0 && ai.cursor >= ai.config.categories.len() { ai.cursor -= 1 }
     changed(mut ai)
@@ -368,7 +385,9 @@ priv fn save(mut ai: Ai) {
     }
     let cat = drain.categories.Category { name: name.clone(), description: ai.description.trim() }
     if ai.editing is .Some(i) && i < ai.config.categories.len() {
-        ai.config.categories[i] = cat
+        let kept = cat
+        kept.id = ai.config.categories[i].id.clone()
+        ai.config.categories[i] = kept
         ai.cursor = i
     } else {
         ai.config.categories.push(cat)

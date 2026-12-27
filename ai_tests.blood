@@ -18,9 +18,17 @@ priv fn sorted() -> State {
     s
 }
 
-priv fn answer(mut s: State, at: u64, category: str, confidence: f64) {
-    let key = s.ai.key_for(s.inbox.mails[at])
-    s.ai.cache.insert(move key, drain.ai.Cached { category: category.clone(), confidence })
+priv fn answer(mut s: State, at: u64, category: str, probability: f64) {
+    let .Some(i) = drain.categories.index_of(s.ai.config, category) else { return }
+    let key = s.ai.key_for(s.inbox.mails[at], i)
+    s.ai.cache.insert(move key, probability)
+}
+
+/// The mail's category, or `.None` when it has none.
+priv fn tag(ai: drain.ai.Ai, mail: drain.inbox.Mail) -> Option<str> {
+    let all = drain.ai.tags(ai, mail)
+    if all.is_empty() { return .None }
+    .Some(all[0].clone())
 }
 
 priv fn send(mut w: ui.Scene<Msg>, mut s: State, ev: ui.Input) {
@@ -37,7 +45,7 @@ test "AI is off by default: no tags, and c shows what would be sent" {
     let w = scene()
     let s = State { inbox: drain.fake.inbox() }
     assert !s.ai.on()
-    for m in s.inbox.mails { assert drain.ai.tag(s.ai, m).is_none() }
+    for m in s.inbox.mails { assert tag(s.ai, m).is_none() }
     press(mut w, mut s, char('c'), ui.Mods {})
     assert s.ai.screen == .Disclosure
     assert s.ai.todo.is_empty()
@@ -49,9 +57,9 @@ test "AI is off by default: no tags, and c shows what would be sent" {
 
 test "answers already cached show no tags once AI is off" {
     let s = sorted()
-    assert drain.ai.tag(s.ai, s.inbox.mails[1]) == .Some("Receipts")
+    assert tag(s.ai, s.inbox.mails[1]) == .Some("Receipts")
     s.ai.config.enabled = false
-    assert drain.ai.tag(s.ai, s.inbox.mails[1]).is_none()
+    assert tag(s.ai, s.inbox.mails[1]).is_none()
 }
 
 test "only Enter on the disclosure asks to connect" {
@@ -73,27 +81,83 @@ test "only Enter on the disclosure asks to connect" {
 
 test "tags follow the threshold, and counts follow the tags" {
     let s = sorted()
-    assert drain.ai.tag(s.ai, s.inbox.mails[5]).is_none()
+    assert tag(s.ai, s.inbox.mails[5]).is_none()
     assert drain.ai.counts(s.ai, s.inbox) == [2, 1]
     s.ai.config.threshold = 0.2
     assert drain.ai.counts(s.ai, s.inbox) == [3, 1]
 }
 
-test "editing the categories makes the cached answers stop counting" {
-    let s = sorted()
-    let before = s.ai.key_for(s.inbox.mails[1])
-    s.ai.config.categories[1].description = "from colleagues"
+priv fn reconfigure(mut s: State) {
     let config = drain.categories.Config { enabled: true, categories: s.ai.config.categories.clone() }
     s.ai.set_config(move config)
-    assert s.ai.key_for(s.inbox.mails[1]) != before
-    assert drain.ai.counts(s.ai, s.inbox) == [0, 0]
 }
 
-test "the cache key holds the mail, the model and the definitions" {
-    assert drain.ai.cache_key("1", "a/b", "f1") != drain.ai.cache_key("2", "a/b", "f1")
-    assert drain.ai.cache_key("1", "a/b", "f1") != drain.ai.cache_key("1", "a/c", "f1")
-    assert drain.ai.cache_key("1", "a/b", "f1") != drain.ai.cache_key("1", "a/b", "f2")
-    assert drain.ai.cache_key("1", "a/b", "f1") == drain.ai.cache_key("1", "a/b", "f1")
+test "adding a category keeps every membership, and only the new one is unanswered" {
+    let s = sorted()
+    s.ai.config.categories.push(category("Travel"))
+    reconfigure(mut s)
+    assert drain.ai.counts(s.ai, s.inbox) == [2, 1, 0]
+    let m = s.inbox.mails[1]
+    assert s.ai.cache.contains(s.ai.key_for(m, 0))
+    assert !s.ai.cache.contains(s.ai.key_for(m, 2))
+}
+
+test "editing one category re-asks only that one" {
+    let s = sorted()
+    let receipts = s.ai.key_for(s.inbox.mails[1], 0)
+    let work = s.ai.key_for(s.inbox.mails[1], 1)
+    s.ai.config.categories[1].description = "from colleagues"
+    reconfigure(mut s)
+    assert s.ai.key_for(s.inbox.mails[1], 0) == receipts
+    assert s.ai.key_for(s.inbox.mails[1], 1) != work
+    assert drain.ai.counts(s.ai, s.inbox) == [2, 0]
+}
+
+test "reordering, and renaming a described category, keep the answers" {
+    let s = sorted()
+    s.ai.config.categories[0].description = "invoices"
+    reconfigure(mut s)
+    answer(mut s, 1, "Receipts", 0.9)
+    s.ai.config.categories[0].name = "Bills"
+    let first = (try s.ai.config.categories.remove(0)).ok()
+    if first is .Some(c) { s.ai.config.categories.push(c) }
+    reconfigure(mut s)
+    assert drain.ai.tags(s.ai, s.inbox.mails[1]) == ["Bills"]
+    assert drain.ai.tags(s.ai, s.inbox.mails[4]) == ["Work"]
+}
+
+test "a mail in two categories shows in both tabs, and archiving takes it from both" {
+    let w = scene()
+    let s = sorted()
+    answer(mut s, 1, "Work", 0.9)
+    assert drain.ai.tags(s.ai, s.inbox.mails[1]) == ["Receipts", "Work"]
+    assert drain.ai.counts(s.ai, s.inbox) == [2, 2]
+    let id = s.inbox.mails[1].id
+    for tab in ["Receipts", "Work"] {
+        s.tab = tab.clone()
+        let _ = refilter(mut s)
+        let found = false
+        for i in s.inbox.visible() {
+            if s.inbox.mails[i].id == id { found = true }
+        }
+        assert found
+    }
+    s.tab = ""
+    let _ = refilter(mut s)
+    s.inbox.top()
+    assert drain.ai.select_category(s.ai, mut s.inbox, 0) == 2
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert drain.ai.counts(s.ai, s.inbox) == [0, 1]
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert drain.ai.counts(s.ai, s.inbox) == [2, 2]
+}
+
+test "the cache key holds the model, the category and its definition" {
+    let key = drain.ai.cache_suffix("a/b", "k1", "h1")
+    assert key != drain.ai.cache_suffix("a/c", "k1", "h1")
+    assert key != drain.ai.cache_suffix("a/b", "k2", "h1")
+    assert key != drain.ai.cache_suffix("a/b", "k1", "h2")
+    assert key == drain.ai.cache_suffix("a/b", "k1", "h1")
 }
 
 test "c then Enter selects a whole category, e archives it and u brings it back" {
@@ -209,7 +273,7 @@ test "disconnecting takes two presses of D and turns AI off" {
     press(mut w, mut s, char('D'), ui.Mods { shift: true })
     assert !s.ai.on() && !s.ai.config.enabled
     assert s.ai.todo.len() == 1 && s.ai.todo[0] == .Disconnect
-    for m in s.inbox.mails { assert drain.ai.tag(s.ai, m).is_none() }
+    for m in s.inbox.mails { assert tag(s.ai, m).is_none() }
 }
 
 test "the footer shows progress, then errors" {
@@ -237,11 +301,11 @@ test "a Gmail answer follows its message id across loads, not its place in the l
     s.ai.set_config(drain.categories.Config { enabled: true, categories: [category("Receipts")] })
     s.ai.connected = true
     answer(mut s, 0, "Receipts", 0.9)
-    assert s.ai.key_for(s.inbox.mails[0]).starts_with("gmail-18c2aa:")
+    assert s.ai.key_for(s.inbox.mails[0], 0).starts_with("gmail-18c2aa:")
     // A newer message arrived, so the numbers moved.
     s.inbox = drain.inbox.Inbox.new(loaded("18c2cc", "18c2aa"))
-    assert drain.ai.tag(s.ai, s.inbox.mails[0]).is_none()
-    assert drain.ai.tag(s.ai, s.inbox.mails[1]) == .Some("Receipts")
+    assert tag(s.ai, s.inbox.mails[0]).is_none()
+    assert tag(s.ai, s.inbox.mails[1]) == .Some("Receipts")
     // The made-up inbox has no message ids and keeps its numbers.
     let fake = drain.fake.inbox()
     assert drain.ai.mail_key(fake.mails[0]) == "${fake.mails[0].id}"

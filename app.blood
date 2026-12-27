@@ -159,13 +159,16 @@ pub fn view_h(s: State) -> f32 {
     std.num.max(s.list_h - used, 0.0)
 }
 
+/// The most category tags a row names before `+N`.
+const ROW_TAGS: u64 = 2
+
 /// Hides what the open tab leaves out. Call it after anything that may change the mails, their
 /// categories or the tab. Returns whether what is on screen changed.
 pub fn refilter(mut s: State) -> bool {
     if tab_index(s) == 0 { s.tab = "" }
     let hidden: Vec<bool> = []
     for m in s.inbox.mails {
-        let out = !s.tab.is_empty() && !(drain.ai.tag(s.ai, m) is .Some(name) && name == s.tab)
+        let out = !s.tab.is_empty() && !drain.ai.tags(s.ai, m).contains(s.tab)
         hidden.push(out)
     }
     let changed = s.inbox.filter(hidden)
@@ -914,7 +917,10 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                             v.text("from", fit(m.from, cols / 2), if m.unread { strong } else { text })
                             v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: if m.unread { dot } else { ui.StyleId.none() } })
                             v.space()
-                            let taken = std.num.min(m.from.len(), cols / 2) + m.when.len() + 8 + if drain.ai.tag(s.ai, m) is .Some(name) { std.num.min(name.len(), 18) + 3 } else { 0 }
+                            let tags = drain.ai.tags(s.ai, m)
+                            let taken = std.num.min(m.from.len(), cols / 2) + m.when.len() + 8
+                            for k in 0..std.num.min(tags.len(), ROW_TAGS) { taken += std.num.min(tags[k].len(), 18) + 3 }
+                            if tags.len() > ROW_TAGS { taken += 4 }
                             let free = if cols > taken { cols - taken } else { 0 }
                             let mine = drain.labels.of(s.labels, m.labels)
                             let widths: Vec<u64> = []
@@ -926,11 +932,12 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                             for k in 0..fits { label_chip(s, mut v, s.labels[mine[k]]) }
                             if fits < mine.len() { v.text("more", "+${mine.len() - fits}", muted) }
                             if m.starred { v.text("star", "*", tag_text) }
-                            if drain.ai.tag(s.ai, m) is .Some(name) {
-                                v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: tile }) { mut v =>
-                                    v.text("category", fit(name, 18), tag_text)
+                            for k in 0..std.num.min(tags.len(), ROW_TAGS) {
+                                v.row_ix(k, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: tile }) { mut v =>
+                                    v.text("category", fit(tags[k], 18), tag_text)
                                 }
                             }
+                            if tags.len() > ROW_TAGS { v.text("tags-more", "+${tags.len() - ROW_TAGS}", tag_text) }
                             v.text("when", m.when, muted)
                         }
                         v.text("subject", fit(m.subject, cols), if m.unread { strong } else { text })

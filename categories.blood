@@ -7,6 +7,8 @@ pub const DEFAULT_THRESHOLD: f64 = 0.6
 
 /// One category the user defined. There are no built-in ones.
 pub struct Category {
+    /// Names the category for good, through renames and reordering. Given out by `assign_ids`.
+    pub id: str = ""
     pub name: str
     /// What belongs in it, in the user's own words. May be empty.
     pub description: str = ""
@@ -29,13 +31,15 @@ pub fn path(config_home: str) -> str { std.path.join(config_home, "drain/categor
 pub fn parse(text: str) -> Config {
     let c = Config {}
     let section: u8 = 0
+    let id = ""
     let name = ""
     let description = ""
     for raw in text.lines() {
         let line = raw.trim()
         if line.is_empty() || line.starts_with("#") { continue }
         if line.starts_with("[") {
-            if section == 2 { keep(mut c, name, description) }
+            if section == 2 { keep(mut c, id, name, description) }
+            id = ""
             name = ""
             description = ""
             section = if line.starts_with("[[category]]") { 2 } else if line.starts_with("[ai]") { 1 } else { 0 }
@@ -60,20 +64,21 @@ pub fn parse(text: str) -> Config {
             }
         } else if section == 2 {
             match key {
+                "id" => id = string_value(value)
                 "name" => name = string_value(value)
                 "description" => description = string_value(value)
                 _ => {}
             }
         }
     }
-    if section == 2 { keep(mut c, name, description) }
+    if section == 2 { keep(mut c, id, name, description) }
     c
 }
 
-priv fn keep(mut c: Config, name: str, description: str) {
+priv fn keep(mut c: Config, id: str, name: str, description: str) {
     let n = name.trim()
     if n.is_empty() || index_of(c, n).is_some() { return }
-    c.categories.push(Category { name: n.clone(), description: description.trim() })
+    c.categories.push(Category { id: id.clone(), name: n.clone(), description: description.trim() })
 }
 
 /// The category called `name`, ignoring ASCII case.
@@ -130,21 +135,66 @@ pub fn render(c: Config) -> str {
     out.push("# Answers less sure than this (0 to 1) count as none.\n")
     out.push("threshold = ${c.threshold}\n")
     for cat in c.categories {
-        out.push("\n[[category]]\nname = ${quoted(cat.name)}\n")
+        out.push("\n[[category]]\n")
+        if !cat.id.is_empty() { out.push("id = ${quoted(cat.id)}\n") }
+        out.push("name = ${quoted(cat.name)}\n")
         if !cat.description.is_empty() { out.push("description = ${quoted(cat.description)}\n") }
     }
     out
 }
 
-/// A short hash of what the model is asked about. It changes when a category is added, renamed,
-/// described differently, reordered or removed, which is when cached answers stop counting.
-pub fn fingerprint(c: Config) -> str {
-    let all = ""
-    for cat in c.categories {
-        // Length prefixes keep ("ab", "c") apart from ("a", "bc").
-        all.push("${cat.name.len()}:${cat.name}${cat.description.len()}:${cat.description}")
+/// Ids go into request JSON and cache keys, so only plain ones are taken from the file.
+priv fn plain_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 32 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !ok { return false }
     }
-    let digest = std.crypto.sha256(std.bytes.of_str(all))
+    true
+}
+
+/// Gives every category without a usable id of its own the next free `kN`. Returns whether any
+/// changed, so the file can be written back before the user reorders it.
+pub fn assign_ids(mut c: Config) -> bool {
+    let top: u64 = 0
+    for cat in c.categories {
+        if cat.id.starts_with("k") { top = std.num.max(top, std.num.parse_u64(cat.id[1..]) ?? 0) }
+    }
+    let used: Set<str> = Set.new()
+    let changed = false
+    for i in 0..c.categories.len() {
+        let id = c.categories[i].id.clone()
+        if plain_id(id) && !used.contains(id) {
+            used.insert(move id)
+            continue
+        }
+        top += 1
+        c.categories[i].id = "k$top"
+        used.insert("k$top")
+        changed = true
+    }
+    changed
+}
+
+priv fn short_hash(text: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(text))
     let hex = std.enc.hex_str(digest)
     hex[0..16].clone()
+}
+
+/// A hash of what one category means: its description, or its name when it has none. Answers are
+/// cached under it, so only a change of meaning asks about that category again. Renaming a
+/// category that has a description keeps its mails.
+pub fn definition_hash(cat: Category) -> str {
+    short_hash(if cat.description.is_empty() { "name:${cat.name}" } else { "description:${cat.description}" })
+}
+
+/// The hash of all the definitions together that older caches were keyed by.
+pub fn legacy_fingerprint(c: Config) -> str {
+    let all = ""
+    for cat in c.categories {
+        all.push("${cat.name.len()}:${cat.name}${cat.description.len()}:${cat.description}")
+    }
+    short_hash(all)
 }

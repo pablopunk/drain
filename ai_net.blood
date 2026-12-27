@@ -24,9 +24,15 @@ pub fn Paths.of(home: str, xdg_config: str, xdg_cache: str) -> Paths {
     Paths { config: config_home, cache: std.path.join(cache_home, "drain/categories.json") }
 }
 
+/// One question in flight: the category asked about, and where its answer will be cached.
+priv struct Asked {
+    id: str
+    key: str
+}
+
 priv enum Kind {
-    /// Which category is a mail in? The answer is cached under `key`.
-    Classify { key: str }
+    /// Which categories is the mail `mail` (its `mail_key`) in?
+    Classify { mail: str, asked: Vec<Asked> }
     /// The sign-in's code for a key.
     Exchange
 }
@@ -56,7 +62,7 @@ pub struct Net {
     priv jobs: Vec<Job>
     priv loopback: drain.signin.Listener
     priv sign_in: SignIn = SignIn {}
-    /// Mails whose request failed for good: not asked again until something changes.
+    /// Cache keys whose request failed for good: not asked again until something changes.
     priv failed: Set<str> = Set.new()
     priv failures: u64 = 0
     priv wait_until: u64 = 0
@@ -101,7 +107,11 @@ pub fn Net.in_flight(n: Net) -> u64 { std.Vec.len_linear(n.jobs) }
 pub fn load(mut n: Net, mut ai: Ai) needs { std.sys.Fs, std.sys.Process } {
     ai.config_path = drain.categories.path(n.paths.config)
     let text = std.sys.Fs.read_text(ai.config_path) ?? ""
-    ai.set_config(drain.categories.parse(text))
+    let config = drain.categories.parse(text)
+    let unnamed = drain.categories.assign_ids(mut config)
+    ai.set_config(move config)
+    // A file from before ids, or one edited by hand: write them down before it is reordered.
+    if unnamed { save_config(mut ai) }
     if !ai.config.enabled { return }
     load_cache(n, mut ai)
     let .Some(key) = n.vault.load() else {
@@ -125,6 +135,9 @@ pub fn pump(mut n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) -> bool needs { st
             .Disconnect => disconnect(mut n, mut ai)
             .Save => {
                 save_config(mut ai)
+                // Deleted and edited categories leave the disk too. With AI off the cache was
+                // never read, so writing it would empty it.
+                if ai.on() { save_cache(n, ai) }
                 retry(mut n)
             }
             .Retry => retry(mut n)
@@ -153,11 +166,13 @@ priv fn save_config(mut ai: Ai) needs { std.sys.Fs } {
 
 // The cache
 
+/// `category` and `confidence` are what caches from before per-category questions hold.
 @derive(std.Json)
 priv struct Entry {
     key: str
-    category: str
-    confidence: f64
+    probability: Option<f64>
+    category: Option<str>
+    confidence: Option<f64>
 }
 
 @derive(std.Json)
@@ -165,22 +180,42 @@ priv struct CacheFile {
     entries: Vec<Entry>
 }
 
+/// The length of the one question older caches were keyed by.
+const LEGACY_QUESTION_LEN: u64 = 155
+
 priv fn load_cache(n: Net, mut ai: Ai) needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(n.paths.cache) ?? ""
     let file = std.json.decode<CacheFile>(text) catch { std.json.Bad { .. } => return }
+    // An older answer still counts if it was given for the categories as they are now. Only the
+    // category it named is carried over, so those mails stay put; the others are asked about.
+    let legacy = ":${ai.config.model}:${drain.categories.legacy_fingerprint(ai.config)}:$LEGACY_QUESTION_LEN"
     for e in file.entries {
-        ai.cache.insert(e.key.clone(), Cached { category: e.category.clone(), confidence: e.confidence })
+        if e.probability is .Some(p) {
+            ai.cache.insert(e.key.clone(), p)
+            continue
+        }
+        if !e.key.ends_with(legacy) { continue }
+        let mail = e.key[0..e.key.len() - legacy.len()].clone()
+        let confidence = e.confidence ?? 0.0
+        let category = e.category ?? ""
+        if confidence < ai.config.threshold { continue }
+        if drain.categories.index_of(ai.config, category) is .Some(i) {
+            ai.cache.insert("$mail${ai.suffixes[i]}", confidence)
+        }
     }
 }
 
 /// Writes the answers for the current model and categories; older ones can't match again.
 priv fn save_cache(n: Net, ai: Ai) needs { std.sys.Fs } {
-    let suffix = cache_suffix(ai.config.model, ai.fingerprint)
     let file = CacheFile { entries: [] }
     for key in ai.cache.keys_view() {
-        if !key.ends_with(suffix) { continue }
-        let .Some(c) = ai.cache.get_view(key) else { continue }
-        file.entries.push(Entry { key: key.clone(), category: c.category.clone(), confidence: c.confidence })
+        let current = false
+        for suffix in ai.suffixes {
+            if key.ends_with(suffix) { current = true }
+        }
+        if !current { continue }
+        let .Some(p) = ai.cache.get_view(key) else { continue }
+        file.entries.push(Entry { key: key.clone(), probability: .Some(p.to_owned()), category: .None, confidence: .None })
     }
     let dir = std.path.parent(n.paths.cache) catch { NotFound => "." }
     let text = std.json.encode(file)
@@ -338,16 +373,26 @@ priv fn start(mut n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) needs { std.sys.
     if now < n.wait_until { return }
     let busy: Set<str> = Set.new()
     for i in 0..std.Vec.len_linear(n.jobs) {
-        if n.jobs[i].kind is .Classify { key } { busy.insert(key.clone()) }
+        if n.jobs[i].kind is .Classify { mail, .. } { busy.insert(mail.clone()) }
     }
-    // Only the mails in the loaded inbox, and only the ones with no cached answer.
+    // Only the mails in the loaded inbox, and only the questions with no cached answer.
     for m in inbox.mails {
         if std.Vec.len_linear(n.jobs) >= PARALLEL { break }
-        let key = ai.key_for(m)
-        if ai.cache.contains(key) || n.failed.contains(key) || busy.contains(key) { continue }
-        let body = drain.decisions.request(ai.config.model, ai.config.categories.view_of(), m)
+        let mail = mail_key(m)
+        if busy.contains(mail) { continue }
+        let asked: Vec<Asked> = []
+        let categories: Vec<drain.categories.Category> = []
+        for i in 0..ai.config.categories.len() {
+            if asked.len() >= drain.decisions.MAX_QUESTIONS { break }
+            let key = ai.key_for(m, i)
+            if ai.cache.contains(key) || n.failed.contains(key) { continue }
+            asked.push(Asked { id: ai.config.categories[i].id.clone(), key })
+            categories.push(ai.config.categories[i].clone())
+        }
+        if asked.is_empty() { continue }
+        let body = drain.decisions.request(ai.config.model, categories.view_of(), m)
         let config = drain.curl.post_json_within(n.decisions_url, body, n.key, CURL_SECONDS)
-        if !post(mut n, .Classify { key }, config) {
+        if !post(mut n, .Classify { mail, asked }, config) {
             halt(mut n, mut ai, "Could not run curl")
             return
         }
@@ -381,8 +426,8 @@ priv fn collect(mut n: Net, mut ai: Ai) -> bool needs { std.sys.Fs, std.sys.Proc
                     sign_in_failed(mut ai, "Sign-in failed (HTTP ${reply.status})")
                 }
             }
-            .Classify { key } => {
-                if classified(mut n, mut ai, key, reply) { answered = true }
+            .Classify { asked, .. } => {
+                if classified(mut n, mut ai, asked, reply) { answered = true }
             }
         }
     }
@@ -391,18 +436,30 @@ priv fn collect(mut n: Net, mut ai: Ai) -> bool needs { std.sys.Fs, std.sys.Proc
 }
 
 /// Handles one classification reply. Returns whether it added an answer to the cache.
-priv fn classified(mut n: Net, mut ai: Ai, key: str, reply: drain.curl.Response) -> bool needs { std.sys.Clock } {
+priv fn classified(mut n: Net, mut ai: Ai, asked: Vec<Asked>, reply: drain.curl.Response) -> bool needs { std.sys.Clock } {
     let status = reply.status
     if status == 200 {
-        let answer = drain.decisions.parse(reply.body, ai.config.categories.view_of()) catch {
+        let ids: Vec<str> = []
+        for a in asked { ids.push(a.id.clone()) }
+        let verdicts = drain.decisions.parse(reply.body, ids.view_of()) catch {
             drain.decisions.BadReply { .. } => {
-                n.failed.insert(key.clone())
+                give_up(mut n, asked)
                 ai.error = "OpenRouter sent an answer drain can't read"
                 return false
             }
         }
-        // An answer for categories that have changed since is kept under its old key, unused.
-        ai.cache.insert(key.clone(), Cached { category: answer.category.clone(), confidence: answer.confidence })
+        for a in asked {
+            let answered = false
+            for v in verdicts {
+                // An answer for a category that has changed since is kept under its old key, unused.
+                if v.id == a.id {
+                    ai.cache.insert(a.key.clone(), v.probability)
+                    answered = true
+                }
+            }
+            // Left out of the reply: asking again would likely leave it out again.
+            if !answered { n.failed.insert(a.key.clone()) }
+        }
         n.failures = 0
         return true
     }
@@ -417,7 +474,7 @@ priv fn classified(mut n: Net, mut ai: Ai, key: str, reply: drain.curl.Response)
         if n.failures >= GIVE_UP_AFTER { halt(mut n, mut ai, "OpenRouter is not answering. Press c to retry") }
     } else if status == 403 || status == 413 {
         // About this one mail (moderation, size): the others can still be sorted.
-        n.failed.insert(key.clone())
+        give_up(mut n, asked)
         ai.error = "OpenRouter refused a mail ($status): ${drain.fit(why, 60)}"
     } else if status == 401 {
         halt(mut n, mut ai, "OpenRouter refused the key. Disconnect (C, D D) and connect again")
@@ -429,6 +486,10 @@ priv fn classified(mut n: Net, mut ai: Ai, key: str, reply: drain.curl.Response)
     false
 }
 
+priv fn give_up(mut n: Net, asked: Vec<Asked>) {
+    for a in asked { n.failed.insert(a.key.clone()) }
+}
+
 priv fn halt(mut n: Net, mut ai: Ai, why: str) {
     n.halted = true
     ai.error = why.clone()
@@ -437,10 +498,15 @@ priv fn halt(mut n: Net, mut ai: Ai, why: str) {
 /// Updates the footer's count of mails still to sort. Returns whether it changed.
 priv fn progress(n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) -> bool {
     let pending: u64 = 0
-    if ai.on() && !ai.config.categories.is_empty() {
+    if ai.on() {
         for m in inbox.mails {
-            let key = ai.key_for(m)
-            if !ai.cache.contains(key) && !n.failed.contains(key) { pending += 1 }
+            for i in 0..ai.config.categories.len() {
+                let key = ai.key_for(m, i)
+                if !ai.cache.contains(key) && !n.failed.contains(key) {
+                    pending += 1
+                    break
+                }
+            }
         }
     }
     let waiting = !n.halted && pending > 0 && (n.in_flight() > 0 || n.wait_until > 0 && n.failures > 0)

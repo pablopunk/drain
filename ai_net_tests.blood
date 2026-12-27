@@ -108,7 +108,7 @@ test "with AI off nothing is sent, read from the keyring or tagged" {
         for _ in 0..20u64 { let _ = pump(mut n, mut ai, box) }
         assert n.in_flight() == 0
         assert untouched(server)
-        assert tag(ai, box.mails[0]).is_none()
+        assert tags(ai, box.mails[0]).is_empty()
         assert footer(ai) == ""
     }
 }
@@ -131,7 +131,7 @@ test "a mail is classified once, cached on disk, and tagged" {
         let _ = pump(mut n, mut ai, box)
         assert n.in_flight() == 1
         assert ai.sorting && footer(ai) == "Sorting 1 mail…"
-        let request = serve(server, "200 OK", "{\"answers\":{\"category\":{\"type\":\"choice\",\"choice\":\"c1\",\"confidence\":0.97}}}")?
+        let request = serve(server, "200 OK", "{\"answers\":{\"k1\":{\"type\":\"noul\",\"noul\":0.97}}}")?
         assert request.starts_with("POST /api/v1/decisions HTTP/1.1\r\n")
         assert request.contains("Authorization: Bearer sk-or-v1-feedface\r\n")
         // What arrived is byte for byte what was built, quotes and backslashes included.
@@ -139,11 +139,11 @@ test "a mail is classified once, cached on disk, and tagged" {
         assert request.ends_with("\r\n\r\n$body")
 
         pump_until(mut n, mut ai, box) { _, flying => flying == 0 }
-        assert tag(ai, box.mails[0]) == .Some("Receipts")
+        assert tags(ai, box.mails[0]) == ["Receipts"]
         assert !ai.sorting
         assert untouched(server)
         let cached = std.sys.Fs.read_text(n.paths.cache)?
-        assert cached.contains("Receipts") && !cached.contains("feedface") && !cached.contains("48213")
+        assert cached.contains(":k1:") && !cached.contains("feedface") && !cached.contains("48213")
 
         // A second start reads the answer back and asks nothing.
         let n2 = test_net(dir.path())
@@ -158,7 +158,7 @@ test "a mail is classified once, cached on disk, and tagged" {
         assert again.connected && !again.key_warning.is_empty()
         let _ = pump(mut n2, mut again, box)
         assert n2.in_flight() == 0
-        assert tag(again, box.mails[0]) == .Some("Receipts")
+        assert tags(again, box.mails[0]) == ["Receipts"]
     }
 }
 
@@ -276,6 +276,8 @@ test "cancelling drops a code exchange in flight" {
     }
 }
 
+priv fn asked(mail: str) -> Vec<Asked> { [Asked { id: "k1", key: "$mail:k1" }] }
+
 test "requests that fail together count as one failure, and a refused mail is skipped" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.with_prefix("drain-busy")?
@@ -285,14 +287,12 @@ test "requests that fail together count as one failure, and a refused mail is sk
         let ai = Ai { connected: true }
         ai.set_config(receipts(true))
         for i in 0..6u64 {
-            let key = cache_key("$i", ai.config.model, ai.fingerprint)
-            let _ = classified(mut n, mut ai, key, drain.curl.Response { status: 429 })
+            let _ = classified(mut n, mut ai, asked("$i"), drain.curl.Response { status: 429 })
         }
         assert n.failures == 1 && !n.halted && ai.error.is_empty()
-        let key = cache_key("1", ai.config.model, ai.fingerprint)
-        let _ = classified(mut n, mut ai, key, drain.curl.Response { status: 403 })
-        assert !n.halted && n.failed.contains(key)
-        let _ = classified(mut n, mut ai, key, drain.curl.Response { status: 402 })
+        let _ = classified(mut n, mut ai, asked("1"), drain.curl.Response { status: 403 })
+        assert !n.halted && n.failed.contains("1:k1")
+        let _ = classified(mut n, mut ai, asked("1"), drain.curl.Response { status: 402 })
         assert n.halted && ai.error.starts_with("Out of OpenRouter credits")
     }
 }
@@ -322,8 +322,8 @@ test "only uncached mails of the loaded inbox are asked about, and the footer co
         for i in 0..10u64 { ids.push("18c$i") }
         let box = gmail_inbox(ids)
         for i in 0..3u64 {
-            let key = ai.key_for(box.mails[i])
-            ai.cache.insert(move key, Cached { category: "Receipts", confidence: 0.9 })
+            let key = ai.key_for(box.mails[i], 0)
+            ai.cache.insert(move key, 0.9)
         }
         let _ = pump(mut n, mut ai, box)
         assert n.in_flight() == PARALLEL
@@ -345,7 +345,7 @@ test "a Gmail answer is kept under the message id, so a reload asks nothing" {
         ai.set_config(receipts(true))
         let box = gmail_inbox(["18c2aa"])
         let _ = pump(mut n, mut ai, box)
-        let _ = serve(server, "200 OK", "{\"answers\":{\"category\":{\"type\":\"choice\",\"choice\":\"c1\",\"confidence\":0.97}}}")?
+        let _ = serve(server, "200 OK", "{\"answers\":{\"k1\":{\"type\":\"noul\",\"noul\":0.97}}}")?
         pump_until(mut n, mut ai, box) { _, flying => flying == 0 }
         assert std.sys.Fs.read_text(n.paths.cache)?.contains("\"gmail-18c2aa:")
 
@@ -354,7 +354,67 @@ test "a Gmail answer is kept under the message id, so a reload asks nothing" {
         again.mails[0].id = 2
         let _ = pump(mut n, mut ai, again)
         assert n.in_flight() == 0
-        assert tag(ai, again.mails[0]) == .Some("Receipts")
+        assert tags(ai, again.mails[0]) == ["Receipts"]
         assert untouched(server)
+    }
+}
+
+priv fn two() -> drain.categories.Config {
+    drain.categories.Config {
+        enabled: true
+        categories: [
+            drain.categories.Category { id: "k1", name: "Receipts", description: "invoices" }
+            drain.categories.Category { id: "k2", name: "Work", description: "from colleagues" }
+        ]
+    }
+}
+
+test "one request asks every missing category, and a new category is the only one asked later" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-noul")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let server = mock()?
+        defer std.sys.Net.close_quiet(move server)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        n.decisions_url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/api/v1/decisions"
+        n.key = "sk-or-v1-feedface"
+        let ai = Ai { connected: true }
+        ai.set_config(two())
+        let box = inbox()
+        let _ = pump(mut n, mut ai, box)
+        assert n.in_flight() == 1
+        let first = serve(server, "200 OK", "{\"answers\":{\"k1\":{\"type\":\"noul\",\"noul\":0.9},\"k2\":{\"type\":\"noul\",\"noul\":0.8}}}")?
+        assert first.contains("\"k1\":{") && first.contains("\"k2\":{")
+        pump_until(mut n, mut ai, box) { _, flying => flying == 0 }
+        assert tags(ai, box.mails[0]) == ["Receipts", "Work"]
+
+        let more = two()
+        more.categories.push(drain.categories.Category { name: "Travel" })
+        ai.set_config(move more)
+        let _ = pump(mut n, mut ai, box)
+        let second = serve(server, "200 OK", "{\"answers\":{\"k3\":{\"type\":\"noul\",\"noul\":0.1}}}")?
+        assert second.contains("\"k3\":{") && !second.contains("\"k1\":{") && !second.contains("\"k2\":{")
+        pump_until(mut n, mut ai, box) { _, flying => flying == 0 }
+        assert tags(ai, box.mails[0]) == ["Receipts", "Work"]
+    }
+}
+
+test "an older cache keeps the mails in the category it named" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-migrate")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        let ai = Ai { connected: true }
+        ai.set_config(two())
+        let old = "7:${ai.config.model}:${drain.categories.legacy_fingerprint(ai.config)}:155"
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "cache"))?
+        std.sys.Fs.write_atomic(n.paths.cache, std.bytes.of_str("{\"entries\":[{\"key\":\"$old\",\"category\":\"Work\",\"confidence\":0.9}]}"))?
+        load_cache(n, mut ai)
+        let box = inbox()
+        assert tags(ai, box.mails[0]) == ["Work"]
+        // The category it did not name is still to be asked.
+        assert !ai.cache.contains(ai.key_for(box.mails[0], 0))
     }
 }

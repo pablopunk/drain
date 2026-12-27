@@ -20,7 +20,7 @@ Press `:` (or `Ctrl+K`) on any screen to search every command and its keys, and 
 
 ## AI categories (optional, off by default)
 
-Name your own categories (`C`, a list you edit in place: `a` adds, `i` edits, `dd` deletes), connect your own [OpenRouter](https://openrouter.ai) account (`c`), and drain tags each mail; each category gets a tab above the list (`Tab`, `Shift+Tab` or `1`–`9`; selection and actions stay within it), and `c` selects a whole category so `e` archives it. It never archives by itself. While on, each mail's sender, subject and first 200 characters, plus your category names and descriptions, go from your computer to OpenRouter and the model's provider, with zero data retention requested. There is no drain server. Settings are in `~/.config/drain/categories.toml`.
+Name your own categories (`C`, a list you edit in place: `a` adds, `i` edits, `dd` deletes), connect your own [OpenRouter](https://openrouter.ai) account (`c`), and drain tags each mail with every category it fits (it is asked a yes/no question per category, so adding or editing one leaves the others' mails where they are); each category gets a tab above the list (`Tab`, `Shift+Tab` or `1`–`9`; selection and actions stay within it), and `c` selects a whole category so `e` archives it. It never archives by itself. While on, each mail's sender, subject and first 200 characters, plus your category names and descriptions, go from your computer to OpenRouter and the model's provider, with zero data retention requested. There is no drain server. Settings are in `~/.config/drain/categories.toml`.
 
 ## Gmail
 

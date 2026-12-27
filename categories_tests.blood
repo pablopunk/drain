@@ -65,22 +65,26 @@ test "what drain writes, it reads back" {
     assert again.categories[2].description == "tab here"
 }
 
-test "the fingerprint changes with the category definitions and nothing else" {
-    let c = parse(SAMPLE)
-    let first = fingerprint(c)
-    assert first.len() == 16
-    c.enabled = false
-    c.model = "other/model"
-    c.threshold = 0.1
-    assert fingerprint(c) == first
-    c.categories[1].description = "job things"
-    let described = fingerprint(c)
-    assert described != first
-    c.categories[1].name = "Job"
-    assert fingerprint(c) != described
-    let ab = Config { categories: [Category { name: "ab", description: "c" }] }
-    let a = Config { categories: [Category { name: "a", description: "bc" }] }
-    assert fingerprint(ab) != fingerprint(a)
+test "a category's hash follows its meaning and nothing else" {
+    let described = Category { id: "k1", name: "Receipts", description: "invoices" }
+    let renamed = Category { id: "k2", name: "Bills", description: "invoices" }
+    assert definition_hash(described).len() == 16
+    assert definition_hash(described) == definition_hash(renamed)
+    assert definition_hash(described) != definition_hash(Category { name: "Receipts", description: "bills" })
+    // With no description the name is all the model is told.
+    assert definition_hash(Category { name: "Work" }) != definition_hash(Category { name: "Job" })
+}
+
+test "ids are given once, kept through a rewrite, and never shared" {
+    let c = parse("[[category]]\nname = \"A\"\n\n[[category]]\nid = \"k7\"\nname = \"B\"\n\n[[category]]\nid = \"k7\"\nname = \"C\"\n\n[[category]]\nid = \"bad id\"\nname = \"D\"\n")
+    assert assign_ids(mut c)
+    assert c.categories[0].id == "k8"
+    assert c.categories[1].id == "k7"
+    assert c.categories[2].id == "k9"
+    assert c.categories[3].id == "k10"
+    let again = parse(render(c))
+    assert !assign_ids(mut again)
+    assert again.categories[0].id == "k8"
 }
 
 test "names are matched without regard to ASCII case" {

@@ -2,8 +2,8 @@ namespace drain.decisions
 
 priv fn cats() -> Vec<drain.categories.Category> {
     [
-        drain.categories.Category { name: "Receipts", description: "order confirmations, invoices" }
-        drain.categories.Category { name: "none" }
+        drain.categories.Category { id: "k1", name: "Receipts", description: "order confirmations, invoices" }
+        drain.categories.Category { id: "k2", name: "Work" }
     ]
 }
 
@@ -11,9 +11,9 @@ priv fn mail(preview: str) -> drain.inbox.Mail {
     drain.inbox.Mail { id: 1, from: "Parcelbox", address: "shipping@parcelbox.example", subject: "Your \"order\"", preview: preview.clone(), when: "09:00" }
 }
 
-test "the request asks one choice question with the categories plus none, under ZDR" {
+test "the request asks one noul question per category, keyed by id, under ZDR" {
     let body = request("openai/gpt-6-luna-decisions", cats().view_of(), mail("Order #48213\n is on its way."))
-    let want = "{\"model\":\"openai/gpt-6-luna-decisions\",\"state\":{\"from\":\"Parcelbox <shipping@parcelbox.example>\",\"subject\":\"Your \\\"order\\\"\",\"snippet\":\"Order #48213 is on its way.\"},\"questions\":{\"category\":{\"type\":\"choice\",\"instructions\":\"$INSTRUCTIONS\",\"criteria\":{\"c1\":\"Receipts: order confirmations, invoices\",\"c2\":\"none\",\"none\":\"None of the other options fits this email.\"}}},\"provider\":{\"zdr\":true,\"data_collection\":\"deny\"}}"
+    let want = "{\"model\":\"openai/gpt-6-luna-decisions\",\"state\":{\"from\":\"Parcelbox <shipping@parcelbox.example>\",\"subject\":\"Your \\\"order\\\"\",\"snippet\":\"Order #48213 is on its way.\"},\"questions\":{\"k1\":{\"type\":\"noul\",\"instructions\":\"Does this email belong to Receipts: order confirmations, invoices? $INSTRUCTIONS\"},\"k2\":{\"type\":\"noul\",\"instructions\":\"Does this email belong to Work? $INSTRUCTIONS\"}},\"provider\":{\"zdr\":true,\"data_collection\":\"deny\"}}"
     assert body == want
 }
 
@@ -38,55 +38,35 @@ test "snippet counts characters, not bytes, and flattens whitespace" {
     assert snippet("", 3) == ""
 }
 
-// Shaped as the Decisions guide and schema reference document a `choice` answer.
-const REPLY: str = r#"{"model":"openai/gpt-6-luna-decisions-20261006","answers":{"category":{"type":"choice","choice":"c1","probabilities":{"c1":0.93,"c2":0.02,"none":0.05},"confidence":0.91}},"usage":{"input_tokens":475,"output_tokens":1,"cost":0.0000475,"is_byok":false},"id":"gen-dec-1794949771-iWXP1RIeHMn8bYKopLhP","provider":"OpenAI"}"#
+// Shaped as the Decisions guide and schema reference document `noul` answers.
+const REPLY: str = r#"{"model":"openai/gpt-6-luna-decisions-20261006","answers":{"k1":{"type":"noul","noul":0.91,"confidence":0.95},"k2":{"type":"noul","noul":0.04}},"usage":{"input_tokens":475,"output_tokens":2,"cost":0.0000475},"id":"gen-dec-1","provider":"OpenAI"}"#
 
-test "a choice answer names a category, with its confidence" {
-    let a = parse(REPLY, cats().view_of())?
-    assert a.category == "Receipts"
-    assert a.confidence == 0.91
+priv fn ids() -> Vec<str> { ["k1", "k2"] }
+
+test "each noul answer gives that category's probability" {
+    let got = parse(REPLY, ids().view_of())?
+    assert got.len() == 2
+    assert got[0].id == "k1" && got[0].probability == 0.91
+    assert got[1].id == "k2" && got[1].probability == 0.04
 }
 
-test "without a confidence, the chosen option's probability counts" {
-    let body = "{\"answers\":{\"category\":{\"type\":\"choice\",\"choice\":\"c2\",\"probabilities\":{\"c1\":0.2,\"c2\":0.8}}}}"
-    let a = parse(body, cats().view_of())?
-    assert a.category == "none"
-    assert a.confidence == 0.8
-}
-
-test "with neither confidence nor probabilities the model is taken as unsure" {
-    let a = parse("{\"answers\":{\"category\":{\"type\":\"choice\",\"choice\":\"c1\"}}}", cats().view_of())?
-    assert a.confidence == 0.0
-    assert pick(a.category, a.confidence, 0.6).is_none()
-}
-
-test "none, a refusal and an unknown key are all no category" {
-    let none = parse("{\"answers\":{\"category\":{\"type\":\"choice\",\"choice\":\"none\",\"confidence\":1}}}", cats().view_of())?
-    assert none.category == ""
-    let refused = parse("{\"answers\":{\"category\":{\"type\":\"refusal\"}}}", cats().view_of())?
-    assert refused.category == ""
-    let unknown = parse("{\"answers\":{\"category\":{\"type\":\"choice\",\"choice\":\"c9\",\"confidence\":1}}}", cats().view_of())?
-    assert unknown.category == ""
+test "a refusal is no, and a question left out has no verdict" {
+    let got = parse("{\"answers\":{\"k2\":{\"type\":\"refusal\"},\"k9\":{\"type\":\"noul\",\"noul\":1}}}", ids().view_of())?
+    assert got.len() == 1
+    assert got[0].id == "k2" && got[0].probability == 0.0
 }
 
 priv fn readable(body: str) -> bool {
-    let answer = parse(body, cats().view_of()) catch { BadReply { .. } => return false }
-    !answer.category.is_empty()
+    let _ = parse(body, ids().view_of()) catch { BadReply { .. } => return false }
+    true
 }
 
-test "a response without the answer is refused" {
+test "a response without any answer is refused" {
     assert readable(REPLY)
     assert !readable("")
     assert !readable("{\"answers\":{}}")
     assert !readable("<html>Bad gateway</html>")
     assert !readable("{\"error\":{\"code\":400,\"message\":\"no\"}}")
-}
-
-test "an answer below the threshold is none" {
-    assert pick("Receipts", 0.91, 0.6) == .Some("Receipts")
-    assert pick("Receipts", 0.6, 0.6) == .Some("Receipts")
-    assert pick("Receipts", 0.59, 0.6).is_none()
-    assert pick("", 1.0, 0.0).is_none()
 }
 
 test "an error response gives its message" {

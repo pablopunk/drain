@@ -49,21 +49,21 @@
 
 <h2>Optional AI categories (off by default)</h2>
 <p>drain can sort your inbox into categories that you name. This is <strong>off by default</strong>, and nothing about your mail is sent until you enable it: drain first shows you what will be sent, you connect <strong>your own OpenRouter account</strong> (you sign in at OpenRouter in your browser, which gives drain an API key for your account), and you add at least one category.</p>
-<p>While it is on, drain sends one request for each mail in the loaded inbox (at most 100) that it has not sorted yet. Answers are cached, and a mail is sent again only if you change your categories or the model. Each request holds:</p>
+<p>While it is on, drain sends one request for each mail in the loaded inbox (at most 100) that it has not sorted yet. The request asks, for each of your categories, whether the mail belongs to it. Answers are cached: a mail is sent again only when you add a category, change what one means (its description, or its name if it has none) or change the model, and then only about the categories affected. Each request holds:</p>
 <ul>
 <li>the sender's <strong>name and email address</strong>;</li>
 <li>the <strong>subject</strong> (the first 200 characters at most);</li>
 <li>a <strong>snippet</strong> of the message preview (about 200 characters);</li>
 <li>your <strong>category names and descriptions</strong>.</li>
 </ul>
-<p>Along with them go the name of the model (by default <code>openai/gpt-6-luna-decisions</code>), drain's fixed instruction to choose a category or none, and your OpenRouter key to authorize the request. Message bodies beyond the snippet, and attachments, are never sent.</p>
+<p>Along with them go the name of the model (by default <code>openai/gpt-6-luna-decisions</code>), drain's fixed yes/no question for each category, and your OpenRouter key to authorize the request. Message bodies beyond the snippet, and attachments, are never sent.</p>
 <ul>
 <li>Requests go straight from your computer to <a href="https://openrouter.ai">OpenRouter</a>, which passes them to a model provider. The developer runs no server in between.</li>
 <li>Every request asks for <strong>zero data retention</strong> and refuses providers that collect data.</li>
 <li>The only purpose is to label your mail and preselect messages when you choose a category. You decide what happens to them; the AI never archives anything.</li>
 </ul>
 <p>Those commitments are OpenRouter's and the model provider's to keep. The developer of drain cannot verify or enforce them. What they do with your data, including any logging or safety retention, is governed by their terms and privacy policies and your OpenRouter account settings. See <a href="https://openrouter.ai/privacy">OpenRouter's privacy policy</a>.</p>
-<p>On your computer, your categories are saved in <code>~/.config/drain/categories.toml</code>, the answers (message identifier, category and confidence) are cached in <code>~/.cache/drain/categories.json</code>, and your OpenRouter key is kept in the operating system's keyring, or in a file only you can read if there is no keyring. Disconnecting in drain (<code>D</code> twice) turns the feature off, stops further data being sent, and deletes the key and the cached answers.</p>
+<p>On your computer, your categories are saved in <code>~/.config/drain/categories.toml</code>, the answers (message identifier, an identifier for the category and how likely the mail belongs to it) are cached in <code>~/.cache/drain/categories.json</code>, and your OpenRouter key is kept in the operating system's keyring, or in a file only you can read if there is no keyring. Disconnecting in drain (<code>D</code> twice) turns the feature off, stops further data being sent, and deletes the key and the cached answers.</p>
 
 <h2>Sharing</h2>
 <p>The developer receives none of your Google data, so does not share or sell it. Data leaves your computer only to reach Google, the sender websites described under sender icons, and, if you turn on the AI feature, OpenRouter and its model provider.</p>
