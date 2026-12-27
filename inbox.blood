@@ -282,7 +282,16 @@ priv fn archive_rows(mut b: Inbox, rows: Vec<u64>) -> u64 {
 /// Marks the selection, or the mail under the cursor, as read, or as unread when every one of
 /// them is read already. Returns how many mails changed.
 pub fn Inbox.toggle_read(mut b: Inbox) -> u64 {
-    let rows = b.targets()
+    flip_read(mut b, b.targets())
+}
+
+/// Changes only the open message, regardless of the list selection.
+pub fn Inbox.toggle_read_current(mut b: Inbox) -> u64 {
+    if b.current().is_none() { return 0 }
+    flip_read(mut b, [b.cursor])
+}
+
+priv fn flip_read(mut b: Inbox, rows: Vec<u64>) -> u64 {
     if rows.is_empty() { return 0 }
     let any_unread = false
     for i in rows { if b.mails[i].unread { any_unread = true } }

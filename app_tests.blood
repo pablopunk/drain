@@ -114,6 +114,19 @@ test "r marks the selection read" {
     assert s.note == "Changed 2 mails"
 }
 
+test "reader read action affects only the open mail despite selection" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('x'), ui.Mods {})
+    press(mut w, mut s, char('x'), ui.Mods {})
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    press(mut w, mut s, char('r'), ui.Mods {})
+    assert s.inbox.mails[0].unread
+    assert s.inbox.mails[1].unread
+    assert !s.inbox.mails[2].unread
+    assert s.note == "Changed 1 mail"
+}
+
 test "enter opens the mail in place of the list and escape goes back" {
     let w = scene()
     let s = State { inbox: drain.fake.inbox() }

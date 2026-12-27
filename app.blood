@@ -751,7 +751,7 @@ priv fn act(mut s: State, msg: Msg) {
         }
         .Read => {
             s.alert = ""
-            let n = s.inbox.toggle_read()
+            let n = if s.reading { s.inbox.toggle_read_current() } else { s.inbox.toggle_read() }
             if n > 0 { s.cache_stale = true }
             if n > 0 { s.note = "Changed ${count(n, "mail")}" }
         }

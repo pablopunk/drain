@@ -91,7 +91,7 @@ priv fn mail_actions(x: Inbox, mut out: Vec<Action>) {
         out.push(entry(.Archive, [ch('e'), ch('y')], "e", if !reading && x.picked > 0 { "archive ${x.picked}" } else { "archive" }, 2, "e y", "archive selected (or this one)"))
         let later = if x.aside { "unlater" } else { "later" }
         out.push(entry(.Later, [ch('l')], "l", if !reading && x.picked > 0 { "$later ${x.picked}" } else { later }, 2, "l", "set aside in Later, or bring back"))
-        out.push(entry(.Read, [ch('r')], "r", "read/unread", 4, "r", "read / unread"))
+        out.push(entry(.Read, [ch('r')], "r", if !reading && x.picked > 0 { "read/unread ${x.picked}" } else { "read/unread" }, 4, "r", "read / unread"))
     }
     if x.undo { out.push(entry(.Undo, [ch('u'), ctrl('z')], "u", "undo", 2, "u ctrl+z", "undo the last action")) }
     if !reading && x.picked > 0 {
