@@ -73,3 +73,26 @@ test "an error response gives its message" {
     assert error_message("{\"error\":{\"code\":402,\"message\":\"Insufficient credits\"}}") == "Insufficient credits"
     assert error_message("nonsense") == ""
 }
+
+test "metadata is included when known and age is calculated at request time" {
+    let m = mail("hello")
+    m.sent_ms = 86400000
+    m.thread_id = "abc"
+    m.list_id = "news.example"
+    m.list_unsubscribe = true
+    m.precedence = "bulk"
+    m.gmail_categories.push("CATEGORY_UPDATES")
+    m.labels.push("Label_1")
+    m.has_attachment = true
+    let body = request_at("m", cats().view_of(), m, 259200000)
+    assert body.contains("\"received_ms\":86400000")
+    assert body.contains("\"age_days\":2")
+    assert body.contains("\"thread_id\":\"abc\"")
+    assert body.contains("\"list_id\":\"news.example\"")
+    assert body.contains("\"list_unsubscribe\":true")
+    assert body.contains("\"precedence\":\"bulk\"")
+    assert body.contains("\"gmail_categories\":[\"CATEGORY_UPDATES\"]")
+    assert body.contains("\"gmail_label_ids\":[\"Label_1\"]")
+    assert body.contains("\"has_attachment\":true")
+    assert !body.contains("authentication")
+}

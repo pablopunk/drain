@@ -390,7 +390,9 @@ priv fn start(mut n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) needs { std.sys.
             categories.push(ai.config.categories[i].clone())
         }
         if asked.is_empty() { continue }
-        let body = drain.decisions.request(ai.config.model, categories.view_of(), m)
+        let wall = std.sys.Clock.wall()
+        let now_ms = if wall.ns > 0 { (wall.ns / 1_000_000).to_u64() } else { 0 }
+        let body = drain.decisions.request_at(ai.config.model, categories.view_of(), m, now_ms)
         let config = drain.curl.post_json_within(n.decisions_url, body, n.key, CURL_SECONDS)
         if !post(mut n, .Classify { mail, asked }, config) {
             halt(mut n, mut ai, "Could not run curl")

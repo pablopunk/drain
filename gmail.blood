@@ -21,7 +21,7 @@ pub fn search_url(query: str, page_token: str) -> str {
 }
 
 pub fn message_url(id: str) -> str {
-    "$API/$id?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date"
+    "$API/$id?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=List-Id&metadataHeaders=List-Unsubscribe&metadataHeaders=Precedence"
 }
 
 pub fn modify_url() -> str {
@@ -103,6 +103,12 @@ pub struct Message {
     pub snippet: str = ""
     /// Milliseconds since 1970, when Gmail received it.
     pub sent_ms: u64 = 0
+    pub has_attachment: bool = false
+    pub thread_id: str = ""
+    pub gmail_categories: Vec<str> = []
+    pub list_id: str = ""
+    pub list_unsubscribe: bool = false
+    pub precedence: str = ""
     pub unread: bool = false
     pub in_inbox: bool = false
     pub starred: bool = false
@@ -117,11 +123,13 @@ pub fn parse_message(json: str) -> Message fails { std.json.Bad } {
     let id = root.field("id")?.as_str()?
     let m = Message { id }
     m.snippet = root.str_or("snippet", "")?
+    m.thread_id = root.str_or("threadId", "")?
     m.sent_ms = std.num.parse_u64(root.str_or("internalDate", "0")?) ?? 0
     if root.get_field("labelIds")? is .Some(found) {
         let labels = found
         while labels.next_elem()? is .Some(label) {
             let name = label.as_str()?
+            if name.starts_with("CATEGORY_") { m.gmail_categories.push(name.clone()) }
             if name == "UNREAD" { m.unread = true }
             if name == "INBOX" { m.in_inbox = true }
             if name == "STARRED" { m.starred = true }
@@ -129,16 +137,32 @@ pub fn parse_message(json: str) -> Message fails { std.json.Bad } {
         }
     }
     if root.get_field("payload")? is .Some(payload) {
+        m.has_attachment = has_attachment(payload, 0)?
         if payload.get_field("headers")? is .Some(found) {
             let headers = found
             while headers.next_elem()? is .Some(h) {
                 let name = std.text.ascii_lower_str(h.str_or("name", "")?)
                 if name == "from" { m.from = h.str_or("value", "")? }
                 if name == "subject" { m.subject = h.str_or("value", "")? }
+                if name == "list-id" { m.list_id = clean(h.str_or("value", "")?) }
+                if name == "list-unsubscribe" { m.list_unsubscribe = !h.str_or("value", "")?.is_empty() }
+                if name == "precedence" { m.precedence = clean(h.str_or("value", "")?) }
             }
         }
     }
     m
+}
+
+priv fn has_attachment(part: std.json.Cursor, depth: u64) -> bool fails { std.json.Bad } {
+    if depth > 30 { return false }
+    if !part.str_or("filename", "")?.is_empty() { return true }
+    if part.get_field("parts")? is .Some(found) {
+        let parts = found
+        while parts.next_elem()? is .Some(child) {
+            if has_attachment(child, depth + 1)? { return true }
+        }
+    }
+    false
 }
 
 pub struct Sender {
@@ -375,6 +399,12 @@ pub fn to_mail(m: Message, id: u64, now: std.time.Timestamp, now_offset: i64, se
         preview: clean(unescape(m.snippet))
         when: when_label(std.time.at_offset(sent, sent_offset), std.time.at_offset(now, now_offset))
         sent_ms: m.sent_ms
+        has_attachment: m.has_attachment
+        thread_id: m.thread_id.clone()
+        gmail_categories: m.gmail_categories.clone()
+        list_id: m.list_id.clone()
+        list_unsubscribe: m.list_unsubscribe
+        precedence: m.precedence.clone()
         unread: m.unread
         starred: m.starred
         labels: m.labels.clone()

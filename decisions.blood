@@ -46,10 +46,15 @@ priv fn question(cat: drain.categories.Category) -> str {
 }
 
 /// The JSON body asking, for each of `categories`, whether one mail belongs to it: one yes/no
-/// question each, keyed by the category's id. It carries the sender, the subject and a snippet
-/// of the preview, and nothing else about the mail. Routing is restricted to zero data retention
+/// question each, keyed by the category's id. It carries the preview and available metadata.
+/// Routing is restricted to zero data retention
 /// endpoints from providers that do not collect data.
 pub fn request(model: str, categories: [drain.categories.Category], mail: drain.inbox.Mail) -> str {
+    request_at(model, categories, mail, 0)
+}
+
+/// `now_ms` is used only for the request, never in the answer cache key.
+pub fn request_at(model: str, categories: [drain.categories.Category], mail: drain.inbox.Mail, now_ms: u64) -> str {
     let sender = if mail.address.is_empty() { mail.from.clone() } else { "${mail.from} <${mail.address}>" }
     let b = std.bytes.Bytes.new()
     b.push_str("{\"model\":")
@@ -60,6 +65,38 @@ pub fn request(model: str, categories: [drain.categories.Category], mail: drain.
     put(mut b, snippet(mail.subject, SNIPPET_CHARS))
     b.push_str(",\"snippet\":")
     put(mut b, snippet(mail.preview, SNIPPET_CHARS))
+    if mail.sent_ms > 0 { b.push_str(",\"received_ms\":${mail.sent_ms}") }
+    if mail.sent_ms > 0 && now_ms >= mail.sent_ms { b.push_str(",\"age_days\":${(now_ms - mail.sent_ms) / 86_400_000}") }
+    if mail.has_attachment { b.push_str(",\"has_attachment\":true") }
+    if !mail.thread_id.is_empty() {
+        b.push_str(",\"thread_id\":")
+        put(mut b, snippet(mail.thread_id, SNIPPET_CHARS))
+    }
+    if !mail.list_id.is_empty() {
+        b.push_str(",\"list_id\":")
+        put(mut b, snippet(mail.list_id, SNIPPET_CHARS))
+    }
+    if mail.list_unsubscribe { b.push_str(",\"list_unsubscribe\":true") }
+    if !mail.precedence.is_empty() {
+        b.push_str(",\"precedence\":")
+        put(mut b, snippet(mail.precedence, SNIPPET_CHARS))
+    }
+    if !mail.gmail_categories.is_empty() {
+        b.push_str(",\"gmail_categories\":[")
+        for i in 0..mail.gmail_categories.len() {
+            if i > 0 { b.push_str(",") }
+            put(mut b, mail.gmail_categories[i])
+        }
+        b.push_str("]")
+    }
+    if !mail.labels.is_empty() {
+        b.push_str(",\"gmail_label_ids\":[")
+        for i in 0..mail.labels.len() {
+            if i > 0 { b.push_str(",") }
+            put(mut b, mail.labels[i])
+        }
+        b.push_str("]")
+    }
     b.push_str("},\"questions\":{")
     for i in 0..categories.len {
         let cat = categories[i]

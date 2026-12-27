@@ -100,7 +100,7 @@ priv fn disclosure(s: drain.State, mut v: ui.View<drain.Msg>, l: Looks) {
     let model = s.ai.config.model.clone()
     v.scroll("disclosure", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
         para(mut v, "title", "Sort mail into your own categories", l.title)
-        para(mut v, "sent", "Sends each mail's sender, subject and first ${drain.decisions.SNIPPET_CHARS} characters, plus your category names and descriptions. Never full bodies or attachments.", l.text)
+        para(mut v, "sent", "Sends each mail's sender, subject, first ${drain.decisions.SNIPPET_CHARS} preview characters, receipt time and age, known attachment presence, Gmail thread ID, category and label IDs, and newsletter headers when available, plus your category names and descriptions. Never full bodies or attachments.", l.text)
         para(mut v, "where", "Straight to OpenRouter and the provider of $model, with zero data retention requested. drain has no server.", l.text)
         para(mut v, "choice", "Uses your OpenRouter account and credits. It only selects; it never archives.", l.text)
     }

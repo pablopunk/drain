@@ -160,3 +160,15 @@ test "search URL encodes Gmail syntax and opaque page tokens" {
     assert search_url("from:a@example.com subject:hello world", "") == "$API?maxResults=100&q=from%3Aa%40example.com%20subject%3Ahello%20world"
     assert search_url("in:anywhere", "a+b/=") == "$API?maxResults=100&q=in%3Aanywhere&pageToken=a%2Bb%2F%3D"
 }
+
+test "metadata keeps newsletter, category, thread and known attachment information" {
+    let m = parse_message(r#"{"id":"abc","threadId":"def","internalDate":"86400000","labelIds":["CATEGORY_UPDATES","Label_1"],"payload":{"headers":[{"name":"List-Id","value":"News <news.example>"},{"name":"List-Unsubscribe","value":"<https://example.test/unsubscribe>"},{"name":"Precedence","value":"bulk"}],"parts":[{"filename":"report.pdf"}]}}"#)?
+    assert m.thread_id == "def"
+    assert m.sent_ms == 86400000
+    assert m.gmail_categories.len() == 1
+    assert m.labels.len() == 1
+    assert m.list_id == "News <news.example>"
+    assert m.list_unsubscribe
+    assert m.precedence == "bulk"
+    assert m.has_attachment
+}
