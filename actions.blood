@@ -320,6 +320,10 @@ pub fn actions(s: State) -> Vec<Action> {
         if help_len(s) > help_room(s) {
             out.push(entry(.Down, [ch('j'), plain(ui.KeyIn.Down)], "j", "scroll down", 2, "", ""))
             out.push(entry(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", "scroll up", 2, "", ""))
+            out.push(entry(.PageDown, [plain(ui.KeyIn.PageDown)], "pgdn", "page down", 3, "", ""))
+            out.push(entry(.PageUp, [plain(ui.KeyIn.PageUp)], "pgup", "page up", 3, "", ""))
+            out.push(entry(.Top, [ch('g'), plain(ui.KeyIn.Home)], "g", "first", 7, "", ""))
+            out.push(entry(.Bottom, upper('G'), "G", "last", 7, "", ""))
         }
         out.push(quit(3))
         out.push(palette_entry(false))

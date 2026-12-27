@@ -225,6 +225,14 @@ test "help too tall for the window scrolls with j and k" {
     press(mut w, mut s, char('j'), ui.Mods {})
     press(mut w, mut s, char('k'), ui.Mods {})
     assert s.help && s.help_top == 1 && s.inbox.cursor == 0
+    press(mut w, mut s, ui.KeyIn.PageDown, ui.Mods {})
+    assert s.help_top > 1
+    press(mut w, mut s, ui.KeyIn.PageUp, ui.Mods {})
+    assert s.help_top <= 1
+    press(mut w, mut s, char('G'), ui.Mods { shift: true })
+    assert s.help_top == help_len(s) - help_room(s)
+    press(mut w, mut s, char('g'), ui.Mods {})
+    assert s.help_top == 0
 }
 
 test "categories work without a mouse: i edits, dd deletes, a adds" {

@@ -521,6 +521,10 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Up if s.help => {
             if s.help_top > 0 { s.help_top -= 1 }
         }
+        .PageDown if s.help => s.help_top = std.num.min(s.help_top + help_room(s), help_len(s).saturating_sub(help_room(s)))
+        .PageUp if s.help => s.help_top = s.help_top.saturating_sub(help_room(s))
+        .Top if s.help => s.help_top = 0
+        .Bottom if s.help => s.help_top = help_len(s).saturating_sub(help_room(s))
         .SignIn => {
             if s.screen == .SignIn {
                 s.screen = .SigningIn
