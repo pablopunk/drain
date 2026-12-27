@@ -310,7 +310,9 @@ pub fn main() -> u8 {
                 }
                 for request in state.requests { if request is .Load { refresh_at = now + refresh_interval; break } }
                 let wall = std.sys.Clock.wall()
+                let previous_minute = state.now_ms / 60_000
                 state.now_ms = if wall.ns > 0 { (wall.ns / 1_000_000).to_u64() } else { 0 }
+                if previous_minute != state.now_ms / 60_000 && !state.followups.is_empty() { r.invalidate_all() }
                 state.account = gmail.account()
                 if schedule_valid && !state.account.is_empty() && state.inbox.unsaved_count() == 0 && now >= due_retry_at {
                     let due = drain.followup.due(state.followups, state.account, state.now_ms)

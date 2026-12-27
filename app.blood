@@ -1155,7 +1155,7 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                             let tags = drain.ai.tags(s.ai, m)
                             let taken = std.num.min(m.from.len(), cols / 2) + m.when.len() + 8
                             for k in 0..std.num.min(tags.len(), ROW_TAGS) { taken += std.num.min(tags[k].len(), 18) + 5 }
-                            if m.later { taken += 8 }
+                            if m.later { taken += 16 }
                             if tags.len() > ROW_TAGS { taken += 4 }
                             let free = if cols > taken { cols - taken } else { 0 }
                             // The `Later` label has its own tag.

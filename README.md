@@ -11,7 +11,7 @@
 - **Bulk everything**: select with `x`, archive with `e`, undo with `u`
 - **Instant**: opens on your cached inbox, syncs in the background
 - **Search**: `/` looks through all your Gmail history
-- **Later**: `l` sets a mail aside
+- **Later**: `l` sets a mail aside for 24 hours
 - **Your own AI categories**: optional, off by default, with your OpenRouter key
 - **No server**: talks straight to Gmail
 - **Omarchy native**: follows your theme live

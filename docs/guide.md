@@ -6,7 +6,7 @@
 
 The mouse works too: click a mail to open it, click or drag its checkbox to select, Shift-click for a range, Ctrl- or right-click to tick one, scroll or drag the scrollbar, and click the words in the footer.
 
-`l` sets mail aside for **Later** (`l` again brings it back). It stays in your Gmail inbox under a `Later` label, which drain creates the first time, but leaves `All`, so you can reach zero; find it in the `Later` tab (`2`).
+`l` sets mail aside for **Later** for 24 hours (`l` again brings it back). It stays in your Gmail inbox under a `Later` label, which drain creates the first time, but leaves `All`; find it in the `Later` tab (`2`) with its remaining time. Drain stores the deadline locally for each account and removes the label when it is due. Drain must be running and connected to Gmail to bring it back; overdue mail returns after the next launch or successful connection. Existing Later labels without a local deadline stay there until you bring them back yourself. The sample inbox does not save schedules.
 
 Drain opens on your last inbox right away and syncs in the background every two minutes. Press `Ctrl+R` to refresh on demand. During sync, what you did elsewhere applies quietly, and new mail waits in a row at the top until you press `n`. The cache is `~/.cache/drain/inbox.json`, readable only by you and deleted on sign-out. Each row also shows its Gmail labels, in their Gmail colors, and a `*` when starred.
 
