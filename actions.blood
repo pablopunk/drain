@@ -22,9 +22,10 @@ pub struct Action {
     pub what: str
     /// How much the footer wants it: 1 is kept longest in a narrow window, 0 is never shown.
     pub rank: u64 = 0
-    /// The key column of the help screen; empty when another row there covers this one.
+    /// The key column of the help screen: empty to show `cap` and `what`, `-` when the row
+    /// above covers this one.
     pub doc: str = ""
-    /// What the help screen says, when the footer's word is too short or changes.
+    /// What the help screen says beside `doc`.
     pub long: str = ""
     /// How many presses it takes.
     pub presses: u64 = 1
@@ -80,7 +81,7 @@ priv fn mail_actions(x: Inbox, mut out: Vec<Action>) {
             out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "back", 1, "", ""))
         }
         out.push(entry(.Down, [ch('j'), plain(ui.KeyIn.Down)], "j", if reading { "next" } else { "down" }, 4, "j k ↓ ↑", "next, previous"))
-        out.push(entry(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", if reading { "previous" } else { "up" }, 4, "", ""))
+        out.push(entry(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", if reading { "previous" } else { "up" }, 4, "-", ""))
         out.push(entry(.Open, [plain(ui.KeyIn.Enter)], "enter", if reading { "close" } else { "open" }, if reading { 0 } else { 1 }, "enter", "open, close"))
         out.push(entry(.Toggle, [ch('x'), plain(ui.KeyIn.Space)], "x", "select", if reading { 7 } else { 1 }, "x space", "select, then next"))
         out.push(entry(.SelectSender, [ch('s')], "s", "sender", if reading || x.picked > 0 { 8 } else { 5 }, "s", "select everything from this sender"))
@@ -96,24 +97,23 @@ priv fn mail_actions(x: Inbox, mut out: Vec<Action>) {
     }
     if !empty {
         out.push(entry(.ExtendDown, [shifted(ui.KeyIn.Char { ch: 'J' }), ch('J'), shifted(ui.KeyIn.Down)], "J", "extend ↓", 7, "J K shift+↓↑", "extend selection"))
-        out.push(entry(.ExtendUp, [shifted(ui.KeyIn.Char { ch: 'K' }), ch('K'), shifted(ui.KeyIn.Up)], "K", "extend ↑", 7, "", ""))
+        out.push(entry(.ExtendUp, [shifted(ui.KeyIn.Char { ch: 'K' }), ch('K'), shifted(ui.KeyIn.Up)], "K", "extend ↑", 7, "-", ""))
         out.push(entry(.Top, [ch('g'), plain(ui.KeyIn.Home)], "g", "first", 9, "g G home end", "first, last"))
-        out.push(entry(.Bottom, [shifted(ui.KeyIn.Char { ch: 'G' }), ch('G'), plain(ui.KeyIn.End)], "G", "last", 9, "", ""))
+        out.push(entry(.Bottom, [shifted(ui.KeyIn.Char { ch: 'G' }), ch('G'), plain(ui.KeyIn.End)], "G", "last", 9, "-", ""))
         out.push(entry(.PageDown, [plain(ui.KeyIn.PageDown), ctrl('d')], "pgdn", "page ↓", 10, "pgdn pgup", "ten down, ten up"))
         out.push(entry(.PageUp, [plain(ui.KeyIn.PageUp), ctrl('u')], "pgup", "page ↑", 10, "ctrl+d ctrl+u", "ten down, ten up"))
     }
     if !x.tabs.is_empty() {
         let count = x.tabs.len() + 1
         out.push(entry(.NextTab, [plain(ui.KeyIn.Tab)], "tab", "next tab", 3, "tab shift+tab", "next, previous tab"))
-        out.push(entry(.PrevTab, [shifted(ui.KeyIn.Tab)], "shift+tab", "prev tab", 9, "", ""))
+        out.push(entry(.PrevTab, [shifted(ui.KeyIn.Tab)], "shift+tab", "prev tab", 9, "-", ""))
         for i in 0..std.num.min(count, 9) {
             let name = if i == 0 { "All" } else { x.tabs[i - 1].clone() }
-            out.push(entry(.TabAt(i), [ch('1' + i.to_u32())], "${i + 1}", name, 0, if i == 0 { "1-9" } else { "" }, "open that tab"))
+            out.push(entry(.TabAt(i), [ch('1' + i.to_u32())], "${i + 1}", name, 0, if i == 0 { "1-9" } else { "-" }, "open that tab"))
         }
     }
     out.push(ai(.Pick, [ch('c')], "c", "categories", 3, "c", "select a category (AI)"))
     out.push(ai(.Manage, upper('C'), "C", "manage", 9, "C", "categories, even with AI off"))
-    out.push(entry(.Help, upper('?'), "?", "keys", 1, "?", "these keys"))
 }
 
 /// What the AI screens offer depends on.
@@ -146,7 +146,7 @@ priv fn category_actions(x: Categories, mut out: Vec<Action>) {
         }
         .List => {
             out.push(ai(.Down, [ch('j'), plain(ui.KeyIn.Down)], "j", "down", 4, "j k ↓ ↑", "next, previous"))
-            out.push(ai(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", "up", 4, "", ""))
+            out.push(ai(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", "up", 4, "-", ""))
             let choose = if !x.on_category { "new" } else if x.on { "select" } else { "edit" }
             out.push(ai(.Choose, [plain(ui.KeyIn.Enter)], "enter", choose, 1, "enter", "select its mails"))
             out.push(ai(.Add, [ch('a'), ch('o')], "a", "new", 1, "a o", "new category"))
@@ -161,7 +161,7 @@ priv fn category_actions(x: Categories, mut out: Vec<Action>) {
             }
             // The same numbers as the tabs, where 1 is All.
             for i in 0..x.numbered {
-                out.push(ai(.Number(i), [ch('2' + i.to_u32())], "${i + 2}", "select", 0, if i == 0 { "2-9" } else { "" }, "select that category"))
+                out.push(ai(.Number(i), [ch('2' + i.to_u32())], "${i + 2}", "select", 0, if i == 0 { "2-9" } else { "-" }, "select that category"))
             }
             if x.confirm_disconnect {
                 out.push(ai(.Disconnect, upper('D'), "D", "again: disconnect", 1, "DD", "disconnect AI"))
@@ -182,60 +182,80 @@ priv fn sign_out() -> Action {
 
 priv fn quit(rank: u64) -> Action { entry(.Quit, [ch('q')], "q", "quit", rank, "q", "quit") }
 
-/// Everything that can be done right now, on whichever screen is up.
+/// What `?` lists: everything that can be done on the screen it was pressed on.
+pub fn context(s: State) -> Vec<Action> {
+    let out: Vec<Action> = []
+    screen_actions(s, mut out)
+    out
+}
+
+/// How many help rows the window has room for.
+pub fn help_room(s: State) -> u64 {
+    let h = s.list_h - 110.0
+    if h < HELP_ROW { 1 } else { (h / HELP_ROW).to_u64() }
+}
+
+/// How many rows the help screen has.
+pub fn help_len(s: State) -> u64 {
+    let n: u64 = 0
+    for a in context(s) { if a.doc != "-" { n += 1 } }
+    n
+}
+
+/// Everything that can be done right now, on whichever screen is up. `?` is always last.
 pub fn actions(s: State) -> Vec<Action> {
     let out: Vec<Action> = []
+    if s.help {
+        out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "close", 1, "", ""))
+        if help_len(s) > help_room(s) {
+            out.push(entry(.Down, [ch('j'), plain(ui.KeyIn.Down)], "j", "scroll down", 2, "", ""))
+            out.push(entry(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", "scroll up", 2, "", ""))
+        }
+        out.push(quit(3))
+        out.push(entry(.Help, upper('?'), "?", "close", 1, "", ""))
+        return out
+    }
+    screen_actions(s, mut out)
+    // In a field `?` is just a character, so the row being typed in takes it with Ctrl.
+    if s.ai.screen == .Edit {
+        let keys: Vec<Chord> = [ctrl('/'), ctrl('?'), Chord { key: ui.KeyIn.Char { ch: '?' }, mods: ui.Mods { cmd: true, shift: true } }]
+        out.push(entry(.Help, move keys, "ctrl+?", "help", 1, "-", ""))
+    } else {
+        out.push(entry(.Help, upper('?'), "?", "help", 1, "-", ""))
+    }
+    out
+}
+
+/// What the screen under the help offers.
+priv fn screen_actions(s: State, mut out: Vec<Action>) {
     if s.ai.open() {
         let n = s.ai.config.categories.len()
         category_actions(Categories { screen: s.ai.screen, on_category: s.ai.cursor < n, on: s.ai.on(), confirm_remove: s.ai.confirm_remove, confirm_disconnect: s.ai.confirm_disconnect, numbered: std.num.min(n, 8) }, mut out)
-        return out
+        return
     }
     match s.screen {
         .Inbox => {
-            if s.help {
-                out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "close", 1, "", ""))
-                // Side by side it all fits; as one column it may need scrolling.
-                if s.win_w < HELP_WIDE {
-                    out.push(entry(.Down, [ch('j'), plain(ui.KeyIn.Down)], "j", "scroll down", 2, "", ""))
-                    out.push(entry(.Up, [ch('k'), plain(ui.KeyIn.Up)], "k", "scroll up", 2, "", ""))
-                }
-                out.push(entry(.Help, upper('?'), "?", "close", 0, "", ""))
-            } else {
-                let tabs: Vec<str> = []
-                if tabbed(s) { for c in s.ai.config.categories { tabs.push(c.name.clone()) } }
-                let empty = s.inbox.is_empty()
-                mail_actions(Inbox {
-                    reading: s.reading && !empty
-                    picked: s.inbox.selected_count()
-                    new_mail: s.inbox.incoming.len()
-                    retry: s.sync_failed
-                    tabs
-                    undo: s.inbox.can_undo()
-                    load_more: empty && s.more
-                    empty
-                }, mut out)
-            }
+            let tabs: Vec<str> = []
+            if tabbed(s) { for c in s.ai.config.categories { tabs.push(c.name.clone()) } }
+            let empty = s.inbox.is_empty()
+            mail_actions(Inbox {
+                reading: s.reading && !empty
+                picked: s.inbox.selected_count()
+                new_mail: s.inbox.incoming.len()
+                retry: s.sync_failed
+                tabs
+                undo: s.inbox.can_undo()
+                load_more: empty && s.more
+                empty
+            }, mut out)
         }
         .SignIn => out.push(entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""))
         .SigningIn => out.push(entry(.CancelSignIn, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""))
         .Loading => { if s.load_failed { out.push(entry(.Reload, [plain(ui.KeyIn.Enter)], "enter", "try again", 1, "", "")) } }
         .Checking => {}
     }
-    out.push(quit(if s.screen != .Inbox { 1 } else if s.help { 1 } else { 7 }))
-    if s.live && s.screen != .SignIn && !s.help { out.push(sign_out()) }
-    out
-}
-
-/// Every action there is, for the help screen.
-pub fn catalog(live: bool) -> (Vec<Action>, Vec<Action>) {
-    let mail: Vec<Action> = []
-    mail_actions(Inbox { new_mail: 1, tabs: [""], undo: true, picked: 0 }, mut mail)
-    mail.push(quit(0))
-    if live { mail.push(sign_out()) }
-    let categories: Vec<Action> = []
-    category_actions(Categories { screen: .List, on_category: true, on: true, numbered: 1 }, mut categories)
-    category_actions(Categories { screen: .Edit }, mut categories)
-    (mail, categories)
+    out.push(quit(if s.screen != .Inbox { 1 } else { 7 }))
+    if s.live && s.screen != .SignIn { out.push(sign_out()) }
 }
 
 /// The keyboard's version of what a pointer message does: the same thing at the cursor.
@@ -298,16 +318,16 @@ pub fn action_button(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, key: str,
 pub struct Footer {
     pub top: Vec<u64>
     pub bottom: Vec<u64>
-    /// Something didn't fit, so the help entry says there is more.
-    pub more: bool
 }
 
 /// Fits the actions that want a place on two lines of `first` and `second` cells, in order,
-/// dropping the least wanted until they do.
+/// dropping the least wanted until they do. `?` always ends the second line.
 pub fn footer(acts: Vec<Action>, first: u64, second: u64) -> Footer {
+    let help = find(acts, .Help)
+    let taken: u64 = if help is .Some(i) { acts[i].cap.len() + acts[i].what.len() + 3 } else { 0 }
+    let room = if second > taken { second - taken } else { 0 }
     let shown: Vec<u64> = []
-    for i in 0..acts.len() { if acts[i].rank > 0 { shown.push(i) } }
-    let more = false
+    for i in 0..acts.len() { if acts[i].rank > 0 && acts[i].msg != .Help { shown.push(i) } }
     loop {
         let top: Vec<u64> = []
         let bottom: Vec<u64> = []
@@ -323,24 +343,26 @@ pub fn footer(acts: Vec<Action>, first: u64, second: u64) -> Footer {
                 bottom.push(i)
             }
         }
-        if below <= second || shown.len() <= 1 { break Footer { top, bottom, more } }
+        if below <= room || shown.len() <= 1 {
+            if help is .Some(i) { bottom.push(i) }
+            break Footer { top, bottom }
+        }
         let worst: u64 = 0
         for k in 1..shown.len() {
             if acts[shown[k]].rank >= acts[shown[worst]].rank { worst = k }
         }
         let _ = (try shown.remove(worst)).is_ok()
-        more = true
     }
 }
 
 /// Draws one line of the footer's entries as buttons.
-pub fn footer_bar(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, key: str, entries: Vec<u64>, more: bool) {
+pub fn footer_bar(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, key: str, entries: Vec<u64>) {
     let muted = v.style(ui.Style { color: .Some(s.pal.muted), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
     let chip = v.style(ui.Style { hover_bg: .Some(s.pal.selected()), radius: std.num.min(5.0, s.radius) })
     v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
         for i in entries {
             v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 2.0), style: chip }) { mut v =>
-                v.text("label", if more && acts[i].msg == .Help { "${acts[i].cap} more" } else { acts[i].text() }, muted)
+                v.text("label", acts[i].text(), muted)
             }
             clickable(s, acts, mut v, acts[i].msg.clone())
         }

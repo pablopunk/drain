@@ -2,7 +2,7 @@
 /// which.
 namespace drain
 
-const SCREENS: u64 = 18
+const SCREENS: u64 = 19
 
 priv fn two_categories(on: bool) -> State {
     let s = State { inbox: drain.fake.inbox() }
@@ -46,6 +46,11 @@ priv fn screen(i: u64) -> State {
             s.ai.cursor = 2
         }
         16 => press(mut w, mut s, char('e'), ui.Mods {})
+        // The help over the row being typed in.
+        18 => {
+            s.ai.screen = .Edit
+            s.help = true
+        }
         _ => s.inbox.incoming.push(drain.inbox.Mail { id: 900, gmail_id: "new", from: "N", subject: "S", preview: "B", when: "09:00" })
     }
     s
@@ -178,11 +183,14 @@ test "a usual window has room for nearly every key, and a narrow one says there 
         assert usual.contains(find(acts, msg) ?? 999)
     }
     let narrow = footer(acts, 40, 40)
-    assert narrow.more
+    assert listed(acts, 40).len() < usual.len()
     assert narrow.top.contains(find(acts, .Open) ?? 999)
     assert listed(acts, 40).contains(find(acts, .Help) ?? 999)
     // The categories never lose one.
-    for i in [6u64, 7, 8] { assert !footer(actions(screen(i)), 60, 60).more }
+    for i in [6u64, 7, 8] {
+        let all = actions(screen(i))
+        for k in 0..all.len() { assert all[k].rank == 0 || listed(all, 60).contains(k) }
+    }
 }
 
 test "the focused row writes its own actions" {
@@ -202,9 +210,37 @@ test "the focused row writes its own actions" {
     }
 }
 
-test "a narrow help screen scrolls with j and k" {
+test "? help ends the footer of every screen" {
+    for i in 0..SCREENS {
+        let acts = actions(screen(i))
+        for line in [20u64, 60, 114] {
+            let f = footer(acts, line, line)
+            assert !f.bottom.is_empty()
+            let last = acts[f.bottom[f.bottom.len() - 1]]
+            // Typing takes `?` itself, so the edited row asks for Ctrl with it.
+            assert last.msg == .Help && last.cap == if i == 8 { "ctrl+?" } else { "?" }
+        }
+    }
+}
+
+test "? lists what the screen it was pressed on can do, and closes again" {
+    for i in [0u64, 2, 6, 9, 11, 14] {
+        let w = scene()
+        let s = screen(i)
+        let before = context(s)
+        press(mut w, mut s, char('?'), ui.Mods { shift: true })
+        assert s.help
+        let listed = context(s)
+        assert listed.len() == before.len() && !listed.is_empty()
+        for k in 0..listed.len() { assert listed[k].msg == before[k].msg }
+        press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+        assert !s.help && context(s).len() == before.len()
+    }
+}
+
+test "help too tall for the window scrolls with j and k" {
     let w = scene()
-    let s = State { inbox: drain.fake.inbox(), win_w: 500.0 }
+    let s = State { inbox: drain.fake.inbox(), list_h: 300.0 }
     press(mut w, mut s, char('?'), ui.Mods {})
     press(mut w, mut s, char('j'), ui.Mods {})
     press(mut w, mut s, char('j'), ui.Mods {})

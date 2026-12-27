@@ -86,11 +86,11 @@ pub fn draw(s: drain.State, mut v: ui.View<drain.Msg>) {
             v.row("first", ui.Box { align: .Center, gap: 18.0 }) { mut v =>
                 if !note.is_empty() { v.text("note", note, l.accent) }
                 v.space()
-                drain.footer_bar(s, acts, mut v, "hints", entries.top, entries.more)
+                drain.footer_bar(s, acts, mut v, "hints", entries.top)
             }
             v.row("second", ui.Box { align: .Center }) { mut v =>
                 v.space()
-                drain.footer_bar(s, acts, mut v, "hints", entries.bottom, entries.more)
+                drain.footer_bar(s, acts, mut v, "hints", entries.bottom)
             }
         }
     }

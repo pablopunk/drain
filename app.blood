@@ -8,8 +8,8 @@ pub const ROW_H: f32 = 66.0
 pub const HEADER_H: f32 = 44.0
 /// Two lines, so that nearly every key that works can be on screen.
 pub const FOOTER_H: f32 = 52.0
-/// From this width the help screen has two columns.
-pub const HELP_WIDE: f32 = 860.0
+/// The height of one row of the help screen.
+pub const HELP_ROW: f32 = 24.0
 pub const TEXT_PT: f32 = 13.0
 /// The favicon or monogram beside each sender.
 pub const AVATAR: f32 = 24.0
@@ -75,10 +75,8 @@ pub struct State {
     /// The mail under the cursor fills the window instead of the list.
     pub reading: bool = false
     pub help: bool = false
-    /// The first help row shown, when the list is one column too tall for the window.
+    /// The first help row shown, when the list is too tall for the window.
     pub help_top: u64 = 0
-    /// The window's width, which the loop keeps up to date.
-    pub win_w: f32 = 960.0
     /// What the last action did, shown in the footer with the undo hint.
     pub note: str = ""
     /// The Crimson Mail app icon, uploaded once the window is open; none until then.
@@ -349,6 +347,21 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Quit => cmds.quit()
+        .Help => {
+            s.help = !s.help
+            s.help_top = 0
+            if !s.help { refocus(s, mut cmds) }
+        }
+        .Close if s.help => {
+            s.help = false
+            refocus(s, mut cmds)
+        }
+        .Down if s.help => {
+            if s.help_top + help_room(s) < help_len(s) { s.help_top += 1 }
+        }
+        .Up if s.help => {
+            if s.help_top > 0 { s.help_top -= 1 }
+        }
         .SignIn => {
             if s.screen == .SignIn {
                 s.screen = .SigningIn
@@ -380,7 +393,6 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Ai(m) => {
             if s.screen == .Inbox {
-                s.help = false
                 s.reading = false
                 drain.ai.update(mut s.ai, mut s.inbox, m.clone(), mut cmds)
                 // Picking a category in the list opens its tab with all of it selected.
@@ -488,11 +500,16 @@ priv fn reload(mut s: State) {
     s.requests.push(.Load)
 }
 
+/// Closing the help over the row being typed in puts the typing back.
+priv fn refocus(s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.ai.screen == .Edit { cmds.focus(drain.ai.field_id("name")) }
+}
+
 /// The keys that work on the list.
 priv fn act(mut s: State, msg: Msg) {
     match msg {
-        .Down => if s.help { s.help_top += 1 } else { s.inbox.down() }
-        .Up => if s.help { s.help_top = if s.help_top > 0 { s.help_top - 1 } else { 0 } } else { s.inbox.up() }
+        .Down => s.inbox.down()
+        .Up => s.inbox.up()
         .Top => s.inbox.top()
         .Bottom => s.inbox.bottom()
         .PageDown => s.inbox.move_by(PAGE)
@@ -544,14 +561,8 @@ priv fn act(mut s: State, msg: Msg) {
                 s.reading = !s.reading && s.inbox.current().is_some()
             }
         }
-        .Help => {
-            s.help = !s.help
-            s.help_top = 0
-        }
         .Close => {
-            if s.help {
-                s.help = false
-            } else if s.reading {
+            if s.reading {
                 s.reading = false
             } else {
                 s.inbox.clear_selection()
@@ -592,7 +603,7 @@ priv fn cells(w: f32, pt: f32) -> u64 {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    if s.ai.open() {
+    if s.ai.open() && !s.help {
         drain.aiview.draw(s, mut v)
         return
     }
@@ -615,7 +626,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.row("head", ui.Box { h: .Fixed(HEADER_H), align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
             if !s.icon_small.is_none() { v.image("logo", ui.Size { w: 22.0, h: 22.0 }, s.icon_small) }
             v.text("name", "drain", accent)
-            if s.screen == .Inbox {
+            if s.help {
+                v.text("box", "keys", strong)
+            } else if s.screen == .Inbox {
                 v.text("box", "Inbox", strong)
                 v.space()
                 if picked > 0 {
@@ -628,10 +641,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         v.rect("rule-top", ui.Box { h: .Fixed(1.0), style: rule })
         let body_h = vp.h - HEADER_H - FOOTER_H - 2.0
-        if s.screen != .Inbox {
-            welcome(s, acts, mut v, body_h)
-        } else if s.help {
+        if s.help {
             help(s, mut v, body_h)
+        } else if s.screen != .Inbox {
+            welcome(s, acts, mut v, body_h)
         } else if s.inbox.is_empty() {
             if has_news(s) { news(s, acts, mut v) }
             empty(s, acts, mut v, body_h - if has_news(s) { NEW_H } else { 0.0 })
@@ -685,11 +698,11 @@ priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
             }
             if !ai_note.is_empty() { v.text("ai", fit(ai_note, if room > used { room - used } else { 0 }), muted) }
             v.space()
-            footer_bar(s, acts, mut v, "hints", entries.top, entries.more)
+            footer_bar(s, acts, mut v, "hints", entries.top)
         }
         v.row("second", ui.Box { align: .Center }) { mut v =>
             v.space()
-            footer_bar(s, acts, mut v, "hints", entries.bottom, entries.more)
+            footer_bar(s, acts, mut v, "hints", entries.bottom)
         }
     }
 }
@@ -1001,47 +1014,25 @@ priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
     let title = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
     let text = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
     let keycap = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, ui.FACE_MONO) })
-    let (mail, categories) = catalog(s.live)
+    let acts = context(s)
     v.scroll("help", ui.Box { h: .Fixed(h) }) { mut v =>
       v.col("center", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
         v.col("card", ui.Box { w: .Hug, style: card }) { mut v =>
-            if v.width() >= HELP_WIDE {
-                v.row("columns", ui.Box { w: .Hug, gap: 40.0 }) { mut v =>
-                    v.col("mail", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-                        v.text("title", "Keys", title)
-                        let _ = help_rows(mut v, mail, 0, 0, keycap, text)
-                    }
-                    v.col("categories", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-                        v.text("title", "In categories", title)
-                        let _ = help_rows(mut v, categories, 100, 0, keycap, text)
-                    }
+            v.text("title", "Keys", title)
+            let skip = s.help_top
+            for i in 0..acts.len() {
+                if acts[i].doc == "-" { continue }
+                if skip > 0 {
+                    skip -= 1
+                    continue
                 }
-            } else {
-                v.col("one", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-                    v.text("title", "Keys", title)
-                    let past = help_rows(mut v, mail, 0, s.help_top, keycap, text)
-                    v.text("more", "In categories", title)
-                    let _ = help_rows(mut v, categories, 100, past, keycap, text)
+                let own = acts[i].doc.is_empty()
+                v.row_ix(i, ui.Box { h: .Fixed(HELP_ROW), align: .Center, gap: 16.0 }) { mut v =>
+                    v.text_box("key", if own { acts[i].cap.clone() } else { acts[i].doc.clone() }, .Fixed(116.0), .Hug, keycap)
+                    v.text("what", if own { acts[i].what.clone() } else { acts[i].long.clone() }, text)
                 }
             }
         }
       }
     }
-}
-
-/// Draws the rows after the first `skip`, and returns how many of those are still to skip.
-priv fn help_rows(mut v: ui.View<Msg>, acts: Vec<Action>, first: u64, skip: u64, keycap: ui.StyleId, text: ui.StyleId) -> u64 {
-    let left = skip
-    for i in 0..acts.len() {
-        if acts[i].doc.is_empty() { continue }
-        if left > 0 {
-            left -= 1
-            continue
-        }
-        v.row_ix(first + i, ui.Box { gap: 16.0 }) { mut v =>
-            v.text_box("key", acts[i].doc.clone(), .Fixed(116.0), .Hug, keycap)
-            v.text("what", acts[i].long.clone(), text)
-        }
-    }
-    left
 }
