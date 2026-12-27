@@ -472,8 +472,32 @@ pub fn find(acts: Vec<Action>, msg: Msg) -> Option<u64> {
 /// Binds every key. Call once per frame.
 pub fn bind(acts: Vec<Action>, mut v: ui.View<Msg>) {
     for a in acts {
-        for c in a.keys { v.key(c.key, c.mods, a.msg.clone()) }
+        for c in any_layout(a.keys) { v.key(c.key, c.mods, a.msg.clone()) }
     }
+}
+
+/// `keys` as any keyboard layout types them. A key is the character it types, and whether that
+/// takes Shift depends on the layout: `/` is Shift+7 on a Spanish keyboard and digits need it on a
+/// French one. Letters keep their Shift, which is what makes them capitals.
+pub fn any_layout(keys: Vec<Chord>) -> Vec<Chord> {
+    let out: Vec<Chord> = []
+    for c in keys {
+        push_chord(mut out, c)
+        if c.key is .Char { ch } {
+            let letter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+            if !letter {
+                let other = c.mods
+                other.shift = !other.shift
+                push_chord(mut out, Chord { key: c.key, mods: other })
+            }
+        }
+    }
+    out
+}
+
+priv fn push_chord(mut out: Vec<Chord>, c: Chord) {
+    for o in out { if o.key == c.key && o.mods == c.mods { return } }
+    out.push(c)
 }
 
 /// Makes the node just declared send `msg` when clicked, if a key does the same.
