@@ -5,8 +5,15 @@ pub const API: str = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 /// How many of the newest inbox messages drain loads.
 pub const PAGE_SIZE: u64 = 100
 
-pub fn list_url() -> str {
-    "$API?labelIds=INBOX&maxResults=$PAGE_SIZE"
+pub fn list_url() -> str { list_page_url("") }
+
+pub fn list_page_url(page_token: str) -> str {
+    let url = "$API?labelIds=INBOX&maxResults=$PAGE_SIZE"
+    if !page_token.is_empty() {
+        url.push("&pageToken=")
+        std.enc.push_percent(mut url, page_token, .Component)
+    }
+    url
 }
 
 /// Search all Gmail history using Gmail query syntax and an optional opaque page token.

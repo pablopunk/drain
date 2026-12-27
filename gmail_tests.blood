@@ -179,3 +179,7 @@ test "to_me tells direct from copy from a list" {
     assert to_me("notme@example.org", "", "me@example.org") == "bcc-or-list"
     assert to_me("me@example.org", "", "") == ""
 }
+
+test "inbox page tokens are encoded" {
+    assert list_page_url("a+b/=") == "$API?labelIds=INBOX&maxResults=100&pageToken=a%2Bb%2F%3D"
+}

@@ -37,6 +37,10 @@ pub linear struct Client {
     priv more: bool = false
     priv next_page_token: str = ""
     priv loaded: u64 = 0
+    priv inbox_page: str = ""
+    priv inbox_tokens: Vec<str> = []
+    priv inbox_mails: Vec<drain.inbox.Mail> = []
+    priv inbox_partial: bool = false
     // The labels, asked for once a run.
     priv labelled: bool = false
     priv labels: Vec<drain.labels.Label> = []
@@ -128,6 +132,10 @@ priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, s
 }
 
 priv fn pop(mut c: Client) {
+    c.inbox_page = ""
+    c.inbox_tokens.clear()
+    c.inbox_mails.clear()
+    c.inbox_partial = false
     c.retried = false
     let _ = (try c.queue.remove(0)).is_ok()
 }
@@ -163,6 +171,10 @@ priv fn fail_front(mut c: Client, why: str) {
 
 priv fn need_sign_in(mut c: Client, why: str) {
     c.queue.clear()
+    c.inbox_page = ""
+    c.inbox_tokens.clear()
+    c.inbox_mails.clear()
+    c.inbox_partial = false
     c.retried = false
     c.access = ""
     c.labelled = false
@@ -471,7 +483,7 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock, std.sy
         curl(mut c, .List, drain.curl.get(search_url(query, page_token), c.access))
     } else if body.is_empty() {
         c.events.push(.Progress("Loading inbox…"))
-        curl(mut c, .List, drain.curl.get(list_url(), c.access))
+        curl(mut c, .List, drain.curl.get(list_page_url(c.inbox_page), c.access))
     } else {
         curl(mut c, .Modify, drain.curl.post_json(modify_url(), body, c.access))
     }
@@ -530,7 +542,8 @@ priv fn listed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std
                 if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
                     c.events.push(.SearchResults { query: query.clone(), page_token: page_token.clone(), mails: [], next_page_token: c.next_page_token.clone() })
                 } else {
-                    c.events.push(.Loaded { mails: [], more: false })
+                    inbox_page_done(mut c, [], false)
+                    return
                 }
                 pop(mut c)
                 want_labels(mut c)
@@ -620,13 +633,42 @@ priv fn fetched(mut c: Client, done: drain.job.Done) needs { std.sys.Fs, std.sys
     }
     if failed > 0 {
         c.events.push(.Warning("$failed messages couldn't be loaded"))
-        if !(c.queue.get_view(0) is .Some(.Search { .. })) { c.events.push(.Incomplete) }
+
     }
     if c.queue.get_view(0) is .Some(.Search { query, page_token }) {
         c.events.push(.SearchResults { query: query.clone(), page_token: page_token.clone(), mails, next_page_token: c.next_page_token.clone() })
     } else {
-        c.events.push(.Loaded { mails, more: c.more })
+        inbox_page_done(mut c, move mails, failed > 0)
+        return
     }
+    pop(mut c)
+    want_labels(mut c)
+}
+
+// Keep a single snapshot across pages so sync never removes older loaded mail.
+priv fn inbox_page_done(mut c: Client, move mails: Vec<drain.inbox.Mail>, partial: bool) {
+    for m in move mails {
+        let duplicate = for old in c.inbox_mails {
+            if old.gmail_id == m.gmail_id { break true }
+        } else { false }
+        if !duplicate {
+            m.id = c.inbox_mails.len() + 1
+            c.inbox_mails.push(m)
+        }
+    }
+    c.inbox_partial = c.inbox_partial || partial
+    if !c.next_page_token.is_empty() {
+        if c.inbox_tokens.contains(c.next_page_token) {
+            fail_front(mut c, "Gmail repeated an inbox page token")
+            return
+        }
+        c.inbox_page = c.next_page_token.clone()
+        c.inbox_tokens.push(c.inbox_page.clone())
+        return
+    }
+    if c.inbox_partial { c.events.push(.Incomplete) }
+    let snapshot = std.mem.take(mut c.inbox_mails)
+    c.events.push(.Loaded { mails: snapshot, more: false })
     pop(mut c)
     want_labels(mut c)
 }
