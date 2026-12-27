@@ -37,3 +37,22 @@ test "Gmail search keeps separate pages, ignores stale replies and preserves inb
     let .Search { page_token, .. } = more[0] else { assert false; return }
     assert page_token == "next" && s.inbox.len() == 30
 }
+
+priv fn hits(query: str, typing: bool) -> u64 { local_matches(drain.fake.inbox().mails, query, typing).len() }
+
+test "local matching takes whole words, and the start of the one being typed" {
+    assert hits("ramen", false) == 1 && hits("RAMEN place", false) == 1
+    assert hits("rame", false) == 0 && hits("rame", true) == 1
+    assert hits("rame place", true) == 0
+    assert hits("48213", false) == 1
+}
+
+test "local matching answers the simple operators and no others" {
+    assert hits("from:github", false) == 3 && hits("from:github checks", false) == 2
+    assert hits("subject:ramen", false) == 0 && hits("subject:lunch", false) == 1
+    assert hits("from:ada is:unread", false) == 1 && hits("from:ada is:read", false) == 0
+    assert hits("is:starred", false) == 2
+    for query in ["has:attachment", "in:anywhere ramen", "ramen -lunch", "ramen OR lunch", "\"ramen place\"", "(ramen)", "from:", "label:work", "newer_than:2d", "{ramen lunch}"] {
+        assert hits(query, false) == 0 && hits(query, true) == 0
+    }
+}

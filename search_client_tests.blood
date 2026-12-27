@@ -1,0 +1,355 @@
+/// Search from the keypress to the rows, against a fake Gmail on the loopback interface: real
+/// `curl`, real sockets, injected delays, nothing leaves the machine.
+namespace drain.gmail
+
+const MS: u64 = 1_000_000
+
+/// A connection with a reply owed to it.
+priv linear struct Owed {
+    fd: std.os.Fd
+    due: u64
+    reply: str
+}
+
+/// How the fake behaves, and what it was asked.
+priv struct Fake {
+    delay_ms: u64 = 10
+    /// How many messages any search finds.
+    found: u64 = 6
+    /// Message `slow` answers this much later.
+    slow: str = ""
+    slow_ms: u64 = 0
+    /// Messages from this place in the list on are refused with a 403.
+    refuse_from: u64 = 1000
+    refuse_list: bool = false
+    log: Vec<str> = []
+}
+
+/// The `i`th newest of a query's messages. Queries share ids only if they start alike.
+priv fn id_of(query: str, i: u64) -> str {
+    let letter = if query.starts_with("other") { "b" } else { "a" }
+    if i < 10 { "${letter}0$i" } else { "$letter$i" }
+}
+
+priv fn sent_of(i: u64) -> u64 { 1_800_000_000_000 - i * 60_000 }
+
+priv fn message_json(id: str) -> str {
+    let i = std.num.parse_u64(id[1..]) ?? 0
+    let sent = sent_of(i)
+    "{\"id\":\"$id\",\"labelIds\":[\"INBOX\"],\"snippet\":\"invoice number $i\",\"internalDate\":\"$sent\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Sender $id <s@example.org>\"},{\"name\":\"Subject\",\"value\":\"invoice $id\"}]}}"
+}
+
+priv fn http(status: str, body: str) -> str {
+    "HTTP/1.1 $status\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+}
+
+priv fn answer(mut f: Fake, request: str) -> (str, u64) {
+    let line = if request.lines().len() > 0 { request.lines()[0].clone() } else { "" }
+    let words = line.split(" ")
+    let path = if words.len() > 1 { words[1].clone() } else { "" }
+    f.log.push(path.clone())
+    let delay = f.delay_ms
+    if path.contains("/batchModify") { return (http("204 No Content", ""), delay) }
+    if path.contains("/messages?") {
+        if f.refuse_list && path.contains("&q=") { return (http("403 Forbidden", "{\"error\":{\"code\":403,\"message\":\"quota\"}}"), delay) }
+        let query = if path.contains("&q=other") { "other" } else { "invoice" }
+        let inbox = !path.contains("&q=")
+        let ids = ""
+        for i in 0..(if inbox { 100 } else { f.found }) {
+            if !ids.is_empty() { ids.push(",") }
+            ids.push("{\"id\":\"${id_of(if inbox { "other" } else { query }, i)}\"}")
+        }
+        return (http("200 OK", "{\"messages\":[$ids]}"), delay)
+    }
+    let after = path.find("/messages/") catch { NotFound => return (http("404 Not Found", "{}"), delay) }
+    let end = path.find("?") catch { NotFound => path.len() }
+    let id = path[after + 10..end].clone()
+    if id == f.slow { delay += f.slow_ms }
+    if (std.num.parse_u64(id[1..]) ?? 0) >= f.refuse_from {
+        return (http("403 Forbidden", "{\"error\":{\"code\":403,\"message\":\"no\"}}"), delay)
+    }
+    (http("200 OK", message_json(id)), delay)
+}
+
+/// Takes in any new connection and sends the replies that are due.
+priv fn serve_fake(server: std.os.Fd, mut f: Fake, mut owed: Vec<Owed>) needs { std.sys.Net, std.sys.Clock } {
+    loop {
+        let got = try std.sys.Net.accept_nonblocking(server)
+        let .Ok(client) = move got else { break }
+        let _ = (try std.sys.Net.set_nonblocking(client, false)).is_ok()
+        let buf = std.bytes.Bytes.new()
+        let request = ""
+        loop {
+            let n = std.sys.Net.recv_upto(client, mut buf, 4096) ?? 0
+            request = std.text.from_utf8_slice(buf.view_of()) ?? ""
+            if n == 0 || request.contains("\r\n\r\n") { break }
+        }
+        let (reply, delay) = answer(mut f, request)
+        owed.push(Owed { fd: client, due: std.sys.Clock.now() + delay * MS, reply })
+    }
+    let now = std.sys.Clock.now()
+    let i: u64 = 0
+    while i < owed.len() {
+        if owed[i].due > now { i += 1; continue }
+        let taken = try owed.remove(i)
+        if move taken is .Ok(o) {
+            let Owed { fd, reply, .. } = move o
+            // curl may have been stopped, as a superseded search is.
+            let _ = (try std.sys.Net.send(fd, std.bytes.of_str(reply))).is_ok()
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+}
+
+/// The window's state, its Gmail client and the fake, turned over together as the loop does.
+priv linear struct Rig {
+    server: std.os.Fd
+    fake: Fake
+    owed: Vec<Owed>
+    c: Client
+    s: drain.State
+}
+
+priv fn rig(move mails: Vec<drain.inbox.Mail>) -> Rig needs { std.sys.Net } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let _ = (try std.sys.Net.set_nonblocking(server, true)).is_ok()
+    let port = std.sys.Net.local_port(server) ?? 0
+    let c = Client {
+        home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, loopback: drain.signin.Listener.new(),
+        api: "http://127.0.0.1:$port", refresh: "r", access: "t", expires: 18_000_000_000_000_000_000,
+        account: "me@example.org", asked_account: true, labelled: true, looked: true
+    }
+    let s = drain.State { inbox: drain.inbox.Inbox.new(move mails), live: true }
+    Rig { server, fake: Fake {}, owed: [], c, s }
+}
+
+priv fn turn(mut r: Rig) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    serve_fake(r.server, mut r.fake, mut r.owed)
+    let requests = drain.outgoing(mut r.s)
+    for request in move requests { r.c.send(move request) }
+    let events = r.c.poll()
+    for ev in move events { drain.apply_event(mut r.s, move ev) }
+    std.sys.Clock.sleep(std.time.millis(2))
+}
+
+priv fn run_for(mut r: Rig, ms: u64) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let until = std.sys.Clock.now() + ms * MS
+    while std.sys.Clock.now() < until { turn(mut r) }
+}
+
+priv fn finish_search(mut r: Rig) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let until = std.sys.Clock.now() + 20_000 * MS
+    while r.s.search.loading || r.c.busy() {
+        assert std.sys.Clock.now() < until
+        turn(mut r)
+    }
+}
+
+priv fn close(move r: Rig) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    let Rig { server, owed, c, .. } = move r
+    for o in move owed {
+        let Owed { fd, .. } = move o
+        std.sys.Net.close_quiet(move fd)
+    }
+    c.close()
+    std.sys.Net.close_quiet(move server)
+}
+
+priv fn msg(mut r: Rig, move m: drain.Msg) {
+    let cmds = ui.Cmds.new<drain.Msg>()
+    drain.on(mut r.s, move m, mut cmds)
+}
+
+priv fn submit(mut r: Rig, query: str) {
+    msg(mut r, .SearchOpen)
+    msg(mut r, .SearchInput(query.clone()))
+    msg(mut r, .SearchSubmit)
+}
+
+priv fn loaded_mail(i: u64, id: str, subject: str) -> drain.inbox.Mail {
+    drain.inbox.Mail { id: i + 1, gmail_id: id.clone(), from: "Local", subject: subject.clone(), preview: "", when: "", sent_ms: sent_of(i), unread: false }
+}
+
+priv fn ids(mails: Vec<drain.inbox.Mail>) -> str {
+    let out = ""
+    for m in mails { out.push(m.gmail_id); out.push(" ") }
+    out.trim()
+}
+
+priv fn asked(f: Fake, part: str) -> u64 {
+    let n: u64 = 0
+    for path in f.log { if path.contains(part) { n += 1 } }
+    n
+}
+
+priv fn at(f: Fake, part: str) -> u64 {
+    for i in 0..f.log.len() { if f.log[i].contains(part) { return i } }
+    1000
+}
+
+test "only one whole object counts as a written file" {
+    let whole = message_json("a01")
+    assert complete_json(whole) && complete_json("$whole\n")
+    for n in 0..whole.len() { assert !complete_json(whole[0..n].clone()) }
+    assert complete_json("{\"a\":\"}{\\\"\"}")
+    assert !complete_json("{}{}")
+}
+
+test "results come in one at a time, in Gmail's order, never a later one first" {
+    provide { std.sys.Host } {
+        let r = rig([])?
+        r.fake.slow = "a02"
+        r.fake.slow_ms = 600
+        submit(mut r, "invoice")
+        run_for(mut r, 350)
+        // The first two are in; the rest wait for the slow third.
+        assert r.s.search.loading && ids(r.s.search.mails) == "a00 a01"
+        finish_search(mut r)
+        assert ids(r.s.search.mails) == "a00 a01 a02 a03 a04 a05"
+        for m in r.s.search.mails { assert m.from.starts_with("Sender") && !m.subject.is_empty() && m.sent_ms > 0 }
+        assert r.s.search.error == "" && r.c.queue.is_empty()
+        close(move r)
+    }
+}
+
+test "local matches show at once, and Gmail's copies replace them without moving the cursor" {
+    provide { std.sys.Host } {
+        let mails: Vec<drain.inbox.Mail> = [loaded_mail(3, "a03", "invoice old copy"), loaded_mail(4, "a04", "lunch"), loaded_mail(9, "zz", "invoice kept")]
+        let r = rig(move mails)?
+        r.fake.delay_ms = 80
+        submit(mut r, "invoice")
+        assert ids(r.s.search.mails) == "a03 zz" && r.s.search.loading
+        msg(mut r, .Down)
+        assert r.s.search.cursor == 1 && r.s.search.mails[1].gmail_id == "zz"
+        finish_search(mut r)
+        assert ids(r.s.search.mails) == "a00 a01 a02 a03 a04 a05 zz"
+        assert r.s.search.mails[r.s.search.cursor].gmail_id == "zz"
+        // The line on screen is the one it was on.
+        assert r.s.search.cursor - drain.search_start(r.s.search, 12) == 1
+        // Loaded mail is shown from what drain has and not fetched again.
+        assert asked(r.fake, "/messages/a03") == 0 && asked(r.fake, "/messages/a04") == 0 && asked(r.fake, "/messages/a05") == 1
+        close(move r)
+    }
+}
+
+test "an untouched list stays at the top, and Gmail's data replaces the cached row" {
+    provide { std.sys.Host } {
+        let mails: Vec<drain.inbox.Mail> = [loaded_mail(3, "a03", "invoice old copy")]
+        let r = rig(move mails)?
+        // A list that is behind is not trusted, so the message is fetched again.
+        r.s.sync_failed = true
+        submit(mut r, "invoice")
+        finish_search(mut r)
+        assert r.s.search.cursor == 0 && r.s.search.mails.len() == 6
+        assert r.s.search.mails[3].subject == "invoice a03"
+        close(move r)
+    }
+}
+
+test "a new search stops the old one and only its results show" {
+    provide { std.sys.Host } {
+        let r = rig([])?
+        r.fake.found = 30
+        r.fake.delay_ms = 100
+        submit(mut r, "invoice")
+        run_for(mut r, 350)
+        assert !r.s.search.mails.is_empty()
+        submit(mut r, "other")
+        assert r.s.search.mails.is_empty()
+        turn(mut r)
+        let old = asked(r.fake, "/messages/a")
+        finish_search(mut r)
+        assert r.s.search.mails.len() == 30
+        for m in r.s.search.mails { assert m.gmail_id.starts_with("b") }
+        // Nothing new was asked for the old search, beyond what had already left curl.
+        assert asked(r.fake, "/messages/a") <= old + 8 && old < 30
+        close(move r)
+    }
+}
+
+test "closing a search cancels it, and a stale reply changes nothing" {
+    provide { std.sys.Host } {
+        let r = rig([])?
+        r.fake.found = 30
+        r.fake.delay_ms = 100
+        submit(mut r, "invoice")
+        run_for(mut r, 250)
+        msg(mut r, .Close)
+        turn(mut r)
+        assert !r.s.search.active && !r.c.busy()
+        drain.apply_event(mut r.s, .SearchPart { query: "invoice", page_token: "", found: [.Fetched(loaded_mail(0, "a00", "x"))] })
+        assert r.s.search.mails.is_empty()
+        close(move r)
+    }
+}
+
+test "messages Gmail refuses halfway are left out, and said" {
+    provide { std.sys.Host } {
+        let r = rig([])?
+        r.fake.refuse_from = 3
+        submit(mut r, "invoice")
+        finish_search(mut r)
+        assert ids(r.s.search.mails) == "a00 a01 a02"
+        assert r.s.search.error == "" && r.s.alert == "3 messages couldn't be loaded"
+        close(move r)
+    }
+}
+
+test "when Gmail fails the local matches stay and the failure is said" {
+    provide { std.sys.Host } {
+        for list in [true, false] {
+            let mails: Vec<drain.inbox.Mail> = [loaded_mail(9, "zz", "invoice kept")]
+            let r = rig(move mails)?
+            r.fake.refuse_list = list
+            if !list { r.fake.refuse_from = 0 }
+            submit(mut r, "invoice")
+            finish_search(mut r)
+            assert ids(r.s.search.mails) == "zz" && !r.s.search.loading
+            assert r.s.search.error.contains("Gmail said 403") || r.s.search.error == "no"
+            assert r.c.queue.is_empty()
+            close(move r)
+        }
+    }
+}
+
+test "a search goes ahead of a running refresh, but behind an archive" {
+    provide { std.sys.Host } {
+        let r = rig([loaded_mail(50, "zz", "lunch")])?
+        r.fake.delay_ms = 80
+        r.c.send(.Load)
+        run_for(mut r, 200)
+        assert asked(r.fake, "labelIds=INBOX") == 1
+        // An archive is waiting when the search is asked for.
+        let marked: Vec<str> = ["zz"]
+        r.c.send(.Apply(drain.mail.Change { action: .Archive, ids: marked }))
+        submit(mut r, "invoice")
+        finish_search(mut r)
+        assert at(r.fake, "batchModify") < at(r.fake, "&q=invoice")
+        assert r.s.search.mails.len() == 6
+        // The refresh was stopped, then done after the search.
+        assert asked(r.fake, "labelIds=INBOX") == 2
+        close(move r)
+    }
+}
+
+test "an archive made during a search does not wait for it" {
+    provide { std.sys.Host } {
+        let r = rig([])?
+        r.fake.found = 30
+        r.fake.delay_ms = 100
+        submit(mut r, "invoice")
+        run_for(mut r, 350)
+        let shown = r.s.search.mails.len()
+        assert shown > 0 && r.s.search.loading
+        let marked: Vec<str> = ["zz"]
+        r.c.send(.Apply(drain.mail.Change { action: .Archive, ids: marked }))
+        let asked_before = r.fake.log.len()
+        run_for(mut r, 200)
+        assert at(r.fake, "batchModify") < asked_before + 8
+        finish_search(mut r)
+        assert r.s.search.mails.len() == 30
+        // What was already on screen was not fetched a second time.
+        assert asked(r.fake, "/messages/a00?") == 1
+        close(move r)
+    }
+}

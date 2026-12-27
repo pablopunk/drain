@@ -157,8 +157,8 @@ test "padded HTML displays when the plain alternative is blank" {
 }
 
 test "search URL encodes Gmail syntax and opaque page tokens" {
-    assert search_url("from:a@example.com subject:hello world", "") == "$API?maxResults=100&q=from%3Aa%40example.com%20subject%3Ahello%20world"
-    assert search_url("in:anywhere", "a+b/=") == "$API?maxResults=100&q=in%3Aanywhere&includeSpamTrash=true&pageToken=a%2Bb%2F%3D"
+    assert search_url("from:a@example.com subject:hello world", "") == "$API?maxResults=50&fields=messages/id,nextPageToken&q=from%3Aa%40example.com%20subject%3Ahello%20world"
+    assert search_url("in:anywhere", "a+b/=") == "$API?maxResults=50&fields=messages/id,nextPageToken&q=in%3Aanywhere&includeSpamTrash=true&pageToken=a%2Bb%2F%3D"
 }
 
 test "metadata keeps the recipients, list headers, tab and importance" {

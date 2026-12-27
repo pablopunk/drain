@@ -341,6 +341,7 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             }
         }
         .SearchResults { query, page_token, mails, next_page_token } => search_received(mut s, query, page_token, move mails, next_page_token)
+        .SearchPart { query, page_token, found } => search_part(mut s, query, page_token, move found)
         .SearchFailed { query, page_token, why } => search_failed(mut s, query, page_token, why)
         .Incomplete => s.partial = true
         .Progress(text) => s.status = text
