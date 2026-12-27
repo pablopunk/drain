@@ -227,7 +227,16 @@ pub fn Inbox.targets(b: Inbox) -> Vec<u64> {
 /// archived mail was, which now holds the next one, so pressing archive repeatedly clears the
 /// list from the cursor down. Returns how many mails were archived.
 pub fn Inbox.archive(mut b: Inbox) -> u64 {
-    let rows = b.targets()
+    archive_rows(mut b, b.targets())
+}
+
+/// Archive only the open message, regardless of the list selection.
+pub fn Inbox.archive_current(mut b: Inbox) -> u64 {
+    if b.current().is_none() { return 0 }
+    archive_rows(mut b, [b.cursor])
+}
+
+priv fn archive_rows(mut b: Inbox, rows: Vec<u64>) -> u64 {
     if rows.is_empty() { return 0 }
     let first = rows[0]
     let before = b.snapshot()

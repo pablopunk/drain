@@ -9,7 +9,7 @@ const EXPIRY_MARGIN_S: u64 = 60
 /// What the running job is for.
 @derive(Copy, Eq)
 priv enum Stage {
-    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, Modify, Labels, LabelColors
+    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, ReadMessage, Modify, Labels, LabelColors
 }
 
 pub linear struct Client {
@@ -61,6 +61,7 @@ pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.
         .Load => c.queue.push(.Load)
         .Apply(change) => c.queue.push(.Apply(move change))
         .Labels => c.queue.push(.Labels)
+        .ReadMessage(id) => c.queue.push(.ReadMessage(id))
     }
 }
 
@@ -103,7 +104,7 @@ priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, s
             pop(mut c)
             begin_sign_in(mut c)
         }
-        .Load | .Apply(_) | .Labels => begin_call(mut c)
+        .Load | .Apply(_) | .Labels | .ReadMessage(_) => begin_call(mut c)
         .CancelSignIn | .SignOut => pop(mut c)
     }
 }
@@ -117,6 +118,11 @@ priv fn pop(mut c: Client) {
 priv fn fail_front(mut c: Client, why: str) {
     // Without the labels the rows only lack their chips, so that is not worth a message.
     if c.queue.get_view(0) is .Some(.Labels) {
+        pop(mut c)
+        return
+    }
+    if c.queue.get_view(0) is .Some(.ReadMessage(id)) {
+        c.events.push(.MessageFailed { id: id.clone(), why: why.clone() })
         pop(mut c)
         return
     }
@@ -228,6 +234,7 @@ priv fn finish(mut c: Client, stage: Stage, move done: drain.job.Done) needs { s
         .Refresh => refreshed(mut c, done)
         .List => listed(mut c, done)
         .Fetch => fetched(mut c, done)
+        .ReadMessage => message_fetched(mut c, done)
         .Modify => modified(mut c, done)
         .Labels => labels_listed(mut c, done)
         .LabelColors => labels_colored(mut c, done)
@@ -396,7 +403,10 @@ priv fn begin_call(mut c: Client) needs { std.sys.Process, std.sys.Clock } {
     }
     let body = ""
     if c.queue.get_view(0) is .Some(.Apply(change)) { body = modify_body(change) }
-    if c.queue.get_view(0) is .Some(.Labels) {
+    if c.queue.get_view(0) is .Some(.ReadMessage(id)) {
+        if !valid_id(id) { fail_front(mut c, "invalid message id"); return }
+        curl(mut c, .ReadMessage, drain.curl.get(full_message_url(id), c.access))
+    } else if c.queue.get_view(0) is .Some(.Labels) {
         curl(mut c, .Labels, drain.curl.get(drain.labels.URL, c.access))
     } else if body.is_empty() {
         c.events.push(.Progress("Loading inbox…"))
@@ -609,5 +619,21 @@ priv fn modified(mut c: Client, done: drain.job.Done) {
         pop(mut c)
     } else {
         fail_front(mut c, refusal(done, r))
+    }
+}
+
+priv fn message_fetched(mut c: Client, done: drain.job.Done) {
+    let r = drain.curl.response(done.out)
+    if retry(mut c, r.status) { return }
+    if r.status != 200 { fail_front(mut c, refusal(done, r)); return }
+    match try parse_full_message(r.body) {
+        .Err(_) => fail_front(mut c, "unreadable message from Gmail")
+        .Ok(m) => {
+            if c.queue.get_view(0) is .Some(.ReadMessage(id)) {
+                if m.id != id { fail_front(mut c, "unexpected message from Gmail"); return }
+            }
+            c.events.push(.Message(m))
+            pop(mut c)
+        }
     }
 }

@@ -86,7 +86,7 @@ priv fn mail_actions(x: Inbox, mut out: Vec<Action>) {
         out.push(entry(.Toggle, [ch('x'), plain(ui.KeyIn.Space)], "x", "select", if reading { 7 } else { 1 }, "x space", "select, then next"))
         out.push(entry(.SelectSender, [ch('s')], "s", "sender", if reading || x.picked > 0 { 8 } else { 5 }, "s", "select everything from this sender"))
         out.push(entry(.SelectAll, [ctrl('a')], "ctrl+a", "all", if reading || x.picked > 0 { 8 } else { 6 }, "ctrl+a", "select all"))
-        out.push(entry(.Archive, [ch('e'), ch('y')], "e", if x.picked > 0 { "archive ${x.picked}" } else { "archive" }, 2, "e y", "archive selected (or this one)"))
+        out.push(entry(.Archive, [ch('e'), ch('y')], "e", if !reading && x.picked > 0 { "archive ${x.picked}" } else { "archive" }, 2, "e y", "archive selected (or this one)"))
         out.push(entry(.Read, [ch('r')], "r", "read/unread", 4, "r", "read / unread"))
     }
     if x.undo { out.push(entry(.Undo, [ch('u'), ctrl('z')], "u", "undo", 2, "u ctrl+z", "undo the last action")) }

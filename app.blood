@@ -75,6 +75,9 @@ pub struct State {
     pub radius: f32 = 0.0
     /// The mail under the cursor fills the window instead of the list.
     pub reading: bool = false
+    pub reader_id: str = ""
+    pub reader_message: Option<drain.gmail.FullMessage> = .None
+    pub reader_error: str = ""
     pub help: bool = false
     /// The command palette is up, with what was typed and the line picked.
     pub palette: bool = false
@@ -249,6 +252,7 @@ pub fn outgoing(mut s: State) -> Vec<drain.mail.Request> {
 pub fn apply_event(mut s: State, move ev: drain.mail.Event) {
     take_event(mut s, move ev)
     if refilter(mut s) { reveal(mut s) }
+    request_reader(mut s)
 }
 
 priv fn take_event(mut s: State, move ev: drain.mail.Event) {
@@ -305,6 +309,8 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             s.cache_stale = true
             s.alert = if n > 1 { "Not saved, ${count(n, "change")} reverted: $why" } else { "Not saved, change reverted: $why" }
         }
+        .Message(m) => { if s.reader_id == m.id { s.reader_message = .Some(m); s.reader_error = "" } }
+        .MessageFailed { id, why } => { if s.reader_id == id { s.reader_error = why } }
         .Labels(labels) => {
             s.labels = labels
             s.cache_stale = true
@@ -506,6 +512,18 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if (s.inbox.cursor, s.inbox.len()) != before { reveal(mut s) }
         }
     }
+    request_reader(mut s)
+}
+
+priv fn request_reader(mut s: State) {
+    if !s.reading { s.reader_id = ""; s.reader_message = .None; s.reader_error = ""; return }
+    if s.inbox.current() is .Some(m) {
+        if m.gmail_id.is_empty() || m.gmail_id == s.reader_id { return }
+        s.reader_id = m.gmail_id.clone()
+        s.reader_message = .None
+        s.reader_error = ""
+        s.requests.push(.ReadMessage(m.gmail_id.clone()))
+    }
 }
 
 /// What the pointer does to the rows.
@@ -611,7 +629,8 @@ priv fn act(mut s: State, msg: Msg) {
         }
         .Archive => {
             s.alert = ""
-            let n = s.inbox.archive()
+            let n = if s.reading { s.inbox.archive_current() } else { s.inbox.archive() }
+            if s.reading && n > 0 { s.reading = false }
             if n > 0 { s.cache_stale = true }
             if n > 0 { s.note = "Archived ${count(n, "mail")}" }
             if s.inbox.is_empty() { s.reading = false }
@@ -1046,8 +1065,19 @@ priv fn reader(s: State, mut v: ui.View<Msg>, h: f32) {
             v.space()
             v.text("when", m.when, muted)
         }
-        v.spacer("gap", .Fill, .Fixed(8.0))
-        v.text_box("body", m.preview, .Fill, .Hug, text)
+        if s.reader_message is .Some(full) {
+            if !full.from.is_empty() { v.text_box("from_full", "From: ${full.from}", .Fill, .Hug, muted) }
+            if !full.to.is_empty() { v.text_box("to", "To: ${full.to}", .Fill, .Hug, muted) }
+            if !full.cc.is_empty() { v.text_box("cc", "Cc: ${full.cc}", .Fill, .Hug, muted) }
+            if !full.bcc.is_empty() { v.text_box("bcc", "Bcc: ${full.bcc}", .Fill, .Hug, muted) }
+            if !full.reply_to.is_empty() { v.text_box("reply_to", "Reply-To: ${full.reply_to}", .Fill, .Hug, muted) }
+            if !full.date.is_empty() { v.text_box("date", "Date: ${full.date}", .Fill, .Hug, muted) }
+            v.text_box("body", full.body, .Fill, .Hug, text)
+        } else if !s.reader_error.is_empty() {
+            v.text_box("body", "Couldn't load message: ${s.reader_error}", .Fill, .Hug, text)
+        } else {
+            v.text_box("body", if m.gmail_id.is_empty() { m.preview } else { "Loading message…" }, .Fill, .Hug, text)
+        }
     }
 }
 

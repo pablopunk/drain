@@ -134,3 +134,17 @@ test "only the gmail.modify scope counts as access" {
     assert !granted("https://www.googleapis.com/auth/gmail.readonly")
     assert !granted("")
 }
+
+test "full message prefers plain MIME body and keeps address headers" {
+    let m = try parse_full_message(r#"{"id":"abc","payload":{"mimeType":"multipart/alternative","headers":[{"name":"From","value":"Ada <ada@example.org>"},{"name":"To","value":"Bob <bob@example.org>"},{"name":"Cc","value":"C <c@example.org>"},{"name":"Date","value":"Today"}],"parts":[{"mimeType":"text/html","body":{"data":"PHA-SFRNTDwvcD4"}},{"mimeType":"text/plain","body":{"data":"SGVsbG8gd29ybGQ"}}]}}"#)
+    let .Ok(m) = move m else { assert false; return }
+    assert m.id == "abc" && m.body == "Hello world"
+    assert m.from == "Ada <ada@example.org>" && m.to == "Bob <bob@example.org>"
+    assert m.cc == "C <c@example.org>" && m.date == "Today"
+}
+
+test "HTML-only MIME is readable without scripts or resources" {
+    let m = try parse_full_message(r#"{"id":"abc","payload":{"mimeType":"text/html","body":{"data":"PHA-SGkgJmFtcDsgYnllPC9wPjxzY3JpcHQ-ZXZpbDwvc2NyaXB0PjxkaXY-TmV4dDwvZGl2Pg"}}}"#)
+    let .Ok(m) = move m else { assert false; return }
+    assert m.body == "Hi & bye\nNext"
+}

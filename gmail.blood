@@ -371,3 +371,94 @@ pub fn to_mail(m: Message, id: u64, now: std.time.Timestamp, now_offset: i64, se
 pub fn sent_ns(m: Message) -> i64 {
     std.num.min(m.sent_ms, 9_000_000_000_000).to_i64() * 1_000_000
 }
+
+pub fn full_message_url(id: str) -> str { "$API/$id?format=full" }
+
+pub struct FullMessage {
+    pub id: str
+    pub from: str = ""
+    pub to: str = ""
+    pub cc: str = ""
+    pub bcc: str = ""
+    pub reply_to: str = ""
+    pub date: str = ""
+    pub body: str = ""
+}
+
+priv struct Bodies { plain: str = "", html: str = "" }
+
+/// Read the inline MIME parts only. Attachments and external resources are never fetched.
+pub fn parse_full_message(json: str) -> FullMessage fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(json))
+    let m = FullMessage { id: root.field("id")?.as_str()? }
+    if root.get_field("payload")? is .Some(payload) {
+        if payload.get_field("headers")? is .Some(found) {
+            let headers = found
+            while headers.next_elem()? is .Some(h) {
+                let name = std.text.ascii_lower_str(h.str_or("name", "")?)
+                let value = clean(decode_words(h.str_or("value", "")?))
+                if name == "from" { m.from = value.clone() }
+                if name == "to" { m.to = value.clone() }
+                if name == "cc" { m.cc = value.clone() }
+                if name == "bcc" { m.bcc = value.clone() }
+                if name == "reply-to" { m.reply_to = value.clone() }
+                if name == "date" { m.date = value.clone() }
+            }
+        }
+        let bodies = Bodies {}
+        read_parts(payload, mut bodies, 0)?
+        m.body = if !bodies.plain.is_empty() { bodies.plain } else { html_text(bodies.html) }
+    }
+    m
+}
+
+priv fn read_parts(part: std.json.Cursor, mut bodies: Bodies, depth: u64) -> () fails { std.json.Bad } {
+    if depth > 30 { return }
+    let mime = std.text.ascii_lower_str(part.str_or("mimeType", "")?)
+    let filename = part.str_or("filename", "")?
+    if filename.is_empty() && (mime == "text/plain" || mime == "text/html") {
+        if part.get_field("body")? is .Some(body) {
+            let data = body.str_or("data", "")?
+            if !data.is_empty() {
+                let bytes = try std.enc.base64_decode_vec(std.bytes.of_str(data), .UrlNoPad)
+                if bytes is .Ok(decoded) {
+                    let text = std.text.from_utf8_slice(decoded.view_of()) ?? ""
+                    if mime == "text/plain" && bodies.plain.is_empty() { bodies.plain = text.clone() }
+                    if mime == "text/html" && bodies.html.is_empty() { bodies.html = text }
+                }
+            }
+        }
+    }
+    if part.get_field("parts")? is .Some(found) {
+        let parts = found
+        while parts.next_elem()? is .Some(child) { read_parts(child, mut bodies, depth + 1)? }
+    }
+}
+
+/// Turn markup into readable text without rendering it or loading its resources.
+pub fn html_text(html: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    let hidden = ""
+    while at < html.len() {
+        if html.byte(at) == '<' {
+            let end = html.find_from(">", at + 1) catch { NotFound => html.len() }
+            if end == html.len() { break }
+            let tag = std.text.ascii_lower_str(html[at + 1..end].trim())
+            if tag.starts_with("script") { hidden = "script" }
+            if tag.starts_with("style") { hidden = "style" }
+            if tag.starts_with("/script") || tag.starts_with("/style") { hidden = "" }
+            if hidden.is_empty() {
+                if tag.starts_with("br") || tag.starts_with("/p") || tag.starts_with("/div") || tag.starts_with("/tr") || tag.starts_with("/h1") || tag.starts_with("/h2") || tag.starts_with("/h3") || tag.starts_with("/li") { out.push("\n") }
+                if tag.starts_with("li") { out.push("• ") }
+                if tag.starts_with("/td") || tag.starts_with("/th") { out.push("  ") }
+            }
+            at = end + 1
+        } else {
+            let end = html.find_from("<", at) catch { NotFound => html.len() }
+            if hidden.is_empty() { out.push(unescape(html[at..end])) }
+            at = end
+        }
+    }
+    out.trim()
+}

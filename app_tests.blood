@@ -363,3 +363,32 @@ test "dragging the scrollbar to the bottom shows the last rows" {
     feed(mut w, mut s, .Move { x: 955.0, y: 719.0 })
     assert s.scroll == scroll_max(30, s.list_h)
 }
+
+test "reader archives only its open message while preserving other selections" {
+    let w = scene()
+    let s = State { inbox: drain.fake.inbox() }
+    press(mut w, mut s, char('x'), ui.Mods {})
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.reading && s.inbox.cursor == 1
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.inbox.len() == 29 && s.inbox.mails[0].selected
+    assert !s.reading && s.inbox.mails[0].id == 1
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert s.inbox.len() == 30 && s.inbox.mails[1].id == 2
+}
+
+test "reader requests each open message and ignores a late reply" {
+    let w = scene()
+    let mails: Vec<drain.inbox.Mail> = []
+    mails.push(drain.inbox.Mail { id: 1, gmail_id: "a1", from: "A", subject: "One", preview: "snippet", when: "now" })
+    mails.push(drain.inbox.Mail { id: 2, gmail_id: "a2", from: "B", subject: "Two", preview: "snippet", when: "now" })
+    let s = State { inbox: drain.inbox.Inbox.new(move mails) }
+    press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
+    assert s.reader_id == "a1" && s.requests.len() == 1
+    press(mut w, mut s, char('j'), ui.Mods {})
+    assert s.reader_id == "a2" && s.requests.len() == 2
+    apply_event(mut s, .Message(drain.gmail.FullMessage { id: "a1", body: "late" }))
+    assert s.reader_message.is_none()
+    apply_event(mut s, .Message(drain.gmail.FullMessage { id: "a2", body: "right" }))
+    assert s.reader_message.is_some()
+}
