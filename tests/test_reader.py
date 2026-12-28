@@ -321,6 +321,14 @@ body {{ font-family: far; background-image: url({u}/background) }} li {{ list-st
         _, height = self.render(ORIGINAL, '<p>' + 'word ' * 60000 + '</p>')
         self.assertLessEqual(height, 16384)
 
+    def test_a_mail_that_gets_past_the_height_limit_is_never_drawn_huge(self):
+        for html in ('<body style="min-height:77410px;min-width:11466px">hi',
+                     '<style>html{min-height:77410px !important;min-width:11466px !important}</style>hi',
+                     '<div style="position:absolute;top:77000px;left:11000px;width:400px;height:400px">x</div>hi'):
+            # Refused (drain then shows the text) or cut to size.
+            if self.run_reader(ORIGINAL, html).returncode == 0:
+                self.render(ORIGINAL, html)
+
     def test_bad_input_is_refused(self):
         for html in (b'a\x00b', b'\xff\xfe', b'x' * (8388608 + 1)):
             self.assertNotEqual(self.run_reader(ORIGINAL, html).returncode, 0)

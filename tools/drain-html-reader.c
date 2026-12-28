@@ -50,6 +50,14 @@ static const char *LINKS =
     "  return out + 'png\\n';\n"
     "})()\n";
 #define MAX_PIXELS 16000000
+#define MAX_WIDTH 2048
+#define MAX_HEIGHT 16384
+/* How large the picture would be, before it is drawn. */
+static const char *SIZE =
+    "(function () {"
+    "  var root = Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(document);"
+    "  return root.scrollWidth + ' ' + root.scrollHeight;"
+    "})()";
 static const char *WORLD = "drain";
 static char *header;
 static char *supplied = "";
@@ -86,7 +94,7 @@ static void snapshot_done(GObject *source, GAsyncResult *result, gpointer data) 
     (void)data; GError *error = NULL;
     GdkTexture *texture = webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(source), result, &error);
     if (texture && (guint64)gdk_texture_get_width(texture) * gdk_texture_get_height(texture) > MAX_PIXELS) texture = halved(texture);
-    if (texture && gdk_texture_get_width(texture) <= 2048 && gdk_texture_get_height(texture) <= 16384 &&
+    if (texture && gdk_texture_get_width(texture) <= MAX_WIDTH && gdk_texture_get_height(texture) <= MAX_HEIGHT &&
         (guint64)gdk_texture_get_width(texture) * gdk_texture_get_height(texture) <= MAX_PIXELS) {
         GBytes *png = gdk_texture_save_to_png_bytes(texture);
         gsize len; const guchar *bytes = g_bytes_get_data(png, &len);
@@ -100,6 +108,23 @@ static void snapshot_done(GObject *source, GAsyncResult *result, gpointer data) 
     if (texture) g_object_unref(texture);
     g_main_loop_quit(loop);
 }
+/* WebKit crashes on a picture that is far too large, so one drain would refuse is never drawn. */
+static void sized(GObject *source, GAsyncResult *result, gpointer data) {
+    (void)data; GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), result, &error);
+    char *size = value && jsc_value_is_string(value) ? jsc_value_to_string(value) : NULL;
+    int width = 0, height = 0;
+    gboolean fits = size && sscanf(size, "%d %d", &width, &height) == 2 && width > 0 && height > 0 &&
+        width <= MAX_WIDTH && height <= MAX_HEIGHT && (guint64)width * height <= MAX_PIXELS;
+    g_free(size);
+    if (error) g_error_free(error);
+    if (value) g_object_unref(value);
+    if (!fits) { g_main_loop_quit(loop); return; }
+    webkit_web_view_get_snapshot(WEBKIT_WEB_VIEW(source), WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL, snapshot_done, NULL);
+}
+static void terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason, gpointer data) {
+    (void)view; (void)reason; (void)data; g_main_loop_quit(loop);
+}
 static void links_done(GObject *source, GAsyncResult *result, gpointer data) {
     (void)data; GError *error = NULL;
     JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), result, &error);
@@ -107,7 +132,7 @@ static void links_done(GObject *source, GAsyncResult *result, gpointer data) {
     if (error) g_error_free(error);
     if (value) g_object_unref(value);
     if (!header || strlen(header) > DT_MAX_HEADER) { g_main_loop_quit(loop); return; }
-    webkit_web_view_get_snapshot(WEBKIT_WEB_VIEW(source), WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL, snapshot_done, NULL);
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(source), SIZE, -1, WORLD, NULL, NULL, sized, NULL);
 }
 /* The images are in place (or gone), so the links can be measured. */
 static void prepared(GObject *source, GAsyncResult *result, gpointer data) {
@@ -171,6 +196,7 @@ int main(int argc, char **argv) {
     gtk_widget_allocate(GTK_WIDGET(view), 680, 200, -1, NULL);
     g_signal_connect(view,"decide-policy",G_CALLBACK(policy),NULL);
     g_signal_connect(view,"load-changed",G_CALLBACK(loaded),NULL);
+    g_signal_connect(view,"web-process-terminated",G_CALLBACK(terminated),NULL);
     loop=g_main_loop_new(NULL,FALSE); g_timeout_add_seconds(15,timeout,NULL);
     webkit_web_view_load_html(view,html->str,NULL); g_main_loop_run(loop);
     g_free(header); g_main_loop_unref(loop); g_string_free(html,TRUE); return status;

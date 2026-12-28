@@ -137,6 +137,9 @@ jobs:
           echo "$RUNNER_TEMP/blood" >>"$GITHUB_PATH"
 
       - name: Check, lint and test
+        env:
+          # GitHub's Macs can take longer than the usual 30 seconds over the largest mailboxes.
+          BLOOD_TEST_TIMEOUT_MS: 180000
         run: |
           blood pkg fetch
           blood check
