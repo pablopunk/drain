@@ -55,7 +55,12 @@ static NSString *const LINKS =
 
 /* drain's own scripts run in a world apart, so nothing in the email can stand in for what they
  * call. The email's scripts never run at all. */
-static WKContentWorld *world(void) { return [WKContentWorld worldWithName:@"drain"]; }
+static WKContentWorld *world(void) {
+    /* Kept: a world let go of between two scripts comes back without what the first one set. */
+    static WKContentWorld *kept;
+    if (!kept) kept = [WKContentWorld worldWithName:@"drain"];
+    return kept;
+}
 
 static void finish(int status) {
     if (rulesDirectory) [NSFileManager.defaultManager removeItemAtURL:rulesDirectory error:nil];

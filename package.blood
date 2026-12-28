@@ -1,6 +1,6 @@
 Package {
     name: "drain"
-    version: "0.0.6"
+    version: "0.0.7"
     entry: "drain.main"
     deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "image", source: .Blood }]
 }
