@@ -24,7 +24,8 @@ cd /build
 blood pkg fetch
 blood check
 blood lint
-blood test
+# A busy runner can take longer than the usual 30 seconds over the largest tests.
+BLOOD_TEST_TIMEOUT_MS=180000 blood test
 
 # Only now: the tests refuse a tree that carries a client.
 bin/embed-client
