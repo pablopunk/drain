@@ -19,6 +19,10 @@ pub const HELP_ROW: f32 = 24.0
 pub const TEXT_PT: f32 = 13.0
 /// The favicon or monogram beside each sender.
 pub const AVATAR: f32 = 24.0
+/// The slot at the left of a row, and the favicon's size and height once it sits before the sender.
+pub const SLOT_W: f32 = 52.0
+pub const MINI: f32 = 16.0
+pub const MINI_TOP: f32 = 5.0
 /// How far PageUp and PageDown move.
 pub const PAGE: i64 = 10
 /// How far the list moves for each point the compositor reports: what GTK uses for touchpads,
@@ -46,6 +50,8 @@ pub enum Msg {
     // The links of an HTML mail: `f` and its hints, and the pointer on them.
     Links, LinkKey(u32), LinkNext, LinkPrev, LinkScroll(f32)
     LinkAt(u64), LinkHover(u64), LinkLeave(u64)
+    /// The pointer coming onto and leaving the row of a mail (by id).
+    RowOver(u64), RowOut(u64)
     /// The text of an open mail: a press on it (its count of clicks), Shift with one, the drag,
     /// the release (over the link it began on, if any), and the pointer coming onto it.
     TextDown(drain.text.Pointer, u32), TextExtend(drain.text.Pointer), TextTo(drain.text.Pointer)
@@ -142,6 +148,8 @@ pub struct State {
     /// The link `Tab` is on while the hints are up, and the one under the pointer.
     pub link_focus: Option<u64> = .None
     pub link_hover: Option<u64> = .None
+    /// The mail whose row the pointer is on.
+    pub row_hover: Option<u64> = .None
     /// An address the loop hands to the browser, and how far it is to scroll the mail.
     pub open_url: str = ""
     pub reader_scroll: f32 = 0.0
@@ -847,6 +855,18 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .LinkHover(i) => { s.link_hover = .Some(i); return }
         .LinkLeave(i) => { if s.link_hover == .Some(i) { s.link_hover = .None }; return }
+        .RowOver(id) => {
+            if s.row_hover != .Some(id) {
+                if s.row_hover is .Some(old) { drain.anim.hover(mut s, old, false) }
+                s.row_hover = .Some(id)
+                drain.anim.hover(mut s, id, true)
+            }
+            return
+        }
+        .RowOut(id) => {
+            if s.row_hover == .Some(id) { s.row_hover = .None; drain.anim.hover(mut s, id, false) }
+            return
+        }
         _ => {}
     }
     if s.palette {
@@ -1782,9 +1802,24 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                 v.row_ix(m.id, ui.Box { h: .Fixed(ROW_H * e.k), style: row }) { mut v =>
                     if e.dx > 0.0 { v.spacer("slide", .Fixed(e.dx), .Fixed(1.0)) }
                     v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: if here { bar } else { ui.StyleId.none() } })
-                    v.col("check", ui.Box { w: .Fixed(40.0), h: .Fixed(ROW_H), align: .Center, justify: .Center }) { mut v =>
-                        let tick = if m.selected { drain.anim.scaled(mut v, box_on, e.pop) } else { box_off }
-                        v.rect("box", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: tick })
+                    // The favicon fills the slot at rest. Under the pointer (and on a ticked row) the
+                    // checkbox takes its place and the favicon shrinks to sit before the sender.
+                    let hk = if m.selected { 1.0 } else { drain.anim.hover_k(s, m.id, now) }
+                    v.stack("slot", ui.Box { w: .Fixed(SLOT_W), h: .Fixed(ROW_H) }) { mut v =>
+                        v.col("check", ui.Box { w: .Fixed(SLOT_W), h: .Fixed(ROW_H), align: .Center, justify: .Center }) { mut v =>
+                            let tick = if m.selected { drain.anim.scaled(mut v, box_on, e.pop) } else { box_off }
+                            if hk > 0.0 { v.rect("box", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: drain.anim.scaled(mut v, tick, std.num.max(hk, 0.01)) }) }
+                        }
+                        let size = AVATAR + (MINI - AVATAR) * hk
+                        let left = (SLOT_W - AVATAR) / 2.0 + (SLOT_W - (SLOT_W - AVATAR) / 2.0) * hk
+                        let top = (ROW_H - AVATAR) / 2.0 + (MINI_TOP - (ROW_H - AVATAR) / 2.0) * hk
+                        v.col("travel", ui.Box { w: .Fixed(SLOT_W + MINI + 8.0), h: .Fixed(ROW_H) }) { mut v =>
+                            v.spacer("above", .Fixed(1.0), .Fixed(top))
+                            v.row("line", ui.Box { align: .Start }) { mut v =>
+                                v.spacer("before", .Fixed(left), .Fixed(1.0))
+                                avatar(s, mut v, m, size, letter, tile)
+                            }
+                        }
                     }
                     // Press to tick, drag to tick a run of rows.
                     if !e.gone {
@@ -1792,12 +1827,12 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                         let line = e.line
                         draggable(s, acts, mut v, .PaintStart(i), { e => painted(i, line, e) })
                     }
-                    v.col("avatar", ui.Box { w: .Fixed(AVATAR + 14.0), h: .Fixed(ROW_H), justify: .Center }) { mut v =>
-                        avatar(s, mut v, m, letter, tile)
-                    }
                     v.col("mail", ui.Box { h: .Fixed(ROW_H), gap: 3.0, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0, specified: true } }) { mut v =>
                         v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                            v.text("from", fit(m.from, cols / 2), if m.unread { strong } else { text })
+                            v.row("who", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                                v.spacer("mini", .Fixed((MINI + 6.0) * hk), .Fixed(1.0))
+                                v.text("from", fit(m.from, cols / 2), if m.unread { strong } else { text })
+                            }
                             let pulse = if m.unread { drain.anim.scaled(mut v, dot, e.dot) } else { ui.StyleId.none() }
                             v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: pulse })
                             v.space()
@@ -1854,7 +1889,9 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                 }
                 if !e.gone {
                     clickable(s, acts, mut v, .OpenAt(i))
-                    on_pointer(s, acts, mut v, .ToggleAt(i), { move e => row_input(i, e) })
+                    let id = m.id
+                    let over = s.row_hover == .Some(id)
+                    on_pointer(s, acts, mut v, .ToggleAt(i), { move e => row_input(i, id, over, e) })
                 }
             }
         }
@@ -1910,7 +1947,7 @@ priv fn row_actions(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, room: u64,
 
 /// Shift-click extends from the cursor; Ctrl-click and right-click tick one row. A plain click
 /// passes on, to open the mail.
-priv fn row_input(i: u64, move e: ui.InputEvent) -> ui.Reply<Msg> {
+priv fn row_input(i: u64, id: u64, over: bool, move e: ui.InputEvent) -> ui.Reply<Msg> {
     match e.kind {
         .Down { button, clicks } => match button {
             .Right => .Send(.ToggleAt(i))
@@ -1925,6 +1962,8 @@ priv fn row_input(i: u64, move e: ui.InputEvent) -> ui.Reply<Msg> {
         }
         // Only the innermost handler hears the wheel, so the rows pass it on themselves.
         .Wheel { dx, dy, precise } => .Send(.ScrollBy(dy))
+        .Move => if over { .Pass } else { .Send(.RowOver(id)) }
+        .Leave => .Send(.RowOut(id))
         _ => .Pass
     }
 }
@@ -1972,14 +2011,14 @@ priv fn scrollbar(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32, max:
 
 /// The sender's favicon, or the first letter of their name on a tinted square when there is
 /// none (personal addresses, unknown sites, or while it is still being fetched).
-priv fn avatar(s: State, mut v: ui.View<Msg>, m: drain.inbox.Mail, letter: ui.StyleId, tile: ui.StyleId) {
+priv fn avatar(s: State, mut v: ui.View<Msg>, m: drain.inbox.Mail, size: f32, letter: ui.StyleId, tile: ui.StyleId) {
     if drain.favicon.site(m.address) is .Some(site) {
         if s.favicons.get_view(site) is .Some(id) {
-            v.image("favicon", ui.Size { w: AVATAR, h: AVATAR }, id)
+            v.image("favicon", ui.Size { w: size, h: size }, id)
             return
         }
     }
-    v.col("monogram", ui.Box { w: .Fixed(AVATAR), h: .Fixed(AVATAR), align: .Center, justify: .Center, style: tile }) { mut v =>
+    v.col("monogram", ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: tile }) { mut v =>
         v.text("letter", drain.favicon.monogram(m.from), letter)
     }
 }

@@ -31,6 +31,8 @@ pub const TAG_NS: u64 = 180 * MS
 pub const THEME_NS: u64 = 220 * MS
 pub const SETTLE_NS: u64 = 250 * MS
 pub const SPIN_NS: u64 = 80 * MS
+/// A row's favicon moving between its slot and the sender's name.
+pub const HOVER_NS: u64 = 170 * MS
 
 const SPINNER: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
@@ -108,6 +110,8 @@ pub struct Anim {
     pub entering: Map<u64, Enter> = Map.new()
     /// When each selected mail was ticked.
     pub picked: Map<u64, u64> = Map.new()
+    /// How far each row the pointer has been on is towards hovered, 0 to 1.
+    pub hover: Map<u64, Tween> = Map.new()
     pub arrival: Arrival = Arrival.Still
     pub arrival_at: u64 = 0
     /// How far below its place the reader starts.
@@ -747,4 +751,21 @@ pub fn system_reduces() -> bool needs { std.sys.Process } {
         if l == "int: 0" || l == "bool: false" { return true }
     }
     says("defaults read com.apple.universalaccess reduceMotion") == "1"
+}
+
+/// The pointer came onto (`on`) or left the row of mail `id`.
+pub fn hover(mut s: drain.State, id: u64, on: bool) {
+    if !s.anim.on { return }
+    let now = s.anim.now
+    let from = hover_k(s, id, now)
+    s.anim.hover.insert(id, Tween { from, to: if on { 1.0 } else { 0.0 }, start: now, dur: HOVER_NS })
+    s.anim.until = std.num.max(s.anim.until, now + HOVER_NS)
+    s.anim.beat = (s.anim.beat + 1) % 1024
+}
+
+/// How hovered the row of mail `id` is drawn: 0 at rest, 1 under the pointer.
+pub fn hover_k(s: drain.State, id: u64, now: u64) -> f32 {
+    if !s.anim.on { return if s.row_hover == .Some(id) { 1.0 } else { 0.0 } }
+    if s.anim.hover.lookup(id) is .Some(t) { return t.at(now) }
+    0.0
 }
