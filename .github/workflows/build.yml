@@ -175,6 +175,8 @@ jobs:
           DRAIN_GOOGLE_CLIENT_ID: ${{ inputs.google_client && secrets.DRAIN_GOOGLE_CLIENT_ID || '' }}
           DRAIN_GOOGLE_CLIENT_SECRET: ${{ inputs.google_client && secrets.DRAIN_GOOGLE_CLIENT_SECRET || '' }}
         run: |
+          # Blood's cache keeps what it compiled, the Google client too: this build has its own.
+          export XDG_CACHE_HOME="$RUNNER_TEMP/build-cache"
           bin/embed-client
           bin/package "$RUNNER_TEMP/package"
           git checkout -- builtin_client.blood
@@ -219,4 +221,4 @@ jobs:
         if: always() && runner.environment == 'self-hosted'
         run: |
           git checkout -- builtin_client.blood
-          rm -rf dist "$RUNNER_TEMP/package" "$RUNNER_TEMP/shipped" "${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
+          rm -rf dist "$RUNNER_TEMP/package" "$RUNNER_TEMP/shipped" "$RUNNER_TEMP/build-cache"
