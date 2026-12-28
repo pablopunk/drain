@@ -53,8 +53,16 @@ jobs:
             exit 1
           fi
 
+      # On arm64 it is compiled, which takes a minute. Releases only ever get what main or an
+      # earlier run of the same tag kept: a pull request's caches stay its own.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/wgpu
+          key: wgpu-${{ matrix.target }}-${{ hashFiles('packaging/get-wgpu.sh', 'packaging/wgpu-noncompliant.patch') }}
+
       - name: Check, test and build in Debian 12
         env:
+          DRAIN_WGPU_DIR: ${{ runner.temp }}/wgpu
           DRAIN_GOOGLE_CLIENT_ID: ${{ inputs.google_client && secrets.DRAIN_GOOGLE_CLIENT_ID || '' }}
           DRAIN_GOOGLE_CLIENT_SECRET: ${{ inputs.google_client && secrets.DRAIN_GOOGLE_CLIENT_SECRET || '' }}
         run: packaging/build-linux.sh dist
@@ -82,6 +90,8 @@ jobs:
           # The containers stand in for distributions, but share the runner's kernel: lift
           # Ubuntu's user-namespace restriction, which the step above covered.
           sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
+          # Both at once, each with its own log.
+          pids=
           for image in \
             docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c \
             docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
@@ -89,8 +99,14 @@ jobs:
             # WebKit sandboxes itself, which Docker otherwise forbids inside a container.
             docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
               --security-opt systempaths=unconfined \
-              -v "$PWD:/source:ro" -v "$PWD/dist:/out" "$image" sh /source/packaging/verify-linux.sh
+              -v "$PWD:/source:ro" -v "$PWD/dist:/out" "$image" sh /source/packaging/verify-linux.sh \
+              >"$RUNNER_TEMP/verify-${#pids}.log" 2>&1 &
+            pids="$pids $!"
           done
+          failed=0
+          for pid in $pids; do wait "$pid" || failed=1; done
+          cat "$RUNNER_TEMP"/verify-*.log
+          exit "$failed"
 
       - name: Check the built-in Google client
         if: inputs.google_client
