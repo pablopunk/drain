@@ -16,6 +16,10 @@ on:
         description: Where the Mac job runs
         type: string
         default: macos-15
+      linux:
+        description: Build and test the Linux targets too
+        type: boolean
+        default: true
     secrets:
       DRAIN_GOOGLE_CLIENT_ID:
         required: false
@@ -27,6 +31,7 @@ permissions:
 
 jobs:
   linux:
+    if: inputs.linux
     strategy:
       fail-fast: false
       matrix:

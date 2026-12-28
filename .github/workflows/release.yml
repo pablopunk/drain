@@ -20,7 +20,7 @@ jobs:
       google_client: true
       upload: ${{ startsWith(github.ref, 'refs/tags/v') }}
       # Our own Mac, as GitHub is often out of them. It doesn't open the app or touch the
-      # keychain, and is newer than macOS 15: pull requests are what check those.
+      # keychain, and is newer than macOS 15: macos-15.yml checks those on the side.
       mac_runner: drain-mac
     secrets:
       DRAIN_GOOGLE_CLIENT_ID: ${{ secrets.DRAIN_GOOGLE_CLIENT_ID }}
