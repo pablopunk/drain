@@ -194,7 +194,12 @@ jobs:
       - name: Check the built-in Google client
         if: inputs.google_client
         run: |
-          grep -qx 'built-in Google client: built in' dist/version-macos-arm64.txt
+          mkdir "$RUNNER_TEMP/shipped"
+          tar -xzf dist/drain-macos-arm64.tar.gz -C "$RUNNER_TEMP/shipped"
+          codesign --verify --strict --deep "$RUNNER_TEMP/shipped/drain.app"
+          "$RUNNER_TEMP/shipped/drain.app/Contents/MacOS/drain" --version | tee "$RUNNER_TEMP/version.txt"
+          grep -qx "drain $(cat VERSION)" "$RUNNER_TEMP/version.txt"
+          grep -qx 'built-in Google client: built in' "$RUNNER_TEMP/version.txt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.upload
@@ -208,3 +213,10 @@ jobs:
         with:
           name: screenshots-macos-arm64
           path: dist/*.png
+
+      # Our own Mac keeps its files between jobs.
+      - name: Leave nothing of the build behind
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          git checkout -- builtin_client.blood
+          rm -rf dist "$RUNNER_TEMP/package" "$RUNNER_TEMP/shipped" "${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
