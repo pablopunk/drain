@@ -1,0 +1,119 @@
+namespace drain
+
+/// A 960 x 720 scene, or narrower, with drain's real `draw` and `on`.
+priv fn details_scene(w: f32) -> ui.Scene<Msg> { ui.Scene.open<Msg>(256, w, 720.0) }
+
+priv fn detail_key(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key, mods: ui.Mods {} }, draw) { mut st, move m, move c =>
+        let cmds = move c
+        on(mut st, move m, mut cmds)
+        move cmds
+    }
+}
+
+priv fn detail_char(mut w: ui.Scene<Msg>, mut s: State, c: u32) { detail_key(mut w, mut s, ui.KeyIn.Char { ch: c }) }
+
+/// Two real mails, the first one open with every header.
+priv fn opened(mut w: ui.Scene<Msg>) -> State {
+    let mails: Vec<drain.inbox.Mail> = []
+    mails.push(drain.inbox.Mail { id: 1, gmail_id: "a1", from: "Ada Moreno", address: "ada@example.org", subject: "One", preview: "p", when: "09:41" })
+    mails.push(drain.inbox.Mail { id: 2, gmail_id: "a2", from: "Ben", address: "ben@example.org", subject: "Two", preview: "p", when: "08:00" })
+    let s = State { inbox: drain.inbox.Inbox.new(move mails) }
+    detail_key(mut w, mut s, ui.KeyIn.Enter)
+    apply_event(mut s, .Message(drain.gmail.FullMessage { id: "a1", from: "Ada Moreno <ada@example.org>", to: "me@example.org", body: "hi" }))
+    s
+}
+
+test "an open mail hides its headers until m, and another mail starts hidden" {
+    let w = details_scene(960.0)
+    let s = opened(mut w)
+    assert !s.details && find(actions(s), .Details).is_some()
+    detail_char(mut w, mut s, 'm')
+    assert s.details
+    detail_char(mut w, mut s, 'm')
+    assert !s.details
+    detail_char(mut w, mut s, 'm')
+    detail_char(mut w, mut s, 'j')
+    assert s.reader_id == "a2" && !s.details
+    detail_char(mut w, mut s, 'k')
+    assert s.reader_id == "a1" && !s.details
+}
+
+test "closing a mail hides its headers again" {
+    let w = details_scene(960.0)
+    let s = State { inbox: drain.fake.inbox(), demo: true }
+    detail_key(mut w, mut s, ui.KeyIn.Enter)
+    detail_char(mut w, mut s, 'm')
+    assert s.details
+    detail_key(mut w, mut s, ui.KeyIn.Escape)
+    assert !s.reading && !s.details
+    assert find(actions(s), .Details).is_none()
+}
+
+test "m shows the headers of a mail opened from search" {
+    let w = details_scene(960.0)
+    let found: Vec<drain.inbox.Mail> = [drain.inbox.Mail { id: 2, gmail_id: "a1", from: "A", subject: "One", preview: "snippet", when: "now" }]
+    let s = opened(mut w)
+    s.reading = false
+    s.search = Search { active: true, reading: true, query: "one", mails: move found }
+    detail_char(mut w, mut s, 'm')
+    assert s.details && s.search.reading
+}
+
+test "only a Reply-To on another domain is pointed out" {
+    let ada = "Ada <ada@example.org>"
+    assert replies_elsewhere(ada, "").is_empty()
+    assert replies_elsewhere(ada, "Team <team@EXAMPLE.org>").is_empty()
+    assert replies_elsewhere(ada, "\"Lee, Dana\" <dana@example.org>").is_empty()
+    assert replies_elsewhere(ada, "bookings@ramen.example") == "bookings@ramen.example"
+    assert replies_elsewhere(ada, "\"Moreno, Ada\" <ada@evil.example>") == "ada@evil.example"
+    assert replies_elsewhere(ada, "a@example.org, B <b@other.example>") == "b@other.example"
+}
+
+test "the address gives way before the name, and is left out when it repeats it" {
+    let (name, address) = who("Ada Moreno", "ada.moreno@example.org", 60)
+    assert name == "Ada Moreno" && address == "ada.moreno@example.org"
+    let (name, address) = who("Ada Moreno", "ada.moreno@example.org", 24)
+    assert name == "Ada Moreno" && address == "ada.moreno@…"
+    let (name, address) = who("Ada Moreno", "ada.moreno@example.org", 16)
+    assert name == "Ada Moreno" && address.is_empty()
+    let (name, address) = who("ada@example.org", "Ada@Example.org", 60)
+    assert name == "ada@example.org" && address.is_empty()
+}
+
+test "a narrow window still draws the header and toggles it" {
+    let w = details_scene(360.0)
+    let s = opened(mut w)
+    detail_char(mut w, mut s, 'm')
+    assert s.details
+}
+
+priv struct Click { s: State }
+
+priv fn click_view(c: Click, mut v: ui.View<Msg>) { draw(c.s, mut v) }
+
+priv fn click_input(mut w: ui.Scene<Msg>, mut c: Click, ev: ui.Input) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(c, mut sh, ui.OutlineText {}, click_view)
+    w.input_with(mut c, ev, click_view, { mut st, move m, move cmds0 =>
+        let cmds = move cmds0
+        on(mut st.s, move m, mut cmds)
+        move cmds
+    })
+}
+
+test "a click on the sender line does what m does" {
+    let w = details_scene(960.0)
+    let c = Click { s: opened(mut w) }
+    let found = false
+    for y in 45..200u64 {
+        click_input(mut w, mut c, .Down { x: 100.0, y: y.to_f32() })
+        click_input(mut w, mut c, .Up { x: 100.0, y: y.to_f32() })
+        if c.s.details { found = true; break }
+    }
+    assert found && c.s.reading
+}

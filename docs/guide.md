@@ -22,6 +22,8 @@ Click a link in formatted mail to open it in your browser; the footer names wher
 
 Drag over a mail’s text to select it (double-click takes a word, three clicks a paragraph, Shift-click extends), or press `Ctrl+A` for all of it. `Ctrl+C` copies the selection, or the whole mail when nothing is selected, and `Esc` clears it.
 
+An open mail shows who sent it and when; press `m` or click that line for all its headers.
+
 Use `a` to choose an attachment, `o` to open a supported file with the system viewer, or `d` to save it to Downloads.
 
 ## AI categories (optional, off by default)

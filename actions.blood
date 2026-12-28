@@ -189,6 +189,7 @@ priv fn attachment_entries(mut out: Vec<Action>, can_open: bool) {
 
 priv fn reader_entries(s: State, mut out: Vec<Action>) {
     if s.reader_message is .Some(m) {
+        out.push(details_action())
         if !m.html.is_empty() { out.push(html_action()) }
         if drain.images.blocked(s.pictures, m.id) { out.push(images_action()) }
         if has_links(s) { out.push(links_action()) }
@@ -202,6 +203,10 @@ priv fn reader_entries(s: State, mut out: Vec<Action>) {
 
 priv fn html_action() -> Action {
     entry(.OpenHtml, [ch('h')], "h", "HTML colors", 1, "h", "toggle the original email colors")
+}
+
+priv fn details_action() -> Action {
+    entry(.Details, [ch('m')], "m", "details", 4, "m", "show or hide all of the mail's headers")
 }
 
 priv fn images_action() -> Action {
@@ -300,6 +305,7 @@ pub fn catalog(live: bool) -> Vec<Listed> {
     add(mut out, [entry(.SearchMore, [ch('n')], "n", "more results", 2, "n", "load the next page of Gmail search results")], "Search")
     let reader: Vec<Action> = []
     mail_actions(Inbox { reading: true }, mut reader)
+    reader.push(details_action())
     reader.push(html_action())
     reader.push(images_action())
     reader.push(links_action())

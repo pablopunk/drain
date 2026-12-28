@@ -39,6 +39,8 @@ pub enum Msg {
     Toggle, ExtendDown, ExtendUp, SelectAll, SelectSender
     Archive, Later, Read, Undo
     Open, OpenHtml, Help, Close, Quit
+    /// `m`: show or hide all of the open mail's headers.
+    Details
     /// `i`: fetch the open mail's remote images.
     LoadImages
     // The links of an HTML mail: `f` and its hints, and the pointer on them.
@@ -144,6 +146,8 @@ pub struct State {
     pub open_url: str = ""
     pub reader_scroll: f32 = 0.0
     pub attachment_cursor: u64 = 0
+    /// All of the open mail's headers are shown, not only who and when.
+    pub details: bool = false
     pub demo: bool = false
     /// Guided sample: 1 select, 2 archive, 3 undo, 4 finished.
     pub lesson: u64 = 0
@@ -873,6 +877,10 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         s.save_error = ""
         return
     }
+    if msg == .Details {
+        if !s.help && s.reader_message.is_some() { s.details = !s.details }
+        return
+    }
     if msg == .LoadImages {
         if !s.help { drain.images.allow(mut s.pictures, reader_mail_id(s)) }
         return
@@ -1224,7 +1232,7 @@ pub fn link_target(s: State) -> str {
 
 priv fn request_reader(mut s: State) {
     let reading = if s.search.active { s.search.reading } else { s.reading }
-    if !reading { close_hints(mut s); s.link_hover = .None; s.reader_id = ""; s.reader_message = .None; s.reader_error = ""; return }
+    if !reading { close_hints(mut s); s.link_hover = .None; s.reader_id = ""; s.reader_message = .None; s.reader_error = ""; s.details = false; return }
     let current: Option<drain.inbox.Mail> = if s.search.active { search_mail(s) } else if s.inbox.current() is .Some(m) { .Some(m.to_owned()) } else { .None }
     if current is .Some(m) {
         if s.demo && m.id == 1 {
@@ -1233,12 +1241,13 @@ priv fn request_reader(mut s: State) {
             s.reader_message = .Some(move full)
             return
         }
-        if m.gmail_id.is_empty() { s.reader_id = ""; s.reader_message = .None; return }
+        if m.gmail_id.is_empty() { s.reader_id = ""; s.reader_message = .None; s.details = false; return }
         if m.gmail_id == s.reader_id { return }
         close_hints(mut s)
         s.link_hover = .None
         s.reader_id = m.gmail_id.clone()
         s.attachment_cursor = 0
+        s.details = false
         s.reader_message = .None
         s.reader_error = ""
         s.requests.push(.ReadMessage(m.gmail_id.clone()))
@@ -1975,10 +1984,88 @@ priv fn avatar(s: State, mut v: ui.View<Msg>, m: drain.inbox.Mail, letter: ui.St
     }
 }
 
+/// How many cells `text` takes: one a character.
+priv fn chars(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() { if text.is_char_boundary(i) { n += 1 } }
+    n
+}
+
 /// The mail under the cursor, filling the window in place of the list.
 priv fn reader(s: State, mut v: ui.View<Msg>, h: f32) {
     let .Some(m) = s.inbox.current() else { return }
     reader_mail(s, m, mut v, h)
+}
+
+/// The subject and one line saying who and when; the other headers only when asked for.
+priv fn reader_header(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, title: ui.StyleId, strong: ui.StyleId, muted: ui.StyleId) {
+    let cols = cells(std.num.min(v.width(), 760.0) - 80.0, TEXT_PT)
+    // With several accounts, which one it came to, by the name its row has.
+    let whose = account_name(s, account_names(s), m.gmail_id, cols)
+    let came = if whose.is_empty() { "" } else { "to $whose" }
+    let (name, address) = who(m.from, m.address, cols.saturating_sub(chars(m.when) + chars(came) + 3))
+    let hover = v.style(ui.Style { hover_bg: .Some(s.pal.selected()), radius: std.num.min(5.0, s.radius) })
+    v.col("header", ui.Box { gap: 4.0 }) { mut v =>
+        v.text_box("subject", m.subject, .Fill, .Hug, title)
+        v.row("meta", ui.Box { h: .Fixed(22.0), align: .Center, gap: 8.0, style: hover }) { mut v =>
+            v.text("from", name, strong)
+            if !address.is_empty() { v.text("address", address, muted) }
+            v.space()
+            if !came.is_empty() { v.text("account", came, muted) }
+            v.text("when", m.when, muted)
+        }
+        clickable(s, actions(s), mut v, .Details)
+        if s.reader_message is .Some(full) {
+            let elsewhere = replies_elsewhere(full.from, full.reply_to)
+            if !elsewhere.is_empty() { v.text("replies", fit("replies go to $elsewhere", cols), muted) }
+            if s.details {
+                if !full.from.is_empty() { v.text_box("from_full", "From: ${full.from}", .Fill, .Hug, muted) }
+                if !full.to.is_empty() { v.text_box("to", "To: ${full.to}", .Fill, .Hug, muted) }
+                if !full.cc.is_empty() { v.text_box("cc", "Cc: ${full.cc}", .Fill, .Hug, muted) }
+                if !full.bcc.is_empty() { v.text_box("bcc", "Bcc: ${full.bcc}", .Fill, .Hug, muted) }
+                if !full.reply_to.is_empty() { v.text_box("reply_to", "Reply-To: ${full.reply_to}", .Fill, .Hug, muted) }
+                if !full.date.is_empty() { v.text_box("date", "Date: ${full.date}", .Fill, .Hug, muted) }
+            }
+        }
+    }
+}
+
+/// The sender's name and address as they fit in `cols` cells: the address gives way first, and
+/// is left out when it only repeats the name.
+pub fn who(from: str, address: str, cols: u64) -> (str, str) {
+    let name = fit(from, cols)
+    let room = cols.saturating_sub(chars(name) + 2)
+    let same = std.text.ascii_lower_str(address.clone()) == std.text.ascii_lower_str(from.clone())
+    let address = if room < 8 || same { "" } else { fit(address, room) }
+    (name, address)
+}
+
+/// The first `Reply-To` address on another domain than the sender's, or empty.
+pub fn replies_elsewhere(from: str, reply_to: str) -> str {
+    let home = domain(drain.gmail.sender(from).address)
+    let quoted = false
+    let start: u64 = 0
+    // A comma inside a quoted name does not end an address.
+    for i in 0..reply_to.len() + 1 {
+        if i < reply_to.len() && reply_to.is_char_boundary(i) {
+            if reply_to[i..].starts_with("\"") { quoted = !quoted }
+            if quoted || !reply_to[i..].starts_with(",") { continue }
+        } else if i < reply_to.len() {
+            continue
+        }
+        let address = drain.gmail.sender(reply_to[start..i].clone()).address
+        let other = domain(address)
+        if !other.is_empty() && other != home { return address }
+        start = i + 1
+    }
+    ""
+}
+
+/// What follows the last `@`, in lower case; empty without one.
+priv fn domain(address: str) -> str {
+    let at = address.rfind("@") catch { NotFound => return "" }
+    let out = std.text.ascii_lower_str(address[at + 1..].clone())
+    out
 }
 
 pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
@@ -1989,21 +2076,9 @@ pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
     let text = v.style(ui.Style { color: .Some(p.text), font: ui.Font { line_height: 21.0, ..mono } })
     let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
     let body_width = std.num.clamp(v.width() - 80.0, 1.0, 680.0)
-    v.scroll("reader", ui.Box { h: .Fixed(h), gap: 12.0, max_w: 760.0, pad: ui.Insets.xy(40.0, 32.0) }) { mut v =>
-        v.text_box("subject", m.subject, .Fill, .Hug, title)
-        v.row("meta", ui.Box { gap: 10.0 }) { mut v =>
-            v.text("from", m.from, strong)
-            v.space()
-            if several(s) { v.text("account", drain.accounts.account_of(m.gmail_id), muted) }
-            v.text("when", m.when, muted)
-        }
+    v.scroll("reader", ui.Box { h: .Fixed(h), gap: 10.0, max_w: 760.0, pad: ui.Insets.xy(40.0, 24.0) }) { mut v =>
+        reader_header(s, m, mut v, title, strong, muted)
         if s.reader_message is .Some(full) {
-            if !full.from.is_empty() { v.text_box("from_full", "From: ${full.from}", .Fill, .Hug, muted) }
-            if !full.to.is_empty() { v.text_box("to", "To: ${full.to}", .Fill, .Hug, muted) }
-            if !full.cc.is_empty() { v.text_box("cc", "Cc: ${full.cc}", .Fill, .Hug, muted) }
-            if !full.bcc.is_empty() { v.text_box("bcc", "Bcc: ${full.bcc}", .Fill, .Hug, muted) }
-            if !full.reply_to.is_empty() { v.text_box("reply_to", "Reply-To: ${full.reply_to}", .Fill, .Hug, muted) }
-            if !full.date.is_empty() { v.text_box("date", "Date: ${full.date}", .Fill, .Hug, muted) }
             if !full.attachments.is_empty() { reader_attachments(s, full.attachments, mut v) }
             if pictured(s, full) {
                 let note = drain.images.note(s.pictures, full.id)
@@ -2179,20 +2254,20 @@ priv fn reader_attachments(s: State, files: Vec<drain.attachments.Part>, mut v: 
     let chip = v.style(ui.Style { hover_bg: .Some(s.pal.selected()), radius: s.radius })
     let current = v.style(ui.Style { bg: .Some(s.pal.selected()), radius: s.radius })
     let start = first_row(s.attachment_cursor, 4)
-    v.col("attachments", ui.Box { gap: 4.0 }) { mut v =>
-        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("title", "Attachments (${files.len()})", label)
-            v.space()
-            action_button(s, acts, mut v, "open", .AttachmentOpen, chip, muted)
-            action_button(s, acts, mut v, "save", .AttachmentSave, chip, muted)
-        }
+    v.col("attachments", ui.Box { gap: 2.0 }) { mut v =>
         for i in start..std.num.min(files.len(), start + 4) {
-            v.row_ix(i, ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: if i == s.attachment_cursor { current } else { chip } }) { mut v =>
+            let here = i == s.attachment_cursor
+            v.row_ix(i, ui.Box { h: .Fixed(24.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0), style: if here { current } else { chip } }) { mut v =>
                 v.text_box("file", files[i].name, .Fill, .Fixed(18.0), label)
                 if files[i].size > 0 { v.text("size", "${files[i].size} B", muted) }
+                if here {
+                    action_button(s, acts, mut v, "open", .AttachmentOpen, chip, muted)
+                    action_button(s, acts, mut v, "save", .AttachmentSave, chip, muted)
+                }
             }
             clickable(s, acts, mut v, .AttachmentAt(i))
         }
+        if files.len() > 4 { v.text("count", "${s.attachment_cursor + 1} of ${files.len()}", muted) }
     }
 }
 
