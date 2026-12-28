@@ -239,6 +239,21 @@ priv fn sign_out() -> Action {
     entry(.SignOut, [Chord { key: ui.KeyIn.Char { ch: 'O' }, mods: ui.Mods { cmd: true, shift: true } }, Chord { key: ui.KeyIn.Char { ch: 'o' }, mods: ui.Mods { cmd: true, shift: true } }], "ctrl+shift+o", "sign out", 8, "ctrl+shift+o", "sign out")
 }
 
+/// Accounts have no keys of their own: the palette runs these.
+priv fn add_account() -> Action { entry(.AddAccount, [], ":", "add another account", 0, "-", "") }
+
+priv fn account_entries(s: State, mut out: Vec<Action>) {
+    if s.screen == .Inbox {
+        out.push(if s.adding { entry(.CancelAdd, [], ":", "cancel adding account", 0, "-", "") } else { add_account() })
+        for i in 0..s.accounts.len() {
+            if s.accounts[i].expired && !s.adding { out.push(entry(.SignInAgain(i), [], ":", "Sign in again: ${s.accounts[i].address}", 0, "-", "")) }
+        }
+    }
+    if several(s) {
+        for i in 0..s.accounts.len() { out.push(entry(.SignOutOf(i), [], ":", "Sign out of ${s.accounts[i].address}", 0, "-", "")) }
+    }
+}
+
 priv fn quit(rank: u64) -> Action { entry(.Quit, [ch('q')], "q", "quit", rank, "q", "quit") }
 
 /// Updates have no key of their own: the palette runs them.
@@ -306,7 +321,7 @@ pub fn catalog(live: bool) -> Vec<Listed> {
     add(mut out, move setup, "AI setup")
     if live {
         add(mut out, [entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""), entry(.CancelSignIn, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""), entry(.Reload, [plain(ui.KeyIn.Enter)], "enter", "try again", 1, "", "")], "Sign-in")
-        add(mut out, [sign_out()], "Account")
+        add(mut out, [sign_out(), add_account()], "Account")
     }
     add(mut out, [check_update(), quit(0), entry(.Help, upper('?'), "?", "help", 1, "", "")], "Anywhere")
     out
@@ -476,7 +491,10 @@ priv fn screen_actions(s: State, mut out: Vec<Action>) {
     if s.screen == .Inbox && !s.save_error.is_empty() { out.push(entry(.RetrySave, [ctrl('s')], "ctrl+s", "retry save", 1, "ctrl+s", "retry saving changes")) }
     out.push(quit(if s.screen != .Inbox { 1 } else { 7 }))
     if s.demo && s.live { out.push(entry(.LeaveSample, [ctrl('g')], "ctrl+g", "return to sign in", 1, "", "")) }
-    if s.live && !s.demo && s.screen != .SignIn { out.push(sign_out()) }
+    if s.live && !s.demo && s.screen != .SignIn {
+        out.push(sign_out())
+        account_entries(s, mut out)
+    }
     update_entries(s, mut out)
 }
 

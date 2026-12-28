@@ -21,7 +21,12 @@ pub fn encode(entries: Vec<Entry>) -> str {
 /// Ignore malformed data instead of treating it as an empty schedule to overwrite.
 pub fn decode(text: str) -> Option<Vec<Entry>> {
     let file = std.json.decode<File>(text) catch { std.json.Bad { .. } => return .None }
-    .Some(file.entries)
+    let entries: Vec<Entry> = []
+    for e in file.entries {
+        // Addresses are told apart in lower case.
+        entries.push(Entry { account: std.text.ascii_lower_str(e.account), message: e.message.clone(), due_ms: e.due_ms })
+    }
+    .Some(entries)
 }
 
 pub fn path(home: str, xdg_config: str) -> str {

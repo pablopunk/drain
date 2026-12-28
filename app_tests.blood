@@ -169,9 +169,9 @@ test "changes go out one at a time, after the last one is answered" {
     press(mut w, mut s, char('e'), ui.Mods {})
     assert sends_apply(outgoing(mut s), .Archive)
     assert outgoing(mut s).is_empty()
-    apply_event(mut s, .Applied)
+    apply_event(mut s, .Applied {})
     assert sends_apply(outgoing(mut s), .Archive)
-    apply_event(mut s, .Applied)
+    apply_event(mut s, .Applied {})
     assert outgoing(mut s).is_empty()
     assert s.inbox.len() == 1
 }
@@ -183,22 +183,22 @@ test "failed saves wait for retry and retain later changes" {
     let first = outgoing(mut s)
     assert sends_apply(first, .Archive)
     press(mut w, mut s, char('r'), ui.Mods {})
-    apply_event(mut s, .ApplyFailed("Gmail said 500"))
+    apply_event(mut s, .ApplyFailed { why: "Gmail said 500" })
     assert s.inbox.len() == 2 && s.inbox.unsaved_count() == 2
     assert s.save_error == "Gmail said 500"
     assert outgoing(mut s).is_empty()
     press(mut w, mut s, char('s'), ui.Mods { cmd: true })
     assert sends_apply(outgoing(mut s), .Archive)
-    apply_event(mut s, .Applied)
+    apply_event(mut s, .Applied {})
     assert sends_apply(outgoing(mut s), .MarkRead)
-    apply_event(mut s, .Applied)
+    apply_event(mut s, .Applied {})
     assert s.inbox.unsaved_count() == 0
 }
 
 test "enter on the sign-in screen starts signing in and escape cancels" {
     let w = scene()
     let s = remote_state()
-    apply_event(mut s, .SignInNeeded(""))
+    apply_event(mut s, .SignInNeeded { why: "" })
     assert s.screen == .SignIn
     assert s.inbox.is_empty()
     press(mut w, mut s, char('e'), ui.Mods {})
@@ -242,7 +242,7 @@ test "a failed load can be tried again" {
     let s = State { inbox: drain.fake.inbox(), live: true, screen: .Loading }
     press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
     assert outgoing(mut s).is_empty()
-    apply_event(mut s, .LoadFailed("couldn't connect"))
+    apply_event(mut s, .LoadFailed { why: "couldn't connect" })
     assert s.alert == "Couldn't load the inbox: couldn't connect"
     press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
     let asked = outgoing(mut s)

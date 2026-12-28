@@ -87,7 +87,7 @@ test "a change Gmail refuses calls the restart off" {
     let s = State { inbox: drain.fake.inbox(), update: drain.update.Update { ready: "v0.0.4", restart: true } }
     let w = scene()
     press(mut w, mut s, ui.KeyIn.Char { ch: 'e' }, ui.Mods {})
-    apply_event(mut s, .ApplyFailed("no network"))
+    apply_event(mut s, .ApplyFailed { why: "no network" })
     assert !s.update.restart && s.save_error == "no network"
 }
 

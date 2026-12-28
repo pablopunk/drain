@@ -425,9 +425,29 @@ priv fn Inbox.snapshot(b: Inbox) -> Snapshot {
     Snapshot { mails: b.mails.clone(), history: b.history.clone(), archived: b.archived }
 }
 
+/// A change is one account's, so ids of several leave one each.
 priv fn Inbox.record(mut b: Inbox, action: drain.mail.Action, move ids: Vec<str>, move before: Snapshot) {
     if ids.is_empty() { return }
-    b.unsaved.push(Unsaved { change: drain.mail.Change { action, ids }, before })
+    let owners = accounts_of(ids)
+    if owners.len() == 1 {
+        b.unsaved.push(Unsaved { change: drain.mail.Change { action, ids }, before })
+        return
+    }
+    for owner in owners {
+        let own: Vec<str> = []
+        for id in ids { if drain.accounts.account_of(id) == owner { own.push(id.clone()) } }
+        let held = Snapshot { mails: before.mails.clone(), history: before.history.clone(), archived: before.archived }
+        b.unsaved.push(Unsaved { change: drain.mail.Change { action, ids: own }, before: held })
+    }
+}
+
+priv fn accounts_of(ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in ids {
+        let owner = drain.accounts.account_of(id)
+        if !out.contains(owner) { out.push(owner) }
+    }
+    out
 }
 
 /// Reflect a search action in matching inbox and incoming rows.
@@ -476,15 +496,104 @@ pub fn Inbox.changes(b: Inbox) -> Vec<drain.mail.Change> {
     changes
 }
 
-/// The oldest change still to be confirmed.
-pub fn Inbox.next_change(b: Inbox) -> Option<drain.mail.Change> {
-    let .Some(u) = b.unsaved.get_view(0) else { return .None }
-    .Some(u.change.clone())
+/// The account a change is for; empty when its ids don't say.
+pub fn change_account(c: drain.mail.Change) -> str {
+    if c.ids.is_empty() { "" } else { drain.accounts.account_of(c.ids[0]) }
 }
 
-/// The provider took the oldest change.
-pub fn Inbox.saved(mut b: Inbox) {
-    let _ = (try b.unsaved.remove(0)).is_ok()
+/// The oldest change of an account not in `blocked`: those of one that can't save wait.
+pub fn Inbox.next_change_except(b: Inbox, blocked: Vec<str>) -> Option<drain.mail.Change> {
+    for u in b.unsaved {
+        if !blocked.contains(change_account(u.change)) { return .Some(u.change.clone()) }
+    }
+    .None
+}
+
+/// The change of `account` on its way, or the oldest one when `account` is empty.
+pub fn Inbox.next_change_of(b: Inbox, account: str) -> Option<drain.mail.Change> {
+    for u in b.unsaved {
+        if account.is_empty() || change_account(u.change) == account { return .Some(u.change.clone()) }
+    }
+    .None
+}
+
+/// The provider took the oldest change of `account`.
+pub fn Inbox.saved_of(mut b: Inbox, account: str) {
+    for i in 0..b.unsaved.len() {
+        if account.is_empty() || change_account(b.unsaved[i].change) == account {
+            let _ = (try b.unsaved.remove(i)).is_ok()
+            return
+        }
+    }
+}
+
+/// How many changes of `account` are still to be confirmed.
+pub fn Inbox.unsaved_of(b: Inbox, account: str) -> u64 {
+    let n: u64 = 0
+    for u in b.unsaved { if change_account(u.change) == account { n += 1 } }
+    n
+}
+
+// Accounts
+
+/// Forgets everything of one account: its mails, what waits, and what could be undone or saved.
+pub fn Inbox.drop_account(mut b: Inbox, account: str) {
+    let here: u64 = if b.cursor < b.mails.len() { b.mails[b.cursor].id } else { 0 }
+    b.mails = without(b.mails, account)
+    b.incoming = without(b.incoming, account)
+    let history: Vec<Step> = []
+    let gone: u64 = 0
+    for step in b.history {
+        match step {
+            .Archived(taken) => {
+                let kept: Vec<Taken> = []
+                for t in taken {
+                    if drain.accounts.account_of(t.mail.gmail_id) == account { gone += 1 }
+                    else { kept.push(Taken { mail: t.mail.clone(), at: t.at }) }
+                }
+                if !kept.is_empty() { history.push(.Archived(kept)) }
+            }
+            other => history.push(other.clone())
+        }
+    }
+    b.history = history
+    b.archived = b.archived.saturating_sub(gone)
+    let unsaved: Vec<Unsaved> = []
+    for u in b.unsaved {
+        if change_account(u.change) != account {
+            let held = Snapshot { mails: without(u.before.mails, account), history: u.before.history.clone(), archived: u.before.archived }
+            unsaved.push(Unsaved { change: u.change.clone(), before: held })
+        }
+    }
+    b.unsaved = unsaved
+    for i in 0..b.mails.len() { if b.mails[i].id == here { b.cursor = i } }
+    b.clamp_cursor()
+}
+
+priv fn without(mails: Vec<Mail>, account: str) -> Vec<Mail> {
+    let out: Vec<Mail> = []
+    for m in mails { if drain.accounts.account_of(m.gmail_id) != account { out.push(m.clone()) } }
+    out
+}
+
+/// Puts an account's first mails straight into the list, by date.
+pub fn Inbox.join_account(mut b: Inbox, move mails: Vec<Mail>) {
+    let held: Set<str> = Set.new()
+    for m in b.mails { held.insert(m.gmail_id.clone()) }
+    for m in b.incoming { held.insert(m.gmail_id.clone()) }
+    let all = b.unsaved.len()
+    let new: Vec<Mail> = []
+    for row in move mails {
+        let m = row
+        let p = pending(b.unsaved, all, m.gmail_id)
+        if p.archived || !held.insert(m.gmail_id.clone()) { continue }
+        m.unread = p.unread ?? m.unread
+        m.later = p.later ?? m.later
+        new.push(m)
+    }
+    if new.is_empty() { return }
+    b.remote = true
+    b.admit(move new)
 }
 
 priv fn Inbox.clamp_cursor(mut b: Inbox) {
@@ -545,8 +654,42 @@ pub fn Inbox.overlay_pending(b: Inbox, move row: Mail) -> Mail {
     m
 }
 
+/// Whether the mails are of more than one account, which are then kept by date.
+priv fn mixed(a: Vec<Mail>, b: Vec<Mail>) -> bool {
+    let first = ""
+    for list in [0u64, 1u64] {
+        let mails = if list == 0 { a } else { b }
+        for m in mails {
+            let owner = drain.accounts.account_of(m.gmail_id)
+            if owner.is_empty() { continue }
+            if first.is_empty() { first = owner }
+            else if owner != first { return true }
+        }
+    }
+    false
+}
+
+/// `new` and the mails of `old` in one group, by date; `old` keeps its own order, and `ahead` says
+/// which goes first when both were sent at once.
+priv fn by_date(new: Vec<Mail>, old: Vec<Mail>, unread: bool, ahead: bool, mut out: Vec<Mail>) {
+    let fresh: Vec<Mail> = []
+    for m in new { if m.unread == unread { fresh.push(m.clone()) } }
+    fresh.sort_by_key { m => std.u64.MAX - m.sent_ms }
+    let at: u64 = 0
+    for m in old {
+        if m.unread != unread { continue }
+        while at < fresh.len() && (fresh[at].sent_ms > m.sent_ms || (ahead && fresh[at].sent_ms == m.sent_ms)) {
+            out.push(fresh[at].clone())
+            at += 1
+        }
+        out.push(m.clone())
+    }
+    for i in at..fresh.len() { out.push(fresh[i].clone()) }
+}
+
 /// `new` below `old`, unread ones after the last unread and read ones at the end.
 priv fn appended(old: Vec<Mail>, new: Vec<Mail>) -> Vec<Mail> {
+    if mixed(old, new) { return merged(new, old, false) }
     let split: u64 = 0
     for i in 0..old.len() { if old[i].unread { split = i + 1 } }
     let out: Vec<Mail> = []
@@ -588,11 +731,16 @@ pub fn Inbox.older(mut b: Inbox, move older: Vec<Mail>) {
 
 /// `mails` as they should be now: each one as the provider has it, in its old place, without the
 /// ones that left. A partial list removes nothing.
-priv fn refreshed(mails: Vec<Mail>, fresh: Vec<Mail>, unsaved: Vec<Unsaved>, upto: u64, partial: bool) -> Vec<Mail> {
+priv fn refreshed(mails: Vec<Mail>, fresh: Vec<Mail>, unsaved: Vec<Unsaved>, upto: u64, partial: bool, account: str) -> Vec<Mail> {
     let at: Map<str, u64> = Map.new()
     for i in 0..fresh.len() { at.insert(fresh[i].gmail_id.clone(), i) }
     let out: Vec<Mail> = []
     for old in mails {
+        // Another account's list says nothing about this one.
+        if !account.is_empty() && drain.accounts.account_of(old.gmail_id) != account {
+            out.push(old.clone())
+            continue
+        }
         let p = pending(unsaved, upto, old.gmail_id)
         if p.archived { continue }
         let m = old.clone()
@@ -613,17 +761,23 @@ priv fn refreshed(mails: Vec<Mail>, fresh: Vec<Mail>, unsaved: Vec<Unsaved>, upt
 
 /// Takes in a newer list from the provider. Changes made elsewhere apply at once; mails not seen
 /// before wait in `incoming`. The cursor stays on its mail.
-pub fn Inbox.sync(mut b: Inbox, fresh: Vec<Mail>, partial: bool) {
+///
+/// The list is one account's, and the others' mails stay as they are; empty for the whole inbox.
+pub fn Inbox.sync_account(mut b: Inbox, account: str, fresh: Vec<Mail>, partial: bool) {
     let here: u64 = if b.cursor < b.mails.len() { b.mails[b.cursor].id } else { 0 }
     let all = b.unsaved.len()
-    let next = refreshed(b.mails, fresh, b.unsaved, all, partial)
+    let next = refreshed(b.mails, fresh, b.unsaved, all, partial, account)
     // Going back after a refused change must not undo the sync either.
     for i in 0..all {
-        let before = refreshed(b.unsaved[i].before.mails, fresh, b.unsaved, i, partial)
+        let before = refreshed(b.unsaved[i].before.mails, fresh, b.unsaved, i, partial, account)
         b.unsaved[i].before.mails = before
     }
     b.mails = next
     let incoming: Vec<Mail> = []
+    let others: Vec<Mail> = []
+    if !account.is_empty() {
+        for m in b.incoming { if drain.accounts.account_of(m.gmail_id) != account { others.push(m.clone()) } }
+    }
     let listed: Set<str> = Set.new()
     for m in b.mails { listed.insert(m.gmail_id.clone()) }
     for m in fresh {
@@ -637,7 +791,7 @@ pub fn Inbox.sync(mut b: Inbox, fresh: Vec<Mail>, partial: bool) {
         m.later = pending(b.unsaved, all, m.gmail_id).later ?? m.later
         if m.later { aside.push(m) } else { waiting.push(m) }
     }
-    b.incoming = waiting
+    b.incoming = if others.is_empty() { waiting } else { joined(waiting, others) }
     b.admit(move aside)
     if !fresh.is_empty() { b.remote = true }
     let found = false
@@ -675,8 +829,16 @@ priv fn Inbox.admit(mut b: Inbox, move new: Vec<Mail>) {
     for i in 0..b.mails.len() { if b.mails[i].id == here { b.cursor = i } }
 }
 
+priv fn merged(new: Vec<Mail>, old: Vec<Mail>, ahead: bool) -> Vec<Mail> {
+    let out: Vec<Mail> = []
+    by_date(new, old, true, ahead, mut out)
+    by_date(new, old, false, ahead, mut out)
+    out
+}
+
 /// `new` ahead of `old` within the unread mails and within the read ones.
 priv fn joined(new: Vec<Mail>, old: Vec<Mail>) -> Vec<Mail> {
+    if mixed(old, new) { return merged(new, old, true) }
     let out: Vec<Mail> = []
     for m in new { if m.unread { out.push(m.clone()) } }
     for m in old { if m.unread { out.push(m.clone()) } }

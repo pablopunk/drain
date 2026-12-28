@@ -10,7 +10,7 @@ const EXPIRY_MARGIN_S: u64 = 60
 /// What the running job is for.
 @derive(Copy, Eq)
 priv enum Stage {
-    Idle, Lookup, Exchange, Store, Clear, Refresh, List, Fetch, ReadMessage, ReadBody, ReadAttachment, Modify, Labels, LabelColors, FindLater, CreateLater, Profile, History, Baseline, Flags
+    Idle, Lookup, Exchange, Identify, Store, Clear, Refresh, List, Fetch, ReadMessage, ReadBody, ReadAttachment, Modify, Labels, LabelColors, FindLater, CreateLater, Profile, History, Baseline, Flags
 }
 
 pub linear struct Client {
@@ -72,6 +72,14 @@ pub linear struct Client {
     /// The account's address, to tell how a mail reached it, and whether it was asked for.
     priv account: str = ""
     priv asked_account: bool = false
+    /// The keyring entry the sign-in is saved under.
+    priv key: str = "gmail"
+    /// The accounts already saved, for a new sign-in to take the entry of its address.
+    priv registered: Vec<drain.accounts.Entry> = []
+    /// Keep `key` whatever address signs in.
+    priv keep_key: bool = false
+    /// Stands in for the keyring program in tests; empty everywhere else.
+    priv keyring: str = ""
     priv message: Option<FullMessage> = .None
     priv body_is_html: bool = false
 }
@@ -83,11 +91,44 @@ pub fn Client.new(home: str) -> Client needs { std.sys.Fs } {
     Client { home: home.clone(), app, job: .None, loopback: drain.signin.Listener.new() }
 }
 
+/// Which keyring entry to read.
+pub fn Client.use_key(mut c: Client, key: str) { c.key = key.clone() }
+
+pub fn Client.key(c: Client) -> str { c.key.clone() }
+
+/// For a new sign-in: the accounts already saved, and whether to save under `gmail` whatever.
+pub fn Client.signing_in(mut c: Client, registered: Vec<drain.accounts.Entry>, keep_key: bool) {
+    c.registered = registered.clone()
+    c.keep_key = keep_key
+}
+
+/// Takes the tokens of `from`, a new sign-in to the same account, and loads again.
+pub fn Client.adopt(mut c: Client, from: Client) {
+    c.refresh = from.refresh.clone()
+    c.access = from.access.clone()
+    c.expires = from.expires
+    c.account = ""
+    c.asked_account = false
+    c.retried = false
+    let queued = for r in c.queue { if r is .Load { break true } } else { false }
+    if !queued { c.queue.push(.Load) }
+}
+
+/// Gives up a sign-in under way, saying nothing.
+pub fn Client.send_cancel(mut c: Client) needs { std.sys.Process, std.sys.Net } {
+    c.loopback.stop()
+    if c.stage == .Exchange || c.stage == .Identify { stop_job(mut c) }
+    c.queue.clear()
+}
+
+/// Lets go of the mails held, which the window no longer has.
+pub fn Client.forget_mail(mut c: Client) { forget_held(mut c) }
+
 /// Queues a request; see `drain.mail`.
 pub fn Client.send(mut c: Client, move request: drain.mail.Request) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
     match move request {
         .CancelSignIn => cancel_sign_in(mut c)
-        .SignOut => sign_out(mut c)
+        .SignOut { .. } => sign_out(mut c)
         .Start => c.queue.push(.Start)
         .SignIn => c.queue.push(.SignIn)
         .Load => load(mut c)
@@ -247,7 +288,7 @@ priv fn begin(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs, s
             let _ = (try c.queue.insert(0, .Labels)).is_ok()
         }
         .Load | .Apply(_) | .Profile | .Labels | .ReadMessage(_) | .Search { .. } | .Attachment { .. } | .InlineImage { .. } => begin_call(mut c)
-        .CancelSignIn | .SignOut | .CancelSearch | .Resume { .. } => pop(mut c)
+        .CancelSignIn | .SignOut { .. } | .CancelSearch | .Resume { .. } => pop(mut c)
     }
 }
 
@@ -288,14 +329,15 @@ priv fn fail_front(mut c: Client, why: str) {
         return
     }
     let loading = if c.queue.get_view(0) is .Some(.Apply(_)) { false } else { true }
-    c.events.push(if loading { .LoadFailed(why.clone()) } else { .ApplyFailed(why.clone()) })
+    c.events.push(if loading { .LoadFailed { why: why.clone() } } else { .ApplyFailed { why: why.clone() } })
     pop(mut c)
 }
 
 priv fn need_sign_in(mut c: Client, why: str) {
     c.queue.clear()
     c.sent = 0
-    forget_held(mut c)
+    c.pass = Pass {}
+    c.baseline = ""
     c.wait_until = 0
     c.strikes = 0
     c.retried = false
@@ -305,13 +347,13 @@ priv fn need_sign_in(mut c: Client, why: str) {
     c.later = ""
     c.account = ""
     c.asked_account = false
-    c.events.push(.SignInNeeded(why.clone()))
+    c.events.push(.SignInNeeded { why: why.clone() })
 }
 
 priv fn cancel_sign_in(mut c: Client) needs { std.sys.Process, std.sys.Net } {
     c.loopback.stop()
     // Not the job that deletes an old token, which may still be running.
-    if c.stage == .Exchange || c.stage == .Store { stop_job(mut c) }
+    if c.stage == .Exchange || c.stage == .Identify || c.stage == .Store { stop_job(mut c) }
     need_sign_in(mut c, "")
 }
 
@@ -327,9 +369,15 @@ priv fn sign_out(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs
 priv fn forget(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
     c.refresh = ""
     c.access = ""
-    drain.keyring.remove_fallback(c.home)
-    let call = drain.keyring.clear(std.os.target(), drain.keyring.GMAIL)
-    let _ = run(mut c, .Clear, call.program, call.args, call.input)
+    // Nothing to remove on a machine with a keyring.
+    let _ = (try std.sys.Fs.remove(drain.keyring.token_path(c.home, c.key))).is_ok()
+    let call = drain.keyring.clear(std.os.target(), c.key)
+    let program = keyring_program(c, call.program)
+    let _ = run(mut c, .Clear, program, call.args, call.input)
+}
+
+priv fn keyring_program(c: Client, program: str) -> str {
+    if c.keyring.is_empty() { program.clone() } else { c.keyring.clone() }
 }
 
 // Jobs
@@ -369,7 +417,7 @@ priv fn stop_job(mut c: Client) needs { std.sys.Process } {
 
 priv fn curl(mut c: Client, stage: Stage, move config: str) needs { std.sys.Process } {
     if !c.api.is_empty() {
-        config = config.replace("https://gmail.googleapis.com", c.api).replace("proto = \"=https\"", "proto = \"=http\"\nnoproxy = \"127.0.0.1\"")
+        config = config.replace("https://gmail.googleapis.com", c.api).replace("https://oauth2.googleapis.com", c.api).replace("proto = \"=https\"", "proto = \"=http\"\nnoproxy = \"127.0.0.1\"")
     }
     if !run(mut c, stage, "curl", drain.curl.ARGS, config) { fail_front(mut c, "curl isn't installed") }
 }
@@ -404,6 +452,7 @@ priv fn finish(mut c: Client, stage: Stage, move done: drain.job.Done) needs { s
         .Clear => {}
         .Lookup => found_token(mut c, if done.code == 0 { done.out.trim() } else { "" })
         .Exchange => exchanged(mut c, done)
+        .Identify => identified(mut c, done)
         .Store => {
             if done.code != 0 { c.events.push(.Warning("Couldn't save the sign-in to the keyring; sign in again next time")) }
             signed_in(mut c)
@@ -433,10 +482,15 @@ priv fn begin_lookup(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
         need_sign_in(mut c, no_client(c.home))
         return
     }
-    let call = drain.keyring.lookup(std.os.target(), drain.keyring.GMAIL)
-    if !run(mut c, .Lookup, call.program, call.args, call.input) {
-        found_token(mut c, drain.keyring.read_fallback(c.home))
+    let call = drain.keyring.lookup(std.os.target(), c.key)
+    let program = keyring_program(c, call.program)
+    if !run(mut c, .Lookup, program, call.args, call.input) {
+        found_token(mut c, read_token_file(c))
     }
+}
+
+priv fn read_token_file(c: Client) -> str needs { std.sys.Fs } {
+    (std.sys.Fs.read_text(drain.keyring.token_path(c.home, c.key)) ?? "").trim()
 }
 
 priv fn no_client(home: str) -> str {
@@ -454,14 +508,15 @@ priv fn found_token(mut c: Client, token: str) {
 }
 
 priv fn signed_in(mut c: Client) {
-    c.events.push(.SignedIn)
+    c.events.push(.SignedIn { account: c.account.clone() })
     c.queue.push(.Load)
 }
 
 priv fn save_token(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
-    let call = drain.keyring.store(std.os.target(), drain.keyring.GMAIL, c.refresh)
-    if run(mut c, .Store, call.program, call.args, call.input) { return }
-    match try drain.keyring.write_fallback(c.home, c.refresh) {
+    let call = drain.keyring.store(std.os.target(), c.key, c.refresh)
+    let program = keyring_program(c, call.program)
+    if run(mut c, .Store, program, call.args, call.input) { return }
+    match try drain.keyring.write_private(drain.keyring.token_path(c.home, c.key), c.refresh) {
         .Ok(_) => c.events.push(.Warning("No ${call.program}: the sign-in is saved in ~/.config/drain (mode 600), not the keyring"))
         .Err(_) => c.events.push(.Warning("Couldn't save the sign-in; sign in again next time"))
     }
@@ -536,7 +591,7 @@ priv fn exchange(mut c: Client, code: str, port: u16) needs { std.sys.Process } 
     }
 }
 
-priv fn exchanged(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+priv fn exchanged(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Clock } {
     if done.code != 0 {
         need_sign_in(mut c, "Couldn't reach Google: ${drain.curl.failure(done.code)}")
         return
@@ -552,10 +607,30 @@ priv fn exchanged(mut c: Client, done: drain.job.Done) needs { std.sys.Process, 
             } else {
                 c.refresh = t.refresh.clone()
                 keep_access(mut c, t)
-                save_token(mut c)
+                // Whose it is decides where it is saved.
+                curl(mut c, .Identify, drain.curl.get(PROFILE_URL, c.access))
             }
         }
     }
+}
+
+/// The address of a new sign-in: only then is its token saved.
+priv fn identified(mut c: Client, done: drain.job.Done) needs { std.sys.Process, std.sys.Fs } {
+    let r = gmail_reply(done)
+    let address = ""
+    if r.status == 200 && (try parse_profile(r.body)) is .Ok(found) { address = std.text.ascii_lower_str(found) }
+    if !drain.accounts.valid_address(address) {
+        c.refresh = ""
+        c.access = ""
+        need_sign_in(mut c, "Couldn't check which account signed in: ${refusal(done, r)}")
+        return
+    }
+    if !c.keep_key { c.key = drain.accounts.key_for(c.registered, address) }
+    c.account = address.clone()
+    c.asked_account = true
+    c.held.owner = address
+    if (try parse_history_id(r.body)) is .Ok(id) { c.baseline = id.clone() }
+    save_token(mut c)
 }
 
 /// Whether the space-separated scopes Google granted include the one drain asked for.
@@ -642,7 +717,7 @@ priv fn refreshed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, 
                 return
             }
             // Refresh tokens of an app in testing last 7 days.
-            if c.queue.get_view(0) is .Some(.Apply(_)) { c.events.push(.ApplyFailed("the sign-in expired")) }
+            if c.queue.get_view(0) is .Some(.Apply(_)) { c.events.push(.ApplyFailed { why: "the sign-in expired" }) }
             need_sign_in(mut c, "Your Google sign-in expired: sign in again")
             forget(mut c)
         }
@@ -839,14 +914,18 @@ priv fn want_labels(mut c: Client) {
     if !c.labelled { c.queue.push(.Labels) }
 }
 
-priv fn profiled(mut c: Client, done: drain.job.Done) {
+priv fn profiled(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
     let r = gmail_reply(done)
-    if retry(mut c, r.status) { return }
+    // Nothing loads without the address, so a rate limit is waited out.
+    if retry(mut c, r.status) || throttled(mut c, r) { return }
     if r.status == 200 {
-        if (try parse_profile(r.body)) is .Ok(address) && !address.is_empty() {
+        let found = if (try parse_profile(r.body)) is .Ok(a) { std.text.ascii_lower_str(a) } else { "" }
+        if drain.accounts.valid_address(found) {
+            let address = found
             if !c.held.owner.is_empty() && c.held.owner != address {
+                let owner = c.held.owner.clone()
                 forget_held(mut c)
-                c.events.push(.OtherAccount)
+                c.events.push(.OtherAccount { account: owner })
             }
             c.held.owner = address.clone()
             c.account = address.clone()
@@ -884,7 +963,7 @@ priv fn later_listed(mut c: Client, done: drain.job.Done) needs { std.sys.Proces
                 .Create => curl(mut c, .CreateLater, drain.curl.post_json(drain.labels.URL, drain.labels.LATER_BODY, c.access))
                 // No such label, so there is nothing to take off.
                 .Nothing => {
-                    c.events.push(.Applied)
+                    c.events.push(.Applied { account: "" })
                     pop(mut c)
                 }
             }
@@ -918,7 +997,7 @@ priv fn labels_done(mut c: Client) {
     c.later = drain.labels.later_id(c.labels)
     c.label_ids = []
     for l in c.labels { c.label_ids.push(l.id.clone()) }
-    c.events.push(.Labels(std.mem.take(mut c.labels)))
+    c.events.push(.Labels { labels: std.mem.take(mut c.labels) })
     pop(mut c)
 }
 
@@ -977,7 +1056,7 @@ priv fn modified(mut c: Client, done: drain.job.Done) needs { std.sys.Clock } {
             }
             settle(mut c, change)
         }
-        c.events.push(.Applied)
+        c.events.push(.Applied { account: "" })
         pop(mut c)
     } else {
         // The label may have been deleted elsewhere: look it up again next time.

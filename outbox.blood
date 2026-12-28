@@ -19,10 +19,13 @@ pub fn path(home: str, config: str) -> str {
 pub fn encode(entries: Vec<Entry>) -> str { std.json.encode(File { entries: entries.clone() }) }
 pub fn decode(text: str) -> Option<Vec<Entry>> {
     let file = std.json.decode<File>(text) catch { std.json.Bad { .. } => return .None }
+    let entries: Vec<Entry> = []
     for entry in file.entries {
         if change(entry) is .None { return .None }
+        // Addresses are told apart in lower case.
+        entries.push(Entry { account: std.text.ascii_lower_str(entry.account), action: entry.action.clone(), ids: entry.ids.clone() })
     }
-    .Some(file.entries)
+    .Some(entries)
 }
 pub fn entry(account: str, c: drain.mail.Change) -> Entry {
     let action = match c.action {

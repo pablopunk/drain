@@ -178,7 +178,8 @@ priv fn merge(mut s: State, move m: drain.inbox.Mail) {
         let _ = (try s.search.mails.remove(i)).is_ok()
     }
     let at: u64 = 0
-    if !s.search.last.is_empty() && result_of(s, s.search.last) is .Some(i) { at = i + 1 }
+    // Accounts answer each in its own time, so their results go by date alone.
+    if !several(s) && !s.search.last.is_empty() && result_of(s, s.search.last) is .Some(i) { at = i + 1 }
     while at < s.search.mails.len() && s.search.mails[at].sent_ms >= m.sent_ms { at += 1 }
     if !m.gmail_id.is_empty() {
         s.search.confirmed.push(m.gmail_id.clone())
@@ -239,6 +240,24 @@ pub fn search_failed(mut s: State, query: str, page: str, why: str) {
     if !s.search.loading || query != s.search.query || page != s.search.page { return }
     s.search.loading = false
     s.search.error = why.clone()
+}
+
+/// Takes a signed-out account's results away.
+pub fn drop_results(mut s: State, account: str) {
+    if !s.search.active && s.search.mails.is_empty() { return }
+    let held: str = if search_mail(s) is .Some(m) { m.gmail_id.clone() } else { "" }
+    let kept: Vec<drain.inbox.Mail> = []
+    for m in s.search.mails { if drain.accounts.account_of(m.gmail_id) != account { kept.push(m.clone()) } }
+    s.search.mails = kept
+    let known: Vec<drain.inbox.Mail> = []
+    for m in s.search.known { if drain.accounts.account_of(m.gmail_id) != account { known.push(m.clone()) } }
+    s.search.known = known
+    // What it did can no longer be undone there.
+    s.search.history = []
+    if drain.accounts.account_of(held) == account { s.search.reading = false; s.search.cursor = 0; s.search.top = 0 }
+    if result_of(s, held) is .Some(i) { s.search.cursor = i }
+    s.search.cursor = std.num.min(s.search.cursor, s.search.mails.len().saturating_sub(1))
+    s.search.top = std.num.min(s.search.top, s.search.cursor)
 }
 
 pub fn search_mail(s: State) -> Option<drain.inbox.Mail> {
@@ -448,13 +467,23 @@ pub fn draw_search(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, h: f32) {
             let room = std.num.max(body - STATUS_H, 0.0)
             let rows = result_rows(h)
             let start = if preview { 0 } else { search_start(s.search, rows) }
+            let names = account_names(s)
             v.col("results", ui.Box { h: .Fixed(room), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                 for i in start..std.num.min(start + rows, n) {
                     let mail = mails[i]
                     let here = !preview && i == s.search.cursor
                     v.col_ix(i, ui.Box { h: .Fixed(RESULT_H), pad: ui.Insets.xy(18.0, 5.0), style: if here { selected } else { v.style(ui.Style {}) } }) { mut v =>
                         v.text_box("subject", if !preview && mail.selected { "[x] ${mail.subject}" } else { mail.subject }, .Fill, .Fixed(20.0), text)
-                        v.text_box("summary", "${mail.from} · ${mail.preview}", .Fill, .Fixed(20.0), muted)
+                        let summary = "${mail.from} · ${mail.preview}"
+                        let whose = account_name(s, names, mail.gmail_id, 72)
+                        if whose.is_empty() {
+                            v.text_box("summary", summary, .Fill, .Fixed(20.0), muted)
+                        } else {
+                            v.row("by", ui.Box { h: .Fixed(20.0), gap: 8.0 }) { mut v =>
+                                v.text_box("summary", summary, .Fill, .Fixed(20.0), muted)
+                                v.text("account", whose, muted)
+                            }
+                        }
                     }
                     if !preview { clickable(s, acts, mut v, .SearchAt(i)) }
                 }

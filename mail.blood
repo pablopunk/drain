@@ -8,8 +8,11 @@ namespace drain.mail
 //     poll(mut p) -> Vec<Event>   move the work along, return what finished
 //     busy(p) -> bool             whether to keep polling
 //
-// Gmail (`drain.gmail.Client`) is the only one. These are plain functions rather than a trait
-// because Blood trait methods cannot use the network or spawn programs.
+// The window talks to `drain.accounts.Hub`, which holds one `drain.gmail.Client` for each
+// account. These are plain functions rather than a trait because Blood trait methods cannot use
+// the network or spawn programs.
+//
+// Outside the `Client`, a message or label id carries its account: `<id>@<address>`.
 
 /// What drain does to mail, in no provider's words.
 @derive(Copy, Eq)
@@ -19,7 +22,7 @@ pub enum Action {
     Later, Unlater
 }
 
-/// One action on a set of messages, by the provider's own ids.
+/// One action on a set of messages of one account.
 pub struct Change {
     pub action: Action
     pub ids: Vec<str>
@@ -31,8 +34,8 @@ pub enum Request {
     Start
     SignIn
     CancelSignIn
-    /// Forget the saved sign-in.
-    SignOut
+    /// Forget the saved sign-in of `account`, or of all when empty.
+    SignOut { account: str = "" }
     /// Load the inbox again.
     Load
     /// The cached inbox, and where its history continues, so a load asks only what changed.
@@ -58,36 +61,48 @@ pub enum Found {
     Known(str)
 }
 
-/// What a mail provider reports back.
+/// An account that is signed in, as the window lists it.
+pub struct Account {
+    pub address: str
+    /// Its sign-in is no good any more.
+    pub expired: bool = false
+}
+
+/// What a mail provider reports back. `account` is the address an event is about.
 pub enum Event {
-    /// There is no usable sign-in. The text says why, or is empty on a first run.
-    SignInNeeded(str)
-    SignedIn
+    /// There is no usable sign-in. `why` is empty on a first run. When not `alone`, other
+    /// accounts still work, so only this one is affected.
+    SignInNeeded { why: str, account: str = "", alone: bool = true }
+    SignedIn { account: str = "" }
+    /// The accounts now signed in. Unless `complete`, one is not named yet.
+    Accounts { list: Vec<Account>, complete: bool }
+    /// Adding an account did not happen; `why` is empty when the user called it off.
+    AddFailed(str)
     Progress(str)
     /// Some messages could not be fetched, so the `Loaded` that follows is not the whole list.
-    Incomplete
-    Loaded { mails: Vec<drain.inbox.Mail>, more: bool }
-    LoadFailed(str)
+    Incomplete { account: str = "" }
+    Loaded { mails: Vec<drain.inbox.Mail>, more: bool, account: str = "" }
+    LoadFailed { why: str, account: str = "" }
     /// Older mails of a load still under way, to go below the ones already told.
-    Older { mails: Vec<drain.inbox.Mail>, more: bool }
+    Older { mails: Vec<drain.inbox.Mail>, more: bool, account: str = "" }
     /// A load found nothing changed.
-    Unchanged
+    Unchanged { account: str = "" }
     /// Where the history continues from, to be saved with the mails; empty while not all are in.
     Synced { history: str, account: str }
-    /// The mails on screen are another account's: they go.
-    OtherAccount
+    /// The mails on screen under `account` are another account's: they go.
+    OtherAccount { account: str = "" }
     /// Some of a page, in the provider's order, before its `SearchResults`.
     SearchPart { query: str, page_token: str, found: Vec<Found> }
     SearchResults { query: str, page_token: str, mails: Vec<drain.inbox.Mail>, next_page_token: str }
     SearchFailed { query: str, page_token: str, why: str }
     /// The oldest `Apply` not yet answered went through.
-    Applied
-    ApplyFailed(str)
+    Applied { account: str = "" }
+    ApplyFailed { why: str, account: str = "" }
     Message(drain.gmail.FullMessage)
     MessageFailed { id: str, why: str }
     AttachmentNotice(str)
     /// The `data:` URI of an `InlineImage`, or `failed`.
     InlineImage { id: str, cid: str, value: str }
-    Labels(Vec<drain.labels.Label>)
+    Labels { labels: Vec<drain.labels.Label>, account: str = "" }
     Warning(str)
 }

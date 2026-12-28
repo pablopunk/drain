@@ -202,7 +202,7 @@ priv fn remote(n: u64) -> Inbox {
 }
 
 priv fn expect_change(b: Inbox, action: drain.mail.Action, ids: Vec<str>) -> bool {
-    let .Some(c) = b.next_change() else { return false }
+    let .Some(c) = b.next_change_of("") else { return false }
     c.action == action && c.ids == ids
 }
 
@@ -212,7 +212,7 @@ test "the made-up inbox leaves nothing to save" {
     assert b.toggle_read() == 1
     assert b.undo()
     assert b.unsaved_count() == 0
-    assert b.next_change().is_none()
+    assert b.next_change_of("").is_none()
 }
 
 test "archive, read and undo each leave a change for the provider, in order" {
@@ -222,17 +222,17 @@ test "archive, read and undo each leave a change for the provider, in order" {
     assert b.toggle_read() == 3
     // Only the mails that changed are sent.
     assert expect_change(b, .MarkRead, ["g0", "g2"])
-    b.saved()
+    b.saved_of("")
     assert b.undo()
     assert expect_change(b, .MarkUnread, ["g0", "g2"])
-    b.saved()
+    b.saved_of("")
     b.clear_selection()
     assert b.archive() == 1
     assert b.undo()
     assert b.unsaved_count() == 2
     assert expect_change(b, .Archive, ["g0"])
-    b.saved()
+    b.saved_of("")
     assert expect_change(b, .Unarchive, ["g0"])
-    b.saved()
+    b.saved_of("")
     assert b.unsaved_count() == 0
 }

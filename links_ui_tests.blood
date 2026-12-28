@@ -184,7 +184,7 @@ test "the hints go when the mail changes" {
     assert r.s.help && r.s.hints.is_none()
     hit(mut w, mut r, '?')
     hit(mut w, mut r, 'f')
-    apply_event(mut r.s, .SignInNeeded("again"))
+    apply_event(mut r.s, .SignInNeeded { why: "again" })
     assert r.s.hints.is_none() && !has_links(r.s)
 }
 

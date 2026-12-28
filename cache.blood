@@ -32,26 +32,57 @@ priv struct File {
     more: bool
     mails: Vec<Row>
     labels: Option<Vec<drain.labels.Label>>
-    // Where Gmail's history continues from, and the account the mails are of.
+    // Where Gmail's history continues from and the account the mails are of, as written before
+    // there could be several.
     history: Option<str>
     account: Option<str>
+    accounts: Option<Vec<Account>>
+}
+
+/// What is kept of each account beside the mails.
+@derive(std.Json)
+pub struct Account {
+    pub address: str
+    /// Where Gmail's history continues from; empty while its mails are not all in.
+    pub history: str
+    pub more: bool
+    pub labels: Vec<drain.labels.Label> = []
 }
 
 pub struct Saved {
+    /// Ids carry their account, `<id>@<address>`, as do label ids.
     pub mails: Vec<drain.inbox.Mail>
     pub more: bool
     pub labels: Vec<drain.labels.Label> = []
-    pub history: str = ""
-    pub account: str = ""
+    pub accounts: Vec<Account> = []
 }
 
-/// What the provider needs of `saved` to ask only for what changed since.
-pub fn resume(saved: Saved) -> drain.mail.Request {
-    .Resume { mails: saved.mails.clone(), more: saved.more, history: saved.history.clone(), account: saved.account.clone() }
+/// What the providers need of `saved` to ask only for what changed since: one for each account.
+pub fn resumes(saved: Saved) -> Vec<drain.mail.Request> {
+    let out: Vec<drain.mail.Request> = []
+    for a in saved.accounts {
+        let mails: Vec<drain.inbox.Mail> = []
+        for m in saved.mails { if drain.accounts.account_of(m.gmail_id) == a.address { mails.push(m.clone()) } }
+        out.push(.Resume { mails, more: a.more, history: a.history.clone(), account: a.address.clone() })
+    }
+    // A cache too old to say whose it is: the mails are held, and checked against the account.
+    if saved.accounts.is_empty() { out.push(.Resume { mails: saved.mails.clone(), more: saved.more, history: "", account: "" }) }
+    out
 }
 
-pub fn encode(mails: Vec<drain.inbox.Mail>, more: bool, labels: Vec<drain.labels.Label>, history: str, account: str) -> str {
-    let file = File { more, mails: [], labels: .Some(labels.clone()), history: .Some(history.clone()), account: .Some(account.clone()) }
+/// `accounts` needs no labels: each takes its own of `labels`.
+pub fn encode(mails: Vec<drain.inbox.Mail>, more: bool, labels: Vec<drain.labels.Label>, accounts: Vec<Account>) -> str {
+    let kept: Vec<Account> = []
+    for a in accounts {
+        let own: Vec<drain.labels.Label> = []
+        for l in labels {
+            let of = drain.accounts.account_of(l.id)
+            if of == a.address || (of.is_empty() && accounts.len() == 1) { own.push(l.clone()) }
+        }
+        kept.push(Account { address: a.address.clone(), history: a.history.clone(), more: a.more, labels: own })
+    }
+    let whole: Option<Vec<drain.labels.Label>> = if accounts.is_empty() { .Some(labels.clone()) } else { .None }
+    let file = File { more, mails: [], labels: whole, history: .None, account: .None, accounts: .Some(kept) }
     for m in mails {
         if m.gmail_id.is_empty() { continue }
         file.mails.push(Row {
@@ -78,13 +109,36 @@ pub fn encode(mails: Vec<drain.inbox.Mail>, more: bool, labels: Vec<drain.labels
 /// The saved inbox, with its times worded for `now`; none when the text is not one.
 pub fn decode(text: str, now: std.time.Timestamp, offset: i64) -> Option<Saved> {
     let file = std.json.decode<File>(text) catch { std.json.Bad { .. } => return .None }
+    let accounts: Vec<Account> = []
+    let labels: Vec<drain.labels.Label> = file.labels.clone() ?? []
+    if file.accounts is .Some(found) {
+        for a in found {
+            if !drain.accounts.valid_address(a.address) { return .None }
+            for l in a.labels { labels.push(l.clone()) }
+            accounts.push(a.clone())
+        }
+    } else {
+        // The one account of before: its ids were not told apart yet.
+        let address = std.text.ascii_lower_str(file.account.clone() ?? "")
+        if drain.accounts.valid_address(address) {
+            accounts.push(Account { address, history: file.history.clone() ?? "", more: file.more })
+        }
+    }
+    let sole = if accounts.len() == 1 { accounts[0].address.clone() } else { "" }
+    let old = file.accounts.is_none()
     let mails: Vec<drain.inbox.Mail> = []
     for row in file.mails {
-        if !drain.gmail.valid_id(row.gmail_id) { continue }
+        let id = drain.accounts.raw(row.gmail_id)
+        if !drain.gmail.valid_id(id) { continue }
+        let address = drain.accounts.account_of(row.gmail_id)
+        if address.is_empty() { address = sole.clone() }
+        // With several accounts, a mail none of them claims is no use.
+        let claimed = for a in accounts { if a.address == address { break true } } else { false }
+        if !claimed && !accounts.is_empty() { continue }
         let sent = std.time.Timestamp { ns: std.num.min(row.sent_ms, 9_000_000_000_000).to_i64() * 1_000_000 }
         mails.push(drain.inbox.Mail {
             id: mails.len() + 1
-            gmail_id: row.gmail_id.clone()
+            gmail_id: drain.accounts.join(id, address)
             from: row.from.clone()
             address: row.address.clone()
             subject: row.subject.clone()
@@ -102,7 +156,16 @@ pub fn decode(text: str, now: std.time.Timestamp, offset: i64) -> Option<Saved> 
             later: row.later ?? false
         })
     }
-    .Some(Saved { mails, more: file.more, labels: file.labels.clone() ?? [], history: file.history.clone() ?? "", account: file.account.clone() ?? "" })
+    if old && !sole.is_empty() {
+        // Old label ids were bare too.
+        for i in 0..mails.len() {
+            let own: Vec<str> = []
+            for l in mails[i].labels { own.push(drain.accounts.join(l, sole)) }
+            mails[i].labels = own
+        }
+        for i in 0..labels.len() { labels[i].id = drain.accounts.join(labels[i].id, sole) }
+    }
+    .Some(Saved { mails, more: file.more, labels, accounts })
 }
 
 pub fn load(path: str) -> Option<Saved> needs { std.sys.Fs, std.sys.Clock } {

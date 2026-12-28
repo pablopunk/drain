@@ -6,9 +6,9 @@
 
 The mouse works too: click a mail to open it, click or drag its checkbox to select, Shift-click for a range, Ctrl- or right-click to tick one, scroll or drag the scrollbar, and click the words in the footer.
 
-`l` sets mail aside for **Later** for 24 hours (`l` again brings it back). It stays in your Gmail inbox under a `Later` label, which drain creates the first time, but leaves `All`; find it in the `Later` tab (`2`) with its remaining time. Drain stores the deadline locally for each account and removes the label when it is due. Drain must be running and connected to Gmail to bring it back; overdue mail returns after the next launch or successful connection. Existing Later labels without a local deadline stay there until you bring them back yourself.
+`l` sets mail aside for **Later** for 24 hours (`l` again brings it back). It stays in your Gmail inbox under a `Later` label, which drain creates the first time, but leaves `All`; find it in the `Later` tab (`2`) with its remaining time. Drain stores the deadline locally with its account's address and removes the label when it is due. Drain must be running and connected to Gmail to bring it back; overdue mail returns after the next launch or successful connection. Existing Later labels without a local deadline stay there until you bring them back yourself.
 
-Drain opens on your last inbox right away and syncs in the background every two minutes. Press `Ctrl+R` to refresh on demand. During sync, what you did elsewhere applies quietly, and new mail waits in a row at the top until you press `n`. A sync asks Gmail only what changed. The first one shows the newest mail right away and loads older mail behind it, at a pace Gmail allows, up to the newest 3,000; the count then reads like `3000+ left`. The cache is `~/.cache/drain/inbox.json`, readable only by you and deleted on sign-out. Each row also shows its Gmail labels, in their Gmail colors, and a `*` when starred.
+Drain opens on your last inbox right away and syncs in the background every two minutes. Press `Ctrl+R` to refresh on demand. During sync, what you did elsewhere applies quietly, and new mail waits in a row at the top until you press `n`. A sync asks Gmail only what changed. The first one shows the newest mail right away and loads older mail behind it, at a pace Gmail allows, up to the newest 3,000; the count then reads like `3000+ left`. The cache is `~/.cache/drain/inbox.json`, readable only by you. It covers every account; signing out of one removes its part, and signing out of the last deletes the file. Each row also shows its Gmail labels, in their Gmail colors, and a `*` when starred.
 
 Press `:`, `Ctrl+K`, or `Cmd+K` to open the command palette, and `?` for the keys that work where you are. Inside text fields, use the modified shortcuts.
 
@@ -31,6 +31,8 @@ Name your own categories (`C`, a list you edit in place: `a` adds, `i` edits, `d
 ## Gmail
 
 Press `Enter` to sign in with Google in your browser; `Ctrl+Shift+O` signs out.
+
+**Several accounts:** choose **Add another account** in the command palette (`:`) and pick it on Google's page; the inbox stays usable meanwhile. All accounts share one list, one search and one undo, and each row names its account. **Sign out of …** in the palette removes one account. If one account's sign-in expires, the others keep working and the palette offers **Sign in again**.
 
 Google hasn't verified drain yet, so it warns that "Google hasn't verified this app": choose **Advanced**, then **Go to drain**. Google also limits an unverified app to 100 users.
 

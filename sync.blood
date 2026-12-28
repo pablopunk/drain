@@ -162,7 +162,8 @@ fn start_pass(mut c: Client) needs { std.sys.Clock } {
 /// Makes the next request of the load at the front of the queue, or ends it.
 fn sync_step(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
     if !c.pass.active {
-        if c.account.is_empty() && !c.held.owner.is_empty() {
+        // Ids are told apart by the account, so nothing is loaded before it is known.
+        if c.account.is_empty() {
             c.asked_account = false
             fail_front(mut c, "couldn't check the account")
             return
@@ -438,7 +439,7 @@ priv fn finish_pass(mut c: Client) needs { std.sys.Clock } {
     if c.held.day != today() && !c.held.mails.is_empty() { c.held.dirty = true }
     // A first load of an empty inbox still has to say so.
     if c.held.dirty || (c.pass.full && c.pass.first) { publish(mut c) }
-    if !c.pass.said { c.events.push(.Unchanged) }
+    if !c.pass.said { c.events.push(.Unchanged { account: "" }) }
     tell(mut c)
     c.strikes = 0
     pop(mut c)

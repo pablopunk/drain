@@ -52,6 +52,8 @@ priv fn title(a: Action) -> str {
         .SignIn => "Sign in with Google"
         .CancelSignIn => "Cancel sign-in"
         .SignOut => "Sign out"
+        .AddAccount => "Add another account"
+        .CancelAdd => "Cancel adding account"
         .Reload => "Try loading again"
         .Ai(m) => match m {
             .Pick => "Categories, or connect AI"
@@ -127,8 +129,11 @@ pub fn commands(s: State) -> Vec<Command> {
     let now: Vec<Command> = []
     let here_name = place(s)
     for a in here {
-        if a.msg == .Palette { continue }
-        let c = Command { msg: a.msg.clone(), title: title(a), keys: keys_text(a), place: here_name.clone(), can: true }
+        // With several accounts, each has its own "Sign out of".
+        if a.msg == .Palette || (a.msg == .SignOut && several(s)) { continue }
+        // Lines that name an account have the whole width for it.
+        let named = a.msg is .SignOutOf(_) | .SignInAgain(_)
+        let c = Command { msg: a.msg.clone(), title: title(a), keys: if named { "" } else { keys_text(a) }, place: if named { "" } else { here_name.clone() }, can: true }
         if matches(c, s.query) { now.push(c) }
     }
     let seen: Vec<Msg> = []
@@ -203,9 +208,13 @@ priv fn command_panel(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, list: Ve
                 v.row_ix(i, ui.Box { h: .Fixed(COMMAND_H), align: .Center, gap: 14.0, pad: ui.Insets.xy(18.0, 0.0), style: if here { at_cursor } else { hover } }) { mut v =>
                     let wide = std.num.max((width - keys_w - place_w - 64.0) / (TEXT_PT * 0.6), 0.0).to_u64()
                     let side = (keys_w / (TEXT_PT * 0.6)).to_u64()
+                    let alone = c.keys.is_empty() && c.place.is_empty()
+                    if alone { wide = std.num.max((width - 36.0) / (TEXT_PT * 0.6), 0.0).to_u64() }
                     v.text_box("title", fit(c.title, wide), .Fill, .Fixed(18.0), if c.can { text } else { faint })
-                    v.text_box("keys", fit(c.keys, side), .Fixed(keys_w), .Fixed(18.0), if c.can { accent } else { faint })
-                    v.text_box("place", fit(c.place, side), .Fixed(place_w), .Fixed(18.0), if c.can { muted } else { faint })
+                    if !alone {
+                        v.text_box("keys", fit(c.keys, side), .Fixed(keys_w), .Fixed(18.0), if c.can { accent } else { faint })
+                        v.text_box("place", fit(c.place, side), .Fixed(place_w), .Fixed(18.0), if c.can { muted } else { faint })
+                    }
                 }
                 clickable(s, acts, mut v, .PaletteAt(i))
             }

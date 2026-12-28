@@ -36,7 +36,7 @@ test "l takes the whole selection, one undo reverses it, and All can reach zero"
     press(mut w, mut s, char('a'), ui.Mods { cmd: true })
     press(mut w, mut s, char('l'), ui.Mods {})
     assert drained(s) && s.inbox.len() == 3 && s.inbox.selected_count() == 0
-    let change = s.inbox.next_change()
+    let change = s.inbox.next_change_of("")
     assert change is .Some(c) && c.action == .Later && c.ids == ["a1", "a2", "a3"]
     press(mut w, mut s, char('u'), ui.Mods {})
     assert !drained(s) && left(s) == 3 && s.inbox.unsaved_count() == 2
@@ -48,7 +48,7 @@ test "a mixed selection is all set aside, and only the changed ones are sent" {
     box.select_all()
     let (n, aside) = box.toggle_later()
     assert n == 2 && aside
-    assert box.next_change() is .Some(c) && c.ids == ["a2", "a3"]
+    assert box.next_change_of("") is .Some(c) && c.ids == ["a2", "a3"]
 }
 
 test "archiving from Later archives" {
@@ -68,7 +68,7 @@ test "a sync keeps a pending Later, and set-aside arrivals skip the new-mail row
     list.push(drain.inbox.Mail { id: 9, gmail_id: "new", from: "N", subject: "S", preview: "B", when: "09:00" })
     list.push(drain.inbox.Mail { id: 10, gmail_id: "aside", from: "N", subject: "S", preview: "B", when: "09:00", later: true })
     for m in fresh.mails { list.push(m.clone()) }
-    box.sync(list, false)
+    box.sync_account("", list, false)
     assert box.incoming.len() == 1 && box.incoming[0].gmail_id == "new"
     assert box.len() == 4
     for m in box.mails { assert m.later == (m.gmail_id == "a1" || m.gmail_id == "aside") }
@@ -77,7 +77,7 @@ test "a sync keeps a pending Later, and set-aside arrivals skip the new-mail row
 test "the cache keeps what was set aside" {
     let box = gmail_box()
     let _ = box.toggle_later()
-    let text = drain.cache.encode(box.known(), false, [], "", "")
+    let text = drain.cache.encode(box.known(), false, [], [])
     let now = std.time.Timestamp { ns: 0 }
     let saved = drain.cache.decode(text, now, 0)
     assert saved is .Some(s) && s.mails[0].later && !s.mails[1].later
@@ -119,17 +119,17 @@ test "a category's color follows its id, not its name or place" {
 
 
 test "scheduled Later is persisted only after confirmation and due mail is restored" {
-    let s = State { inbox: gmail_box(), account: "one@example.org", now_ms: 1000 }
+    let s = State { inbox: gmail_box(), accounts: [Account { address: "one@example.org" }], now_ms: 1000 }
     let _ = s.inbox.toggle_later()
     assert s.followups.is_empty()
-    apply_event(mut s, .Applied)
-    assert drain.followup.due(s.followups, s.account, 86_400_999).is_empty()
-    assert drain.followup.due(s.followups, s.account, 86_401_000) == ["a1"]
+    apply_event(mut s, .Applied {})
+    assert drain.followup.due(s.followups, "one@example.org", 86_400_999).is_empty()
+    assert drain.followup.due(s.followups, "one@example.org", 86_401_000) == ["a1"]
     s.inbox.resurface(["a1", "not-loaded"])
-    assert s.inbox.next_change() is .Some(c) && c.action == .Unlater && c.ids == ["a1", "not-loaded"]
-    apply_event(mut s, .ApplyFailed("offline"))
+    assert s.inbox.next_change_of("") is .Some(c) && c.action == .Unlater && c.ids == ["a1", "not-loaded"]
+    apply_event(mut s, .ApplyFailed { why: "offline" })
     assert s.followups.len() == 1 && !s.inbox.mails[0].later
     assert s.inbox.unsaved_count() == 1 && outgoing(mut s).is_empty()
-    apply_event(mut s, .Applied)
+    apply_event(mut s, .Applied {})
     assert s.followups.is_empty() && !s.inbox.mails[0].later
 }

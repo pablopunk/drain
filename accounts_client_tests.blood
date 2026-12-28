@@ -1,0 +1,244 @@
+/// Two accounts against two fake mailboxes on the loopback interface: the hub, real `curl`, real
+/// sockets and drain's real window state. The keyring is `true`; nothing leaves the machine.
+namespace drain.gmail
+
+/// The hub and the window, turned over with the mailboxes of two tokens.
+priv linear struct Pair {
+    server: std.os.Fd
+    ada: Post
+    bob: Post
+    hub: drain.accounts.Hub
+    s: drain.State
+    dir: str
+    /// A token that no longer works.
+    revoked: str = ""
+}
+
+priv fn signed(port: u16, token: str, refresh: str) -> Client {
+    Client {
+        home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, loopback: drain.signin.Listener.new(),
+        api: "http://127.0.0.1:$port", refresh: refresh.clone(), access: token.clone(), expires: 18_000_000_000_000_000_000,
+        labelled: true, looked: true, paced: false, beat_ns: 20_000_000, keyring: "true"
+    }
+}
+
+priv fn mailbox_of(address: str, n: u64) -> Post {
+    let p = mailbox(n)
+    p.address = address.clone()
+    p
+}
+
+/// A drain with `ada` under the old sign-in and, when `with_bob`, a second account.
+priv fn pair(with_bob: bool, bob_refresh: str) -> Pair needs { std.sys.Net, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let _ = (try std.sys.Net.set_nonblocking(server, true)).is_ok()
+    let port = std.sys.Net.local_port(server) ?? 0
+    let dir = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "drain-pair-test-${std.sys.Clock.now()}")
+    let hub = drain.accounts.Hub.new("/nonexistent", dir)
+    let first = signed(port, "tok-ada", "r")
+    hub.attach("ada@example.org", move first)
+    if with_bob {
+        let second = signed(port, "tok-bob", bob_refresh)
+        second.key = "gmail-bob@example.org"
+        hub.attach("bob@example.org", move second)
+    }
+    let none: Vec<drain.inbox.Mail> = []
+    let s = drain.State { inbox: drain.inbox.Inbox.new(move none), live: true, screen: .Checking }
+    Pair { server, ada: mailbox_of("ada@example.org", 3), bob: mailbox_of("bob@example.org", 3), hub, s, dir }
+}
+
+priv fn serve_two(server: std.os.Fd, mut ada: Post, mut bob: Post, revoked: str, mut waiting: Vec<Waiting>) needs { std.sys.Net } {
+    loop {
+        let got = try std.sys.Net.accept_nonblocking(server)
+        let .Ok(client) = move got else { break }
+        let _ = (try std.sys.Net.set_nonblocking(client, false)).is_ok()
+        let buf = std.bytes.Bytes.new()
+        let request = ""
+        loop {
+            let n = std.sys.Net.recv_upto(client, mut buf, 4096) ?? 0
+            request = std.text.from_utf8_slice(buf.view_of()) ?? ""
+            if n == 0 || request.contains("\r\n\r\n") && (!request.starts_with("POST") || request.ends_with("}") || request.contains("grant_type=")) { break }
+        }
+        let theirs = request.contains("Bearer tok-bob")
+        let reply = if !revoked.is_empty() && request.contains("Bearer $revoked\r\n") { answered("401 Unauthorized", "{}") }
+            else if request.starts_with("POST /token") { answered("400 Bad Request", "{\"error\":\"invalid_grant\"}") }
+            else if theirs { handle(mut bob, request) }
+            else { handle(mut ada, request) }
+        waiting.push(Waiting { fd: client, reply })
+    }
+    while !waiting.is_empty() {
+        let taken = try waiting.remove(0)
+        if move taken is .Ok(w) {
+            let Waiting { fd, reply } = move w
+            let _ = (try std.sys.Net.send(fd, std.bytes.of_str(reply))).is_ok()
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+}
+
+priv fn spin_pair(mut p: Pair) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let waiting: Vec<Waiting> = Vec.new_linear<Waiting>()
+    serve_two(p.server, mut p.ada, mut p.bob, p.revoked, mut waiting)
+    waiting.drain_with { move w =>
+        let Waiting { fd, .. } = move w
+        std.sys.Net.close_quiet(move fd)
+    }
+    for request in drain.outgoing(mut p.s) { p.hub.send(request.clone()) }
+    for ev in p.hub.poll() { drain.apply_event(mut p.s, ev.clone()) }
+    std.sys.Clock.sleep(std.time.millis(1))
+}
+
+priv fn rest(mut p: Pair) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let until = std.sys.Clock.now() + 60_000_000_000
+    loop {
+        spin_pair(mut p)
+        if !p.hub.busy() && p.s.requests.is_empty() && (drain.sendable(p.s) == 0 || !p.s.save_error.is_empty()) { break }
+        assert std.sys.Clock.now() < until
+    }
+}
+
+priv fn sync_all(mut p: Pair) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    p.ada.log.clear()
+    p.bob.log.clear()
+    p.hub.send(.Load)
+    rest(mut p)
+}
+
+priv fn done(move p: Pair) needs { std.sys.Net, std.sys.Process, std.sys.Fs } {
+    let Pair { server, hub, dir, .. } = move p
+    hub.close()
+    std.sys.Net.close_quiet(move server)
+    let _ = (try std.sys.Fs.remove_tree(dir)).is_ok()
+}
+
+priv fn held(p: Pair, id: str) -> bool {
+    for m in p.s.inbox.mails { if m.gmail_id == id { return true } }
+    false
+}
+
+test "two mailboxes with the same ids load into one list, and one undo reverses a change to both" {
+    provide { std.sys.Host } {
+        let p = pair(true, "r")?
+        sync_all(mut p)
+        assert p.s.inbox.len() == 6 && p.s.accounts.len() == 2
+        assert held(p, "m000001@ada@example.org") && held(p, "m000001@bob@example.org")
+        p.s.inbox.select_all()
+        assert p.s.inbox.archive() == 6 && p.s.inbox.unsaved_count() == 2
+        rest(mut p)
+        assert p.s.inbox.unsaved_count() == 0
+        assert count(p.ada, "batchModify") == 1 && count(p.bob, "batchModify") == 1
+        assert !has(p.ada, "m000001", "INBOX") && !has(p.bob, "m000001", "INBOX")
+        assert p.s.inbox.undo()
+        rest(mut p)
+        assert p.s.inbox.len() == 6 && has(p.ada, "m000002", "INBOX") && has(p.bob, "m000002", "INBOX")
+        // A sync of both brings nothing new and loses nothing.
+        sync_all(mut p)
+        assert p.s.inbox.len() == 6 && p.s.inbox.incoming.is_empty() && !p.s.syncing
+        done(move p)
+    }
+}
+
+test "an expired account keeps its mail and does not hold the other back" {
+    provide { std.sys.Host } {
+        let p = pair(true, "r")?
+        sync_all(mut p)
+        p.revoked = "tok-bob"
+        p.s.inbox.select_all()
+        assert p.s.inbox.archive() == 6
+        rest(mut p)
+        assert p.s.screen == .Inbox && p.s.accounts.len() == 2 && p.s.inbox.len() == 0
+        assert drain.blocked(p.s) == ["bob@example.org"]
+        assert !has(p.ada, "m000001", "INBOX") && has(p.bob, "m000001", "INBOX")
+        assert p.s.inbox.unsaved_count() == 1 && drain.sendable(p.s) == 0
+        assert p.s.alert == "bob@example.org needs signing in again"
+        // And the other goes on: its undo is saved.
+        sync_all(mut p)
+        assert !p.s.sync_failed && p.bob.log.is_empty()
+        done(move p)
+    }
+}
+
+test "the only account, expired and signed in again, loads its mail afresh" {
+    provide { std.sys.Host } {
+        let p = pair(false, "r")?
+        sync_all(mut p)
+        p.revoked = "tok-ada"
+        sync_all(mut p)
+        assert p.s.screen == .SignIn && p.s.accounts.is_empty() && p.s.inbox.is_empty()
+        let port = std.sys.Net.local_port(p.server) ?? 0
+        let again = signed(port, "tok-new", "new")
+        again.signing_in([drain.accounts.Entry { address: "ada@example.org", key: "gmail" }], false)
+        identified(mut again, drain.job.Done { code: 0, out: "{\"emailAddress\":\"ada@example.org\",\"historyId\":\"0\"}\n200" })
+        p.s.screen = .SigningIn
+        p.hub.await_sign_in(move again)
+        rest(mut p)
+        assert p.s.screen == .Inbox && p.s.inbox.len() == 3 && p.s.accounts.len() == 1
+        let list = std.sys.Fs.read_text(drain.accounts.path("", p.dir)) ?? ""
+        assert list == "{\"accounts\":[{\"address\":\"ada@example.org\",\"key\":\"gmail\"}]}"
+        done(move p)
+    }
+}
+
+test "an added account is saved under its own entry, and signing in again replaces its token" {
+    provide { std.sys.Host } {
+        let p = pair(false, "r")?
+        sync_all(mut p)
+        assert p.s.inbox.len() == 3 && p.s.accounts.len() == 1
+        let port = std.sys.Net.local_port(p.server) ?? 0
+        // Google has sent the tokens; the profile says whose they are.
+        let fresh = signed(port, "tok-bob", "new")
+        fresh.signing_in([drain.accounts.Entry { address: "ada@example.org", key: "gmail" }], false)
+        identified(mut fresh, drain.job.Done { code: 0, out: "{\"emailAddress\":\"Bob@Example.org\",\"historyId\":\"0\"}\n200" })
+        assert fresh.key == "gmail-bob@example.org" && fresh.account == "bob@example.org"
+        p.s.adding = true
+        p.hub.await_sign_in(move fresh)
+        rest(mut p)
+        assert p.s.accounts.len() == 2 && p.s.inbox.len() == 6 && p.s.inbox.incoming.is_empty() && !p.s.adding
+        assert p.s.alert == "Added bob@example.org"
+        let list = std.sys.Fs.read_text(drain.accounts.path("", p.dir)) ?? ""
+        assert list.contains("\"key\":\"gmail\"") && list.contains("\"key\":\"gmail-bob@example.org\"")
+
+        // The first account again: it keeps the entry it had, and there is still one of it.
+        let again = signed(port, "tok-ada", "newer")
+        again.signing_in([drain.accounts.Entry { address: "ada@example.org", key: "gmail" }], false)
+        identified(mut again, drain.job.Done { code: 0, out: "{\"emailAddress\":\"ada@example.org\",\"historyId\":\"0\"}\n200" })
+        assert again.key == "gmail"
+        p.s.adding = true
+        p.hub.await_sign_in(move again)
+        rest(mut p)
+        assert p.s.accounts.len() == 2 && p.s.inbox.len() == 6
+        done(move p)
+    }
+}
+
+test "the sign-in from before accounts is named by its profile and listed under gmail" {
+    provide { std.sys.Host } {
+        let p = pair(false, "r")?
+        let port = std.sys.Net.local_port(p.server) ?? 0
+        let dir = "${p.dir}-old"
+        let hub = drain.accounts.Hub.new("/nonexistent", dir)
+        let old = signed(port, "tok-ada", "r")
+        hub.attach("", move old)
+        let gone = std.mem.replace(mut p.hub, hub)
+        gone.close()
+        sync_all(mut p)
+        assert p.s.inbox.len() == 3 && p.s.accounts.len() == 1 && p.s.accounts[0].address == "ada@example.org"
+        let list = std.sys.Fs.read_text(drain.accounts.path("", dir)) ?? ""
+        assert list == "{\"accounts\":[{\"address\":\"ada@example.org\",\"key\":\"gmail\"}]}"
+        let _ = (try std.sys.Fs.remove_tree(dir)).is_ok()
+        done(move p)
+    }
+}
+
+test "signing out of one account deletes its entry and leaves the other" {
+    provide { std.sys.Host } {
+        let p = pair(true, "r")?
+        sync_all(mut p)
+        p.s.requests.push(.SignOut { account: "bob@example.org" })
+        rest(mut p)
+        let list = std.sys.Fs.read_text(drain.accounts.path("", p.dir)) ?? ""
+        assert list.contains("ada@example.org") && !list.contains("bob@example.org")
+        assert p.s.accounts.len() == 1 && p.s.inbox.len() == 3 && p.s.screen == .Inbox
+        done(move p)
+    }
+}

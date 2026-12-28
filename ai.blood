@@ -125,7 +125,8 @@ priv fn Ai.rehash(mut ai: Ai) {
 /// What names a mail between runs: the provider's message id. The made-up inbox has none, and
 /// its numbers never change.
 pub fn mail_key(mail: drain.inbox.Mail) -> str {
-    if mail.gmail_id.is_empty() { "${mail.id}" } else { "gmail-${mail.gmail_id}" }
+    // Gmail's own id: the answers already paid for were kept under it.
+    if mail.gmail_id.is_empty() { "${mail.id}" } else { "gmail-${drain.accounts.raw(mail.gmail_id)}" }
 }
 
 /// What follows the mail's name in a cache key: the model, the category and a hash of what it

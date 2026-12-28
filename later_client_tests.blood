@@ -37,7 +37,7 @@ test "taking off a label that does not exist creates nothing" {
         later_listed(mut c, reply("{\"labels\":[]}"))
         assert c.queue.is_empty() && c.job.is_none()
         let events = std.mem.take(mut c.events)
-        assert events.len() == 1 && events[0] is .Applied
+        assert events.len() == 1 && events[0] is .Applied { .. }
         c.close()
     }
 }

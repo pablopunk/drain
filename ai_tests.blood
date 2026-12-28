@@ -317,13 +317,13 @@ test "losing the Google sign-in closes an open AI screen, and AI keys stay quiet
     s.live = true
     press(mut w, mut s, char('c'), ui.Mods {})
     assert s.ai.screen == .List
-    apply_event(mut s, .SignInNeeded("Your Google sign-in expired: sign in again"))
+    apply_event(mut s, .SignInNeeded { why: "Your Google sign-in expired: sign in again" })
     assert !s.ai.open()
     press(mut w, mut s, char('c'), ui.Mods {})
     assert !s.ai.open()
     // A sign-in to OpenRouter under way is cancelled too.
     s.ai.screen = .Waiting
-    apply_event(mut s, .SignInNeeded(""))
+    apply_event(mut s, .SignInNeeded { why: "" })
     assert !s.ai.open()
     assert s.ai.todo.contains(.Cancel)
 }

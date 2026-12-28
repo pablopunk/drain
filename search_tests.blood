@@ -64,7 +64,7 @@ test "search actions target changed Gmail IDs and undo only those flags" {
     let req = outgoing(mut s)
     let .Apply(change) = req[0] else { assert false; return }
     assert change.action == .MarkRead && change.ids.len() == 1 && change.ids[0] == "one"
-    apply_event(mut s, .Applied)
+    apply_event(mut s, .Applied {})
     press(mut w, mut s, char('u'), ui.Mods {})
     let undo = outgoing(mut s)
     let .Apply(reverse) = undo[0] else { assert false; return }

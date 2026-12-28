@@ -60,7 +60,7 @@ pub fn auth_url(client_id: str, port: u16, state: str, challenge: str) -> str {
     push_pair(mut url, "code_challenge_method", "S256")
     push_pair(mut url, "state", state)
     push_pair(mut url, "access_type", "offline")
-    push_pair(mut url, "prompt", "consent")
+    push_pair(mut url, "prompt", "select_account consent")
     url
 }
 

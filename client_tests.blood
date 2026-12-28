@@ -36,7 +36,7 @@ test "the sign-in port ignores a wrong state and takes our refusal" {
         assert !c.loopback.active()
         let events = std.mem.take(mut c.events)
         assert events.len() == 1
-        assert events[0] is .SignInNeeded(why) && why.contains("access_denied")
+        assert events[0] is .SignInNeeded { why, .. } && why.contains("access_denied")
         c.close()
     }
 }
@@ -94,7 +94,7 @@ test "the labels are asked for after the inbox, once, and failing to get them sa
         want_labels(mut c)
         labels_listed(mut c, drain.job.Done { code: 0, out: "{\"labels\":[{\"id\":\"INBOX\",\"name\":\"INBOX\",\"type\":\"system\"}]}\n200" })
         let events = std.mem.take(mut c.events)
-        assert events.len() == 1 && events[0] is .Labels(found) && found.is_empty()
+        assert events.len() == 1 && events[0] is .Labels { labels: found, .. } && found.is_empty()
         want_labels(mut c)
         assert c.queue.is_empty()
         c.close()

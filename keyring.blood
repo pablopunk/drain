@@ -67,9 +67,15 @@ pub fn run(call: Call) -> Option<str> needs { std.sys.Process } {
     .None
 }
 
-/// Where the token goes on a machine with no keyring program.
+/// Where the first account's token goes on a machine with no keyring program.
 pub fn fallback_path(home: str) -> str {
-    std.path.join(home, ".config/drain/refresh-token")
+    token_path(home, GMAIL)
+}
+
+/// The same for the Gmail account saved under `key`: `gmail`, or `gmail-<address>`.
+pub fn token_path(home: str, key: str) -> str {
+    let suffix = if key.starts_with(GMAIL) { key[GMAIL.len()..].clone() } else { "" }
+    std.path.join(home, ".config/drain/refresh-token$suffix")
 }
 
 /// Writes a file only its owner can read. The mode applies when a file is created, so the old

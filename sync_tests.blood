@@ -37,7 +37,7 @@ test "a cached inbox shows at once, and signing in or loading never hides it" {
     apply_event(mut s, .SignedIn)
     apply_event(mut s, .Progress("Loading 1 of 3…"))
     assert s.screen == .Inbox && ids(s) == "abc"
-    apply_event(mut s, .LoadFailed("offline"))
+    apply_event(mut s, .LoadFailed { why: "offline" })
     assert s.screen == .Inbox && ids(s) == "abc" && s.sync_failed && !s.syncing
     let w = scene()
     press(mut w, mut s, char('n'), ui.Mods {})
@@ -94,7 +94,7 @@ test "a failed archive stays queued and undo restores it on the synced list" {
     // The list was made before Gmail heard of the archive: "a" is still in it, and "c" is gone.
     apply_event(mut s, .Loaded { mails: listing(["a", "b"]), more: false })
     assert ids(s) == "b" && s.inbox.incoming.is_empty()
-    apply_event(mut s, .ApplyFailed("no"))
+    apply_event(mut s, .ApplyFailed { why: "no" })
     assert ids(s) == "b" && s.inbox.unsaved_count() == 1
     assert outgoing(mut s).is_empty()
     press(mut w, mut s, char('u'), ui.Mods {})
@@ -106,7 +106,7 @@ test "undo does not double a mail a sync already brought back" {
     let s = cached()
     press(mut w, mut s, char('e'), ui.Mods {})
     let _ = outgoing(mut s)
-    apply_event(mut s, .Applied)
+    apply_event(mut s, .Applied {})
     apply_event(mut s, .Loaded { mails: listing(["a", "b", "c"]), more: false })
     press(mut w, mut s, char('n'), ui.Mods {})
     press(mut w, mut s, char('u'), ui.Mods {})
@@ -118,10 +118,10 @@ test "what is saved holds the archive and the waiting mails, and sign-out forget
     let s = cached()
     apply_event(mut s, .Loaded { mails: listing(["x", "a", "b", "c"]), more: false })
     press(mut w, mut s, char('e'), ui.Mods {})
-    let saved = drain.cache.encode(s.inbox.known(), s.more, s.labels, "", "")
+    let saved = drain.cache.encode(s.inbox.known(), s.more, s.labels, [])
     let .Some(back) = drain.cache.decode(saved, std.time.Timestamp { ns: 0 }, 0) else { assert false; return }
     assert back.mails.len() == 3 && back.mails[0].gmail_id == "x"
-    apply_event(mut s, .Applied)
+    apply_event(mut s, .Applied {})
     press(mut w, mut s, char('O'), ui.Mods { cmd: true, shift: true })
     assert s.screen == .SignIn && s.cache_forget
 }

@@ -206,8 +206,13 @@ priv fn world(move post: Post, cache: str) -> World needs { std.sys.Net, std.sys
     let none: Vec<drain.inbox.Mail> = []
     let s = drain.State { inbox: drain.inbox.Inbox.new(move none), live: true, screen: .Checking }
     if drain.cache.decode(cache, std.time.Timestamp { ns: 0 }, 0) is .Some(saved) {
-        c.send(drain.cache.resume(saved))
-        drain.show_cached(mut s, move saved)
+        // A lone client knows its ids bare; the hub does this for it.
+        let held = saved
+        for i in 0..held.mails.len() { held.mails[i] = drain.accounts.bare(held.mails[i].clone()) }
+        let history = if held.accounts.len() == 1 { held.accounts[0].history.clone() } else { "" }
+        let owner = if held.accounts.len() == 1 { held.accounts[0].address.clone() } else { "" }
+        c.send(.Resume { mails: held.mails.clone(), more: held.more, history, account: owner })
+        drain.show_cached(mut s, move held)
     }
     World { server, post, waiting: [], c, s }
 }
@@ -246,7 +251,9 @@ priv fn sync(mut w: World) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std
 }
 
 priv fn saved(w: World) -> str {
-    drain.cache.encode(w.s.inbox.known(), w.s.more, w.s.labels, w.s.history, w.s.history_account)
+    let accounts: Vec<drain.cache.Account> = []
+    for a in w.s.accounts { accounts.push(drain.cache.Account { address: a.address.clone(), history: a.history.clone(), more: a.more }) }
+    drain.cache.encode(w.s.inbox.known(), w.s.more, w.s.labels, accounts)
 }
 
 /// Closes the window and hands back the mailbox, to open another on.
@@ -294,7 +301,7 @@ test "a first load shows the newest page, then adds the rest without moving the 
         assert w.s.inbox.mails[0].gmail_id == pad(1200) && w.s.inbox.mails[1199].gmail_id == pad(1)
         // The profile, three pages of ids and each message once.
         assert gets(w.post) == 1200 && count(w.post, "/messages?") == 3 && count(w.post, "/profile") == 1
-        assert !w.s.history.is_empty() && w.s.history_account == "me@example.org"
+        assert !w.s.accounts[0].history.is_empty() && w.s.accounts[0].address == "me@example.org"
         let _ = shut(move w)
     }
 }
@@ -364,14 +371,14 @@ test "a first load cut short by closing goes on where it was" {
         until_holding(mut w, 200)
         let cache = saved(w)
         let had = w.s.inbox.len()
-        assert had < 700 && w.s.history.is_empty()
+        assert had < 700 && w.s.accounts.is_empty()
         let post = shut(move w)
         post.log.clear()
         let next = world(move post, cache)?
         next.c.send(.Load)
         settle_down(mut next)
         assert next.s.inbox.len() + next.s.inbox.incoming.len() == 700 && gets(next.post) == 700 - had
-        assert next.s.inbox.incoming.is_empty() && !next.s.history.is_empty()
+        assert next.s.inbox.incoming.is_empty() && !next.s.accounts[0].history.is_empty()
         let _ = shut(move next)
     }
 }
@@ -397,13 +404,13 @@ test "a cache from before history ids still loads, and its messages are not fetc
         let post = mailbox(30)
         mark(mut post, pad(5), "UNREAD", false)
         let old = "{\"more\":false,\"mails\":[{\"gmail_id\":\"m000005\",\"from\":\"S\",\"address\":\"s@example.org\",\"subject\":\"old\",\"preview\":\"\",\"sent_ms\":1600000300000,\"unread\":true},{\"gmail_id\":\"m999999\",\"from\":\"S\",\"address\":\"s@example.org\",\"subject\":\"gone\",\"preview\":\"\",\"sent_ms\":1,\"unread\":true}]}"
-        assert drain.cache.decode(old, std.time.Timestamp { ns: 0 }, 0) is .Some(back) && back.history.is_empty() && back.mails.len() == 2
+        assert drain.cache.decode(old, std.time.Timestamp { ns: 0 }, 0) is .Some(back) && back.accounts.is_empty() && back.mails.len() == 2
         let w = world(move post, old)?
         sync(mut w)
         assert gets(w.post) == 29 && w.s.inbox.len() + w.s.inbox.incoming.len() == 30
         assert mail(w, "m999999").is_none()
         assert mail(w, pad(5)) is .Some(m) && !m.unread && m.subject == "old"
-        assert !w.s.history.is_empty()
+        assert !w.s.accounts[0].history.is_empty()
         let _ = shut(move w)
     }
 }
@@ -464,7 +471,7 @@ test "another account's cache is dropped, not merged" {
         next.c.send(.Load)
         settle_down(mut next)
         assert next.s.inbox.len() == 3 && next.s.inbox.incoming.is_empty()
-        assert next.s.history_account == "you@example.org"
+        assert next.s.accounts[0].address == "you@example.org"
         assert count(next.post, "/history?") == 0 && gets(next.post) == 3
         let _ = shut(move next)
     }

@@ -1,0 +1,143 @@
+/// The hub's own bookkeeping: ids, names, the saved list, and what it tells the window.
+namespace drain.accounts
+
+test "an id carries its account, split at the first @" {
+    assert join("18ab", "a@x.org") == "18ab@a@x.org"
+    assert raw("18ab@a@x.org") == "18ab" && account_of("18ab@a@x.org") == "a@x.org"
+    assert raw("18ab") == "18ab" && account_of("18ab") == "" && join("18ab", "") == "18ab"
+    assert valid_address("a.b+c_d%e@x-y.example")
+    for bad in ["", "a", "@x.org", "a@", "A@x.org", "a b@x.org", "a@x.org/..", "a@@x.org", "a@x_y.org", "../a@x.org"] {
+        assert !valid_address(bad)
+    }
+}
+
+test "accounts are called by the shortest thing that tells them apart" {
+    assert short_names(["ada@gmail.com", "bob@work.example"]) == ["ada", "work"]
+    assert short_names(["ada@acme.org", "bob@acme.org"]) == ["ada", "bob"]
+    assert short_names(["ada@gmail.com", "ada@googlemail.com"]) == ["ada@gmail.com", "ada@googlemail.com"]
+    assert short_names(["x@acme.org", "y@acme.net"]) == ["x@acme.org", "y@acme.net"]
+}
+
+test "Google is asked to let the user choose the account" {
+    assert drain.oauth.auth_url("id", 1, "s", "c").contains("prompt=select_account%20consent")
+}
+
+test "the saved list reads back, and anything else is left alone" {
+    let entries: Vec<Entry> = [Entry { address: "a@x.org", key: "gmail" }, Entry { address: "b@y.org", key: "gmail-b@y.org" }]
+    let .Some(back) = decode(encode(entries)) else { assert false; return }
+    assert back.len() == 2 && back[1].key == "gmail-b@y.org"
+    assert key_for(back, "a@x.org") == "gmail" && key_for(back, "c@z.org") == "gmail-c@z.org"
+    for bad in ["", "not json", "{}", r#"{"accounts":[{"address":"a@x.org","key":"openrouter"}]}"#, r#"{"accounts":[{"address":"","key":"gmail-a@x.org"}]}"#, r#"{"accounts":[{"address":"a@x.org","key":"gmail"},{"address":"a@x.org","key":"gmail-a@x.org"}]}"#] {
+        assert decode(bad).is_none()
+    }
+    assert drain.keyring.token_path("/h", "gmail") == "/h/.config/drain/refresh-token"
+    assert drain.keyring.token_path("/h", "gmail-a@x.org") == "/h/.config/drain/refresh-token-a@x.org"
+    assert path("/h", "") == "/h/.config/drain/accounts.json" && path("/h", "/c") == "/c/drain/accounts.json"
+}
+
+priv fn hub(config: str) -> Hub needs { std.sys.Fs } {
+    let h = Hub.new("/nonexistent", config)
+    let a = drain.gmail.Client.new("/nonexistent")
+    let b = drain.gmail.Client.new("/nonexistent")
+    b.use_key("gmail-b@y.org")
+    h.attach("a@x.org", move a)
+    h.attach("b@y.org", move b)
+    h
+}
+
+priv fn mail(id: str) -> drain.inbox.Mail {
+    drain.inbox.Mail { id: 1, gmail_id: id.clone(), from: "P", subject: "S", preview: "B", when: "09:00", labels: ["Label_1"] }
+}
+
+priv fn told(mut h: Hub) -> Vec<drain.mail.Event> { std.mem.take(mut h.events) }
+
+test "what an account says reaches the window under its name" {
+    provide { std.sys.Host } {
+        let h = hub("/nonexistent")
+        take(mut h, 0, .Loaded { mails: [mail("m1")], more: false })
+        take(mut h, 1, .Loaded { mails: [mail("m1")], more: true })
+        take(mut h, 1, .Labels { labels: [drain.labels.Label { id: "Label_1", name: "Work" }] })
+        take(mut h, 1, .Message(drain.gmail.FullMessage { id: "m1" }))
+        let events = told(mut h)
+        assert events[0] is .Loaded { mails, account, .. } && account == "a@x.org" && mails[0].gmail_id == "m1@a@x.org" && mails[0].labels == ["Label_1@a@x.org"]
+        assert events[1] is .Loaded { mails: theirs, account: b, more } && b == "b@y.org" && theirs[0].gmail_id == "m1@b@y.org" && more
+        assert events[2] is .Labels { labels, .. } && labels[0].id == "Label_1@b@y.org"
+        assert events[3] is .Message(m) && m.id == "m1@b@y.org"
+        h.close()
+    }
+}
+
+test "a search merges the accounts, pages only those with more, and survives one failing" {
+    provide { std.sys.Host } {
+        let h = hub("/nonexistent")
+        h.send(.Search { query: "q", page_token: "", known: ["m1@a@x.org", "m2@b@y.org"] })
+        assert h.search.waiting.len() == 2 && told(mut h).is_empty()
+        take(mut h, 0, .SearchPart { query: "q", page_token: "", found: [.Known("m1"), .Fetched(mail("m3"))] })
+        take(mut h, 0, .SearchResults { query: "q", page_token: "", mails: [], next_page_token: "77" })
+        assert told(mut h).len() == 1
+        take(mut h, 1, .SearchResults { query: "q", page_token: "", mails: [], next_page_token: "" })
+        let done = told(mut h)
+        assert done.len() == 1 && done[0] is .SearchResults { next_page_token, .. } && next_page_token == "a@x.org\t77"
+
+        h.send(.Search { query: "q", page_token: "a@x.org\t77", known: [] })
+        assert h.search.waiting == ["a@x.org"]
+        take(mut h, 0, .SearchResults { query: "q", page_token: "77", mails: [], next_page_token: "" })
+        let last = told(mut h)
+        assert last[0] is .SearchResults { page_token, next_page_token: none, .. } && page_token == "a@x.org\t77" && none == ""
+
+        h.send(.Search { query: "q", page_token: "", known: [] })
+        take(mut h, 1, .SearchFailed { query: "q", page_token: "", why: "offline" })
+        take(mut h, 0, .SearchResults { query: "q", page_token: "", mails: [], next_page_token: "" })
+        let partial = told(mut h)
+        assert partial.len() == 2 && partial[0] is .Warning(w) && w == "Couldn't search b@y.org: offline"
+        assert partial[1] is .SearchResults { .. }
+
+        h.send(.Search { query: "q", page_token: "", known: [] })
+        take(mut h, 0, .SearchFailed { query: "q", page_token: "", why: "offline" })
+        take(mut h, 1, .SearchFailed { query: "q", page_token: "", why: "offline" })
+        let failed = told(mut h)
+        assert failed.len() == 1 && failed[0] is .SearchFailed { why, .. } && why == "offline"
+        h.close()
+    }
+}
+
+priv fn mode(path: str) -> u16 needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(path)) is .Ok(found) { found.mode & 511 } else { 0 }
+}
+
+test "a start takes up the saved accounts, or the sign-in from before there were any" {
+    provide { std.sys.Host } {
+        let dir = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "drain-hub-test-${std.sys.Clock.now()}")
+        // Nothing is polled, so no keyring is asked.
+        let h = Hub.new("/nonexistent", dir)
+        h.send(.Start)
+        assert h.slots.len() == 1 && h.slots[0].address == "" && h.slots[0].client.key() == "gmail"
+        assert told(mut h)[0] is .Accounts { list, complete } && list.is_empty() && !complete
+        // The cache from before says whose it is, without the list being written yet.
+        h.send(.Resume { mails: [mail("m1@a@x.org")], more: false, history: "4", account: "a@x.org" })
+        assert h.slots[0].address == "a@x.org" && !(std.sys.Fs.exists(path("", dir)) ?? true)
+        h.close()
+
+        let saved = try drain.cache.save(path("", dir), encode([Entry { address: "a@x.org", key: "gmail" }, Entry { address: "b@y.org", key: "gmail-b@y.org" }]))
+        assert saved is .Ok(_)
+        let two = Hub.new("/nonexistent", dir)
+        two.send(.Start)
+        assert two.slots.len() == 2 && two.slots[1].client.key() == "gmail-b@y.org"
+        assert mode(path("", dir)) == 384
+        two.close()
+
+        let half = try drain.keyring.write_private(path("", dir), "{half a list")
+        assert half is .Ok(_)
+        let bad = Hub.new("/nonexistent", dir)
+        bad.send(.Start)
+        assert bad.slots.len() == 1 && bad.bad
+        assert told(mut bad)[0] is .Warning(_)
+        save_list(mut bad)
+        assert (std.sys.Fs.read_text(path("", dir)) ?? "") == "{half a list"
+        // And it takes no other account.
+        bad.send(.SignIn)
+        assert bad.adding.is_empty() && told(mut bad)[0] is .AddFailed(_)
+        bad.close()
+        let _ = (try std.sys.Fs.remove_tree(dir)).is_ok()
+    }
+}

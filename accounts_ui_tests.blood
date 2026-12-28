@@ -1,0 +1,281 @@
+/// Two accounts in one window, through drain's real `draw`, `on` and `apply_event`, with events as
+/// the hub words them. Every mail is made up.
+namespace drain
+
+priv const A: str = "ada@gmail.com"
+priv const B: str = "ada@work.example"
+
+/// A mail of `account` sent `minute` minutes in.
+priv fn row(id: str, account: str, minute: u64, unread: bool) -> drain.inbox.Mail {
+    drain.inbox.Mail { id: minute, gmail_id: drain.accounts.join(id, account), from: "P", subject: "$id of $account", preview: "B", when: "09:00", sent_ms: 1_700_000_000_000 + minute * 60_000, unread }
+}
+
+priv fn known(list: [str]) -> drain.mail.Event {
+    let out: Vec<drain.mail.Account> = []
+    for i in 0..list.len { out.push(drain.mail.Account { address: list[i].clone() }) }
+    .Accounts { list: out, complete: true }
+}
+
+/// The inbox of A alone: two mails, both with the ids B also uses.
+priv fn one() -> State {
+    let none: Vec<drain.inbox.Mail> = []
+    let s = State { inbox: drain.inbox.Inbox.new(move none), live: true, screen: .Checking }
+    apply_event(mut s, known([A]))
+    apply_event(mut s, .SignedIn { account: A })
+    apply_event(mut s, .Loaded { mails: [row("m1", A, 40, true), row("m2", A, 20, true)], more: false, account: A })
+    s
+}
+
+priv fn both() -> State {
+    let s = one()
+    apply_event(mut s, known([A, B]))
+    apply_event(mut s, .SignedIn { account: B })
+    apply_event(mut s, .Loaded { mails: [row("m1", B, 30, true), row("m2", B, 10, true)], more: false, account: B })
+    s
+}
+
+priv fn order(s: State) -> str {
+    let out = ""
+    for m in s.inbox.mails {
+        if !out.is_empty() { out.push(" ") }
+        out.push("${drain.accounts.raw(m.gmail_id)}${if drain.accounts.account_of(m.gmail_id) == A { "a" } else { "b" }}")
+    }
+    out
+}
+
+/// Takes what the window would send, as the hub would get it.
+priv fn sent(mut s: State) -> Vec<drain.mail.Change> {
+    let out: Vec<drain.mail.Change> = []
+    for r in outgoing(mut s) { if r is .Apply(c) { out.push(c.clone()) } }
+    out
+}
+
+/// How many runs of text a window that wide draws.
+priv fn drawn(move s: State) -> u64 {
+    let w = ui.Scene.open<Msg>(256, 900.0, 720.0)
+    let sh = ui.FakeShell {}
+    let p = Probe { s }
+    let _ = w.step_with(p, mut sh, ui.OutlineText {}, probe_draw)
+    sh.runs
+}
+
+test "an added account's first mail goes straight into the list by date" {
+    let s = one()
+    assert !s.adding
+    let _ = scene()
+    let w = scene()
+    press(mut w, mut s, char('j'), ui.Mods {})
+    let at = s.inbox.mails[s.inbox.cursor].gmail_id.clone()
+    apply_event(mut s, known([A, B]))
+    apply_event(mut s, .SignedIn { account: B })
+    assert s.syncing
+    apply_event(mut s, .Loaded { mails: [row("m1", B, 30, true), row("m2", B, 10, false)], more: true, account: B })
+    assert order(s) == "m1a m1b m2a m2b" && s.inbox.incoming.is_empty()
+    assert s.inbox.mails[s.inbox.cursor].gmail_id == at && !s.syncing && s.more
+    // Older mail of a load still under way goes by date too.
+    apply_event(mut s, .Older { mails: [row("m3", B, 25, true)], more: false, account: B })
+    assert order(s) == "m1a m1b m3b m2a m2b" && !s.more
+    // Later mail waits behind the row, as ever.
+    apply_event(mut s, .Loaded { mails: [row("m9", B, 90, true), row("m1", B, 30, true), row("m3", B, 25, true), row("m2", B, 10, false)], more: false, account: B })
+    assert order(s) == "m1a m1b m3b m2a m2b" && s.inbox.incoming.len() == 1
+}
+
+test "the same ids in two accounts stay two mails, with their own labels" {
+    let s = both()
+    assert s.inbox.len() == 4
+    apply_event(mut s, .Labels { labels: [drain.labels.Label { id: "Label_1@$A", name: "Home" }], account: A })
+    apply_event(mut s, .Labels { labels: [drain.labels.Label { id: "Label_1@$B", name: "Work" }], account: B })
+    assert s.labels.len() == 2
+    let of_a = drain.labels.of(s.labels, ["Label_1@$A"])
+    let of_b = drain.labels.of(s.labels, ["Label_1@$B"])
+    assert s.labels[of_a[0]].name == "Home" && s.labels[of_b[0]].name == "Work"
+    // Another word from one account replaces only its own.
+    apply_event(mut s, .Labels { labels: [], account: A })
+    assert s.labels.len() == 1 && s.labels[0].name == "Work"
+    // And the answers already kept by the AI are still found: by Gmail's own id.
+    assert drain.ai.mail_key(s.inbox.mails[0]) == "gmail-m1"
+}
+
+test "archiving across two accounts sends each its own, and one undo brings all back" {
+    let s = both()
+    let w = scene()
+    press(mut w, mut s, char('a'), ui.Mods { cmd: true })
+    press(mut w, mut s, char('e'), ui.Mods {})
+    assert s.inbox.is_empty() && s.inbox.unsaved_count() == 2
+    let first = sent(mut s)
+    assert first.len() == 1 && first[0].ids == ["m1@$A", "m2@$A"]
+    apply_event(mut s, .Applied { account: A })
+    let second = sent(mut s)
+    assert second.len() == 1 && second[0].ids == ["m1@$B", "m2@$B"]
+    apply_event(mut s, .Applied { account: B })
+    press(mut w, mut s, char('u'), ui.Mods {})
+    assert order(s) == "m1a m1b m2a m2b" && s.inbox.unsaved_count() == 2
+    assert !s.inbox.can_undo()
+}
+
+test "a sync of one account leaves the other's mails, selection and cursor" {
+    let s = both()
+    let w = scene()
+    // Archive and confirm one of B's, then select another and stand on it.
+    s.inbox.cursor = 1
+    press(mut w, mut s, char('e'), ui.Mods {})
+    let _ = sent(mut s)
+    apply_event(mut s, .Applied { account: B })
+    s.inbox.cursor = 2
+    s.inbox.mails[2].selected = true
+    let at = s.inbox.mails[2].gmail_id.clone()
+    assert order(s) == "m1a m2a m2b"
+    apply_event(mut s, .Loaded { mails: [row("m2", A, 20, true)], more: false, account: A })
+    assert order(s) == "m2a m2b" && s.inbox.mails[s.inbox.cursor].gmail_id == at
+    assert s.inbox.selected_count() == 1 && s.inbox.mails[1].selected
+    // B's archived mail stays gone, and its new mail waits through a sync of A.
+    apply_event(mut s, .Loaded { mails: [row("m5", B, 99, true), row("m2", B, 10, true)], more: false, account: B })
+    apply_event(mut s, .Loaded { mails: [row("m2", A, 20, true)], more: false, account: A })
+    assert order(s) == "m2a m2b" && s.inbox.incoming.len() == 1
+}
+
+test "one account failing to sync does not stop the other, and is named" {
+    let s = both()
+    let w = scene()
+    press(mut w, mut s, char('r'), ui.Mods { cmd: true })
+    assert s.syncing
+    apply_event(mut s, .LoadFailed { why: "offline", account: B })
+    assert s.syncing && s.alert == "Couldn't sync $B: offline" && s.screen == .Inbox
+    apply_event(mut s, .Unchanged { account: A })
+    assert !s.syncing && s.sync_failed && s.inbox.len() == 4
+}
+
+test "with one account expired the other still archives" {
+    let cmds = ui.Cmds<Msg>.new()
+    let s = both()
+    let w = scene()
+    press(mut w, mut s, char('a'), ui.Mods { cmd: true })
+    press(mut w, mut s, char('e'), ui.Mods {})
+    let _ = sent(mut s)
+    // A's change was on its way when its sign-in stopped working.
+    apply_event(mut s, .ApplyFailed { why: "the sign-in expired", account: A })
+    apply_event(mut s, .SignInNeeded { why: "Your Google sign-in expired: sign in again", account: A, alone: false })
+    assert s.screen == .Inbox && s.alert == "$A needs signing in again" && s.save_error.is_empty()
+    let next = sent(mut s)
+    assert next.len() == 1 && next[0].ids == ["m1@$B", "m2@$B"]
+    apply_event(mut s, .Applied { account: B })
+    // A's are kept, not lost.
+    assert s.inbox.unsaved_count() == 1 && sendable(s) == 0 && sent(mut s).is_empty()
+    let offered = commands(s)
+    let again = for c in offered { if c.title == "Sign in again: $A" { break c.can } } else { false }
+    assert again
+    // Its sign-out is refused while its changes wait.
+    on(mut s, .SignOutOf(0), mut cmds)
+    assert s.accounts.len() == 2 && s.requests.is_empty()
+    apply_event(mut s, .SignedIn { account: A })
+    assert !s.accounts[0].expired && sent(mut s).len() == 1
+}
+
+test "signing out of one account removes its mail alone" {
+    let cmds = ui.Cmds<Msg>.new()
+    let s = both()
+    apply_event(mut s, .Labels { labels: [drain.labels.Label { id: "Label_1@$B", name: "Work" }], account: B })
+    let w = scene()
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, char('e'), ui.Mods {})
+    let _ = sent(mut s)
+    on(mut s, .SignOutOf(1), mut cmds)
+    assert s.accounts.len() == 2 && s.alert.contains("Still saving")
+    apply_event(mut s, .Applied { account: B })
+    // Ctrl+Shift+O asks which.
+    press(mut w, mut s, char('O'), ui.Mods { cmd: true, shift: true })
+    assert s.palette && s.query == "Sign out"
+    let titles: Vec<str> = []
+    for c in commands(s) { if c.can { titles.push(c.title.clone()) } }
+    assert titles == ["Sign out of $A", "Sign out of $B"]
+    press(mut w, mut s, ui.KeyIn.Escape, ui.Mods {})
+    on(mut s, .SignOutOf(1), mut cmds)
+    assert order(s) == "m1a m2a" && s.accounts.len() == 1 && s.labels.is_empty() && s.screen == .Inbox
+    assert s.requests.len() == 1 && s.requests[0] is .SignOut { account } && account == B
+    // Nothing of B's is left to undo.
+    assert !s.inbox.can_undo()
+    // The last one goes to the sign-in screen.
+    s.requests = []
+    press(mut w, mut s, char('O'), ui.Mods { cmd: true, shift: true })
+    assert s.screen == .SignIn && s.accounts.is_empty() && s.inbox.is_empty() && s.cache_forget
+}
+
+test "adding an account keeps the list through cancelling and a refusal" {
+    let cmds = ui.Cmds<Msg>.new()
+    let s = one()
+    on(mut s, .AddAccount, mut cmds)
+    assert s.adding && s.screen == .Inbox && s.requests.len() == 1 && s.requests[0] is .SignIn
+    s.requests = []
+    let can = for c in commands(s) { if c.title == "Cancel adding account" { break c.can } } else { false }
+    assert can
+    on(mut s, .CancelAdd, mut cmds)
+    assert !s.adding && s.requests[0] is .CancelSignIn && s.inbox.len() == 2
+    apply_event(mut s, .AddFailed(""))
+    on(mut s, .AddAccount, mut cmds)
+    apply_event(mut s, .AddFailed("Sign-in timed out"))
+    assert !s.adding && s.alert == "Sign-in timed out" && s.screen == .Inbox && s.inbox.len() == 2
+}
+
+test "search results of two accounts go by date" {
+    let cmds = ui.Cmds<Msg>.new()
+    let s = both()
+    let w = scene()
+    press(mut w, mut s, char('/'), ui.Mods {})
+    on(mut s, .SearchInput("zzz"), mut cmds)
+    on(mut s, .SearchSubmit, mut cmds)
+    apply_event(mut s, .SearchPart { query: "zzz", page_token: "", found: [.Fetched(row("s1", A, 5, true)), .Fetched(row("s2", A, 1, true))] })
+    apply_event(mut s, .SearchPart { query: "zzz", page_token: "", found: [.Fetched(row("s1", B, 8, true))] })
+    let at = ""
+    for m in s.search.mails { at.push("${m.gmail_id} ") }
+    assert at == "s1@$B s1@$A s2@$A "
+}
+
+test "rows name the account only when there are two" {
+    let alone = one()
+    assert account_names(alone).is_empty() && account_name(alone, [], "m1@$A", 80).is_empty()
+    // The same mails with no accounts at all draw the same.
+    let bare = State { inbox: drain.inbox.Inbox.new([row("m1", "", 40, true), row("m2", "", 20, true)]), live: true }
+    let lone = one()
+    lone.syncing = false
+    assert drawn(move lone) == drawn(move bare)
+    let s = both()
+    assert account_names(s) == ["ada", "work"]
+    assert account_name(s, account_names(s), "m1@$B", 80) == "work" && account_name(s, account_names(s), "m1@$A", 80) == "ada"
+}
+
+test "a cache and an outbox of one account become the first of the accounts" {
+    let old = r#"{"more":true,"history":"42","account":"Ada@Gmail.com","labels":[{"id":"Label_1","name":"Home","bg":"","fg":""}],"mails":[{"gmail_id":"a1","from":"Ada","address":"a@example.org","subject":"S","preview":"P","sent_ms":1,"unread":true,"labels":["Label_1"]}]}"#
+    let .Some(saved) = drain.cache.decode(old, std.time.Timestamp { ns: 0 }, 0) else { assert false; return }
+    assert saved.accounts.len() == 1 && saved.accounts[0].address == A && saved.accounts[0].history == "42" && saved.accounts[0].more
+    assert saved.mails[0].gmail_id == "a1@$A" && saved.mails[0].labels == ["Label_1@$A"] && saved.labels[0].id == "Label_1@$A"
+    // Written back, it reads the same, with the ids told apart.
+    let text = drain.cache.encode(saved.mails, saved.more, saved.labels, saved.accounts)
+    assert text.contains("a1@$A") && !text.contains("\"account\":\"")
+    let .Some(again) = drain.cache.decode(text, std.time.Timestamp { ns: 0 }, 0) else { assert false; return }
+    assert again.mails[0].gmail_id == "a1@$A" && again.accounts[0].history == "42" && again.labels.len() == 1
+    let asks = drain.cache.resumes(again)
+    assert asks.len() == 1 && asks[0] is .Resume { account, history, mails, .. } && account == A && history == "42" && mails.len() == 1
+
+    let outbox = r#"{"entries":[{"account":"Ada@gmail.com","action":"archive","ids":["a1"]},{"account":"ada@work.example","action":"read","ids":["a1"]}]}"#
+    let .Some(entries) = drain.outbox.decode(outbox) else { assert false; return }
+    let s = State { inbox: drain.inbox.Inbox.new(saved.mails.clone()), live: true }
+    let restored: Vec<str> = []
+    // Before any account is known, everything stays as saved.
+    assert drain.outbox.encode(outbox_entries(mut s, entries, mut restored)) == drain.outbox.encode(entries)
+    apply_event(mut s, known([A, B]))
+    let written = outbox_entries(mut s, entries, mut restored)
+    assert s.inbox.unsaved_count() == 2
+    assert written.len() == 2 && written[0].account == A && written[0].ids == ["a1"] && written[1].account == B && written[1].ids == ["a1"]
+    // Queued once, however often it is written.
+    let _ = outbox_entries(mut s, written, mut restored)
+    assert s.inbox.unsaved_count() == 2
+
+    let later = r#"{"entries":[{"account":"Ada@gmail.com","message":"a1","due_ms":5}]}"#
+    let .Some(due) = drain.followup.decode(later) else { assert false; return }
+    apply_event(mut s, .Applied { account: A })
+    apply_event(mut s, .Applied { account: B })
+    s.followups = due
+    s.now_ms = 10
+    assert resurface_due(mut s)
+    assert s.inbox.next_change_of("") is .Some(c) && c.action == .Unlater && c.ids == ["a1@$A"]
+}

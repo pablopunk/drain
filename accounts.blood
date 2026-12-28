@@ -1,0 +1,653 @@
+/// Several Gmail accounts as one. Each has its own `drain.gmail.Client`, which knows nothing of the
+/// others; the `Hub` answers to the window as one provider would, and tells ids apart on the way:
+/// outside a client a message or label id is `<id>@<address>`, since Gmail reuses label ids, such
+/// as `Label_1`, from one account to the next.
+namespace drain.accounts
+
+// Ids
+
+/// `id` as the window knows it.
+pub fn join(id: str, address: str) -> str {
+    if id.is_empty() || address.is_empty() { id.clone() } else { "$id@$address" }
+}
+
+/// `id` as Gmail knows it.
+pub fn raw(id: str) -> str {
+    let at = id.find("@") catch { NotFound => return id.clone() }
+    id[0..at].clone()
+}
+
+/// The account `id` belongs to; empty for a bare one.
+pub fn account_of(id: str) -> str {
+    let at = id.find("@") catch { NotFound => return "" }
+    id[at + 1..].clone()
+}
+
+/// An address goes into keyring arguments and file names, so only a plain lower-case one is taken.
+pub fn valid_address(address: str) -> bool {
+    if address.len() > 254 { return false }
+    let at = address.find("@") catch { NotFound => return false }
+    if at == 0 || at + 1 == address.len() { return false }
+    for i in 0..address.len() {
+        if i == at { continue }
+        let c = address.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-'
+        if !plain && !(i < at && (c == '_' || c == '%' || c == '+')) { return false }
+    }
+    true
+}
+
+/// A mail with its ids as the window knows them.
+pub fn tagged(move mail: drain.inbox.Mail, address: str) -> drain.inbox.Mail {
+    let m = mail
+    m.gmail_id = join(m.gmail_id, address)
+    let labels: Vec<str> = []
+    for l in m.labels { labels.push(join(l, address)) }
+    m.labels = labels
+    m
+}
+
+/// A mail with its ids as its own client knows them.
+pub fn bare(move mail: drain.inbox.Mail) -> drain.inbox.Mail {
+    let m = mail
+    m.gmail_id = raw(m.gmail_id)
+    let labels: Vec<str> = []
+    for l in m.labels { labels.push(raw(l)) }
+    m.labels = labels
+    m
+}
+
+// Names
+
+priv fn local(address: str) -> str {
+    let at = address.find("@") catch { NotFound => return address.clone() }
+    address[0..at].clone()
+}
+
+/// The shortest thing that tells each account apart: what is before the `@` for Gmail and for
+/// accounts of one domain, else the domain without its ending.
+pub fn short_names(addresses: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for address in addresses {
+        let domain = account_of(address)
+        let same: u64 = 0
+        for other in addresses { if account_of(other) == domain { same += 1 } }
+        let dot = domain.find(".") catch { NotFound => domain.len() }
+        if domain == "gmail.com" || domain == "googlemail.com" || same > 1 { out.push(local(address)) }
+        else { out.push(domain[0..dot].clone()) }
+    }
+    // Two that would read alike are written whole.
+    let names: Vec<str> = []
+    for i in 0..out.len() {
+        let twice: u64 = 0
+        for other in out { if other == out[i] { twice += 1 } }
+        names.push(if twice > 1 { addresses[i].clone() } else { out[i].clone() })
+    }
+    names
+}
+
+// The saved accounts
+
+/// One saved sign-in: whose it is, and the keyring entry holding its token.
+@derive(std.Json)
+pub struct Entry {
+    /// Empty for the sign-in kept from before accounts, until Gmail says whose it is.
+    pub address: str
+    pub key: str
+}
+
+@derive(std.Json)
+priv struct File { accounts: Vec<Entry> }
+
+pub fn path(home: str, config: str) -> str {
+    let base = if config.is_empty() { std.path.join(home, ".config") } else { config.clone() }
+    std.path.join(base, "drain/accounts.json")
+}
+
+pub fn encode(entries: Vec<Entry>) -> str { std.json.encode(File { accounts: entries.clone() }) }
+
+/// None for anything that is not wholly a list of accounts, which must not be written over.
+pub fn decode(text: str) -> Option<Vec<Entry>> {
+    let file = std.json.decode<File>(text) catch { std.json.Bad { .. } => return .None }
+    let keys: Set<str> = Set.new()
+    let addresses: Set<str> = Set.new()
+    for e in file.accounts {
+        let first = e.key == drain.keyring.GMAIL
+        if !first && !(e.key.starts_with("gmail-") && valid_address(e.key[6..].clone())) { return .None }
+        if e.address.is_empty() { if !first { return .None } }
+        else if !valid_address(e.address) || !addresses.insert(e.address.clone()) { return .None }
+        if !keys.insert(e.key.clone()) { return .None }
+    }
+    .Some(file.accounts)
+}
+
+/// The keyring entry for a sign-in to `address`: the one it has, or a new one of its own.
+pub fn key_for(entries: Vec<Entry>, address: str) -> str {
+    for e in entries { if e.address == address { return e.key.clone() } }
+    "gmail-$address"
+}
+
+// The hub
+
+linear struct Slot {
+    /// Empty only while the first account is not named yet.
+    address: str
+    client: drain.gmail.Client
+    expired: bool = false
+    /// Gmail, or the saved list, has said whose it is.
+    named: bool = false
+}
+
+/// A search under way over several accounts.
+struct Searching {
+    query: str = ""
+    page_token: str = ""
+    waiting: Vec<str> = []
+    /// Each account with more, and its own token.
+    next: Vec<str> = []
+    why: Vec<str> = []
+    failed: Vec<str> = []
+    answered: u64 = 0
+}
+
+pub linear struct Hub {
+    priv home: str
+    priv path: str
+    priv slots: Vec<Slot>
+    /// The sign-in under way, if any.
+    priv adding: Vec<drain.gmail.Client>
+    /// Signed out, and still deleting their tokens.
+    priv leaving: Vec<drain.gmail.Client>
+    priv events: Vec<drain.mail.Event> = []
+    /// The saved list can't be read, so it is left as it is.
+    priv bad: bool = false
+    priv written: str = ""
+    priv search: Searching = Searching {}
+}
+
+pub fn Hub.new(home: str, config: str) -> Hub {
+    Hub {
+        home: home.clone(), path: path(home, config),
+        slots: Vec.new_linear<Slot>(), adding: Vec.new_linear<drain.gmail.Client>(), leaving: Vec.new_linear<drain.gmail.Client>()
+    }
+}
+
+/// Puts an account in with a client made elsewhere.
+pub fn Hub.attach(mut h: Hub, address: str, move client: drain.gmail.Client) {
+    h.slots.push_linear(Slot { address: address.clone(), client, named: !address.is_empty() })
+}
+
+/// Waits for a sign-in under way in a client made elsewhere.
+pub fn Hub.await_sign_in(mut h: Hub, move client: drain.gmail.Client) {
+    h.adding.push_linear(client)
+}
+
+priv fn find(h: Hub, address: str) -> Option<u64> {
+    for i in 0..h.slots.len() { if h.slots[i].address == address { return .Some(i) } }
+    .None
+}
+
+/// The account an id is of: a bare one is the only account's.
+priv fn slot_of(h: Hub, id: str) -> Option<u64> {
+    let address = account_of(id)
+    if address.is_empty() && h.slots.len() == 1 { return .Some(0) }
+    find(h, address)
+}
+
+priv fn working(h: Hub, except: u64) -> bool {
+    for i in 0..h.slots.len() { if i != except && !h.slots[i].expired { return true } }
+    false
+}
+
+priv fn saved_entries(h: Hub) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for i in 0..h.slots.len() {
+        let key = h.slots[i].client.key()
+        if h.slots[i].named { out.push(Entry { address: h.slots[i].address.clone(), key }) }
+        else if key == drain.keyring.GMAIL { out.push(Entry { address: "", key }) }
+    }
+    out
+}
+
+priv fn save_list(mut h: Hub) needs { std.sys.Fs, std.sys.Process } {
+    if h.bad { return }
+    let entries = saved_entries(h)
+    // A list of one account not named yet says nothing.
+    if entries.len() == 1 && entries[0].address.is_empty() { return }
+    let text = encode(entries)
+    if text == h.written || (entries.is_empty() && h.written.is_empty()) { return }
+    if (try drain.cache.save(h.path, text)).is_ok() { h.written = text }
+    else { h.events.push(.Warning("Couldn't save the list of accounts")) }
+}
+
+priv fn tell_accounts(mut h: Hub) {
+    let list: Vec<drain.mail.Account> = []
+    let complete = true
+    for i in 0..h.slots.len() {
+        if h.slots[i].address.is_empty() { complete = false; continue }
+        list.push(drain.mail.Account { address: h.slots[i].address.clone(), expired: h.slots[i].expired })
+    }
+    h.events.push(.Accounts { list, complete })
+}
+
+/// Takes slot `i` out, leaving the others in their order; its client goes with the leaving.
+priv fn drop_slot(mut h: Hub, i: u64) {
+    let old = std.mem.replace(mut h.slots, Vec.new_linear<Slot>())
+    let at: u64 = 0
+    old.drain_with { move slot =>
+        if at == i {
+            let Slot { client, .. } = move slot
+            h.leaving.push_linear(client)
+        } else {
+            h.slots.push_linear(slot)
+        }
+        at += 1
+    }
+}
+
+/// Signs slot `i` out: its token is deleted while it waits among the leaving.
+priv fn drop_account(mut h: Hub, i: u64) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let address = h.slots[i].address.clone()
+    h.slots[i].client.send(.SignOut {})
+    drop_slot(mut h, i)
+    answered(mut h, address, "")
+}
+
+priv fn start(mut h: Hub) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    if h.slots.is_empty() {
+        let text = std.sys.Fs.read_text(h.path) ?? ""
+        let entries: Vec<Entry> = []
+        if std.sys.Fs.exists(h.path) ?? false {
+            if decode(text) is .Some(found) {
+                entries = found
+                h.written = text
+            } else {
+                h.bad = true
+                h.events.push(.Warning("Couldn't read ${h.path}; it is left as it is"))
+            }
+        }
+        // Before there was a list, the one sign-in was under `gmail`.
+        if entries.is_empty() { entries.push(Entry { address: "", key: drain.keyring.GMAIL }) }
+        for e in entries {
+            let client = drain.gmail.Client.new(h.home)
+            client.use_key(e.key)
+            h.attach(e.address, move client)
+        }
+    }
+    tell_accounts(mut h)
+    for i in 0..h.slots.len() { h.slots[i].client.send(.Start) }
+}
+
+// Requests
+
+/// Queues a request; see `drain.mail`. Ids are the window's.
+pub fn Hub.send(mut h: Hub, move request: drain.mail.Request) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    match move request {
+        .Start => start(mut h)
+        .SignIn => sign_in(mut h)
+        .CancelSignIn => cancel_sign_in(mut h)
+        .SignOut { account } => sign_out(mut h, account)
+        .Load => {
+            for i in 0..h.slots.len() { if !h.slots[i].expired { h.slots[i].client.send(.Load) } }
+        }
+        .Resume { mails, more, history, account } => resume(mut h, move mails, more, history, account)
+        .Profile => {
+            for i in 0..h.slots.len() { if !h.slots[i].expired { h.slots[i].client.send(.Profile) } }
+        }
+        .Labels => {
+            for i in 0..h.slots.len() { if !h.slots[i].expired { h.slots[i].client.send(.Labels) } }
+        }
+        .Search { query, page_token, known } => search(mut h, query, page_token, move known)
+        .CancelSearch => {
+            h.search = Searching {}
+            for i in 0..h.slots.len() { h.slots[i].client.send(.CancelSearch) }
+        }
+        .ReadMessage(id) => {
+            if slot_of(h, id) is .Some(i) && !h.slots[i].expired { h.slots[i].client.send(.ReadMessage(raw(id))) }
+            else { h.events.push(.MessageFailed { id: id.clone(), why: sign_in_first(id) }) }
+        }
+        .Attachment { id, part, open } => {
+            if slot_of(h, id) is .Some(i) && !h.slots[i].expired { h.slots[i].client.send(.Attachment { id: raw(id), part, open }) }
+            else { h.events.push(.AttachmentNotice("Couldn't load attachment: ${sign_in_first(id)}")) }
+        }
+        .InlineImage { id, cid, part } => {
+            if slot_of(h, id) is .Some(i) && !h.slots[i].expired { h.slots[i].client.send(.InlineImage { id: raw(id), cid, part }) }
+            else { h.events.push(.InlineImage { id: id.clone(), cid: cid.clone(), value: "failed" }) }
+        }
+        .Apply(change) => apply(mut h, change)
+    }
+}
+
+priv fn sign_in_first(id: str) -> str {
+    let address = account_of(id)
+    if address.is_empty() { "sign in again" } else { "sign in to $address again" }
+}
+
+/// A change is one account's.
+priv fn apply(mut h: Hub, change: drain.mail.Change) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    if change.ids.is_empty() { return }
+    let id = change.ids[0].clone()
+    if slot_of(h, id) is .Some(i) && !h.slots[i].expired {
+        let ids: Vec<str> = []
+        for each in change.ids { ids.push(raw(each)) }
+        h.slots[i].client.send(.Apply(drain.mail.Change { action: change.action, ids }))
+    } else {
+        h.events.push(.ApplyFailed { why: sign_in_first(id), account: account_of(id) })
+    }
+}
+
+priv fn resume(mut h: Hub, move mails: Vec<drain.inbox.Mail>, more: bool, history: str, account: str) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let at = find(h, account)
+    // The cache from before the list says whose the first sign-in is.
+    if at is .None && find(h, "") is .Some(k) {
+        at = .Some(k)
+        h.slots[k].address = account.clone()
+    }
+    let .Some(i) = at else { return }
+    let bared: Vec<drain.inbox.Mail> = []
+    for m in move mails { bared.push(bare(move m)) }
+    let owner = if account.is_empty() { h.slots[i].address.clone() } else { account.clone() }
+    h.slots[i].client.send(.Resume { mails: bared, more, history: history.clone(), account: owner })
+}
+
+priv fn sign_in(mut h: Hub) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    if !h.adding.is_empty() { return }
+    // A list that can't be read can't take another account.
+    if h.bad && working(h, std.u64.MAX) {
+        h.events.push(.AddFailed("Couldn't read ${h.path}: fix or remove it first"))
+        return
+    }
+    let client = drain.gmail.Client.new(h.home)
+    client.signing_in(saved_entries(h), h.bad)
+    client.send(.SignIn)
+    h.await_sign_in(move client)
+}
+
+/// Stops the sign-in under way, saying why it did not happen.
+priv fn end_sign_in(mut h: Hub, why: str) {
+    let old = std.mem.replace(mut h.adding, Vec.new_linear<drain.gmail.Client>())
+    // Closed on the next poll.
+    old.drain_with { move c => h.leaving.push_linear(c) }
+    if working(h, std.u64.MAX) { h.events.push(.AddFailed(why.clone())) }
+    else { h.events.push(.SignInNeeded { why: why.clone() }) }
+}
+
+priv fn cancel_sign_in(mut h: Hub) needs { std.sys.Process, std.sys.Net } {
+    for i in 0..h.adding.len() { h.adding[i].send_cancel() }
+    end_sign_in(mut h, "")
+}
+
+priv fn sign_out(mut h: Hub, account: str) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let old = std.mem.replace(mut h.adding, Vec.new_linear<drain.gmail.Client>())
+    old.drain_with { move c =>
+        c.send_cancel()
+        h.leaving.push_linear(c)
+    }
+    let i: u64 = 0
+    while i < h.slots.len() {
+        if account.is_empty() || h.slots[i].address == account { drop_account(mut h, i) }
+        else { i += 1 }
+    }
+    if !working(h, std.u64.MAX) { alone(mut h, "Signed out", "") }
+    tell_accounts(mut h)
+    save_list(mut h)
+}
+
+/// No account works any more: the window goes to the sign-in screen, and nothing is held.
+priv fn alone(mut h: Hub, why: str, account: str) {
+    for i in 0..h.slots.len() { h.slots[i].client.forget_mail() }
+    h.events.push(.SignInNeeded { why: why.clone(), account: account.clone() })
+}
+
+// Search
+
+priv fn token_of(page_token: str, address: str) -> Option<str> {
+    for line in page_token.split("\n") {
+        let tab = line.find("\t") catch { NotFound => continue }
+        if line[0..tab] == address { return .Some(line[tab + 1..].clone()) }
+    }
+    .None
+}
+
+priv fn search(mut h: Hub, query: str, page_token: str, move known: Vec<str>) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    h.search = Searching { query: query.clone(), page_token: page_token.clone() }
+    for i in 0..h.slots.len() {
+        let address = h.slots[i].address.clone()
+        if h.slots[i].expired || address.is_empty() { continue }
+        let token = ""
+        if !page_token.is_empty() {
+            let .Some(own) = token_of(page_token, address) else { continue }
+            token = own
+        }
+        let own: Vec<str> = []
+        for id in known { if account_of(id) == address { own.push(raw(id)) } }
+        h.search.waiting.push(address)
+        h.slots[i].client.send(.Search { query: query.clone(), page_token: token, known: own })
+    }
+    if h.search.waiting.is_empty() {
+        h.events.push(.SearchFailed { query: query.clone(), page_token: page_token.clone(), why: "no account is ready" })
+    }
+}
+
+/// Takes one account's answer to the search, with `why` it failed or empty, and says the whole
+/// when all have answered.
+priv fn answered(mut h: Hub, address: str, why: str) {
+    if !h.search.waiting.contains(address) { return }
+    let left: Vec<str> = []
+    for a in h.search.waiting { if a != address { left.push(a.clone()) } }
+    h.search.waiting = left
+    if why.is_empty() { h.search.answered += 1 }
+    else {
+        h.search.failed.push(address.clone())
+        h.search.why.push(why.clone())
+    }
+    if !h.search.waiting.is_empty() { return }
+    let done = std.mem.replace(mut h.search, Searching {})
+    if done.answered == 0 && !done.failed.is_empty() {
+        h.events.push(.SearchFailed { query: done.query.clone(), page_token: done.page_token.clone(), why: done.why[0].clone() })
+        return
+    }
+    if !done.failed.is_empty() {
+        h.events.push(.Warning("Couldn't search ${std.text.join(done.failed, ", ")}: ${done.why[0]}"))
+    }
+    h.events.push(.SearchResults { query: done.query.clone(), page_token: done.page_token.clone(), mails: [], next_page_token: std.text.join(done.next, "\n") })
+}
+
+priv fn current(h: Hub, query: str, address: str) -> bool {
+    h.search.query == query && h.search.waiting.contains(address)
+}
+
+// Events
+
+/// Moves every account along and returns what finished since the last call.
+pub fn Hub.poll(mut h: Hub) -> Vec<drain.mail.Event> needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let changed = false
+    let i: u64 = 0
+    while i < h.slots.len() {
+        let events = h.slots[i].client.poll()
+        let now = h.slots[i].client.account()
+        let renamed = !now.is_empty() && (now != h.slots[i].address || !h.slots[i].named)
+        if renamed {
+            changed = true
+            h.slots[i].address = now.clone()
+            h.slots[i].named = true
+        }
+        for ev in move events { take(mut h, i, move ev) }
+        // The same account twice: the sign-in from before the list goes.
+        if renamed {
+            let k: u64 = 0
+            while k < h.slots.len() && (k == i || h.slots[k].address != now) { k += 1 }
+            if k < h.slots.len() {
+                let gone = if h.slots[i].client.key() == drain.keyring.GMAIL { i } else { k }
+                drop_account(mut h, gone)
+                i = 0
+                continue
+            }
+        }
+        i += 1
+    }
+    for k in 0..h.adding.len() {
+        let events = h.adding[k].poll()
+        for ev in move events {
+            match move ev {
+                .SignInNeeded { why, .. } => { end_sign_in(mut h, why); break }
+                .SignedIn { account } => { merge(mut h, account); changed = true; break }
+                .Progress(text) => h.events.push(.Progress(text))
+                .Warning(text) => h.events.push(.Warning(text))
+                _ => {}
+            }
+        }
+        break
+    }
+    finish_leaving(mut h)
+    if changed {
+        // After what was said under the old name, and before anything under the new one.
+        order_accounts(mut h)
+        save_list(mut h)
+    }
+    std.mem.take(mut h.events)
+}
+
+/// Says the accounts changed, ahead of a sign-in's `SignedIn`.
+priv fn order_accounts(mut h: Hub) {
+    let events = std.mem.take(mut h.events)
+    let held: Vec<drain.mail.Event> = []
+    for ev in move events {
+        if ev is .SignedIn { .. } { held.push(move ev) } else { h.events.push(move ev) }
+    }
+    tell_accounts(mut h)
+    for ev in move held { h.events.push(move ev) }
+}
+
+priv fn finish_leaving(mut h: Hub) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    if h.leaving.is_empty() { return }
+    let old = std.mem.replace(mut h.leaving, Vec.new_linear<drain.gmail.Client>())
+    old.drain_with { move client =>
+        let c = client
+        if c.storing() { let _ = c.poll() }
+        if c.storing() { h.leaving.push_linear(c) } else { c.close() }
+    }
+}
+
+/// The sign-in under way went through, for `address`.
+priv fn merge(mut h: Hub, address: str) {
+    let old = std.mem.replace(mut h.adding, Vec.new_linear<drain.gmail.Client>())
+    let taken: Vec<drain.gmail.Client> = Vec.new_linear<drain.gmail.Client>()
+    old.drain_with { move c => taken.push_linear(c) }
+    // With the only account expired, another one takes its place.
+    if h.slots.len() == 1 && h.slots[0].expired && h.slots[0].address != address {
+        drop_slot(mut h, 0)
+    }
+    taken.drain_with { move fresh =>
+        let c = fresh
+        if find(h, address) is .Some(i) {
+            h.slots[i].client.adopt(c)
+            h.slots[i].expired = false
+            h.leaving.push_linear(c)
+        } else {
+            h.slots.push_linear(Slot { address: address.clone(), client: c, named: true })
+        }
+    }
+    h.events.push(.SignedIn { account: address.clone() })
+}
+
+priv fn tag_mails(move mails: Vec<drain.inbox.Mail>, address: str) -> Vec<drain.inbox.Mail> {
+    let out: Vec<drain.inbox.Mail> = []
+    for m in move mails { out.push(tagged(move m, address)) }
+    out
+}
+
+/// One account's event, as the window hears it.
+priv fn take(mut h: Hub, i: u64, move ev: drain.mail.Event) {
+    let address = h.slots[i].address.clone()
+    match move ev {
+        .SignInNeeded { why, .. } => {
+            h.slots[i].expired = true
+            answered(mut h, address, "sign in again")
+            if working(h, i) {
+                h.events.push(.SignInNeeded { why, account: address.clone(), alone: false })
+                tell_accounts(mut h)
+            } else {
+                alone(mut h, why, address)
+            }
+        }
+        .SignedIn { .. } => h.events.push(.SignedIn { account: address })
+        .Incomplete { .. } => h.events.push(.Incomplete { account: address })
+        .Loaded { mails, more, .. } => h.events.push(.Loaded { mails: tag_mails(move mails, address), more, account: address })
+        .LoadFailed { why, .. } => h.events.push(.LoadFailed { why, account: address })
+        .Older { mails, more, .. } => h.events.push(.Older { mails: tag_mails(move mails, address), more, account: address })
+        .Unchanged { .. } => h.events.push(.Unchanged { account: address })
+        .Synced { history, .. } => h.events.push(.Synced { history, account: address })
+        .OtherAccount { account } => h.events.push(.OtherAccount { account })
+        .SearchPart { query, found, .. } => {
+            if current(h, query, address) {
+                let out: Vec<drain.mail.Found> = []
+                for f in move found {
+                    match move f {
+                        .Fetched(m) => out.push(.Fetched(tagged(move m, address)))
+                        .Known(id) => out.push(.Known(join(id, address)))
+                    }
+                }
+                h.events.push(.SearchPart { query, page_token: h.search.page_token.clone(), found: out })
+            }
+        }
+        .SearchResults { query, next_page_token, .. } => {
+            if current(h, query, address) {
+                if !next_page_token.is_empty() { h.search.next.push("$address\t$next_page_token") }
+                answered(mut h, address, "")
+            }
+        }
+        .SearchFailed { query, why, .. } => {
+            if current(h, query, address) { answered(mut h, address, if why.is_empty() { "failed" } else { why.clone() }) }
+        }
+        .Applied { .. } => h.events.push(.Applied { account: address })
+        .ApplyFailed { why, .. } => h.events.push(.ApplyFailed { why, account: address })
+        .Message(m) => {
+            let full = m
+            full.id = join(full.id, address)
+            h.events.push(.Message(full))
+        }
+        .MessageFailed { id, why } => h.events.push(.MessageFailed { id: join(id, address), why })
+        .InlineImage { id, cid, value } => h.events.push(.InlineImage { id: join(id, address), cid, value })
+        .Labels { labels, .. } => {
+            let out = labels
+            for k in 0..out.len() { out[k].id = join(out[k].id, address) }
+            h.events.push(.Labels { labels: out, account: address })
+        }
+        .Progress(text) => h.events.push(.Progress(text))
+        .AttachmentNotice(text) => h.events.push(.AttachmentNotice(text))
+        .Warning(text) => h.events.push(.Warning(text))
+        .Accounts { .. } | .AddFailed(_) => {}
+    }
+}
+
+/// Whether there is anything to poll for.
+pub fn Hub.busy(h: Hub) -> bool {
+    if !h.events.is_empty() || !h.leaving.is_empty() { return true }
+    for i in 0..h.adding.len() { if h.adding[i].busy() { return true } }
+    h.loading()
+}
+
+/// Whether an account has work under way; a sign-in waiting on the browser does not count.
+pub fn Hub.loading(h: Hub) -> bool {
+    for i in 0..h.slots.len() { if h.slots[i].client.busy() { return true } }
+    false
+}
+
+/// Whether a saved sign-in is being written or deleted, which closing must not cut short.
+pub fn Hub.storing(h: Hub) -> bool {
+    for i in 0..h.slots.len() { if h.slots[i].client.storing() { return true } }
+    for i in 0..h.adding.len() { if h.adding[i].storing() { return true } }
+    for i in 0..h.leaving.len() { if h.leaving[i].storing() { return true } }
+    false
+}
+
+pub fn Hub.close(move h: Hub) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    let Hub { slots, adding, leaving, .. } = move h
+    slots.drain_with { move slot =>
+        let Slot { client, .. } = move slot
+        client.close()
+    }
+    adding.drain_with { move c => c.close() }
+    leaving.drain_with { move c => c.close() }
+}

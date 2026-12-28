@@ -52,6 +52,10 @@ pub enum Msg {
     AttachmentNext, AttachmentAt(u64), AttachmentOpen, AttachmentSave
     Ai(drain.ai.Msg)
     SignIn, CancelSignIn, SignOut, TrySample, LeaveSample, Reload, RefreshInbox, RetrySave
+    /// Another Gmail account into the same inbox, and calling that off.
+    AddAccount, CancelAdd
+    /// The account at that place in `State.accounts`.
+    SignInAgain(u64), SignOutOf(u64)
     // The mouse. Rows are positions in the list.
     OpenAt(u64), ToggleAt(u64), RangeTo(u64)
     /// A press on a checkbox, and the drag from it over other rows.
@@ -86,6 +90,23 @@ pub enum Screen {
     /// Waiting for Google in the browser.
     SigningIn
     Loading
+}
+
+/// One signed-in account, as far as the window is concerned.
+pub struct Account {
+    pub address: str
+    /// Where its history continues from, to be cached.
+    pub history: str = ""
+    pub more: bool = false
+    /// Its mail is being fetched.
+    pub syncing: bool = false
+    pub failed: bool = false
+    /// The list being fetched is missing some messages.
+    pub partial: bool = false
+    /// Its sign-in is no good any more.
+    pub expired: bool = false
+    /// Its mail has been in the list, so what is new from now on waits behind the row.
+    pub loaded: bool = false
 }
 
 pub struct State {
@@ -156,13 +177,15 @@ pub struct State {
     pub labels: Vec<drain.labels.Label> = []
     /// The provider's inbox holds more than what was loaded.
     pub more: bool = false
-    /// Where the provider's history continues from, and whose it is, to be cached.
-    pub history: str = ""
-    pub history_account: str = ""
+    /// The accounts signed in; the inbox holds the mail of them all.
+    pub accounts: Vec<Account> = []
+    /// Another account is being signed in to.
+    pub adding: bool = false
     /// A change is on its way to the provider; the next one waits for the answer.
     pub saving: bool = false
+    /// Whose change that is.
+    pub save_account: str = ""
     pub save_error: str = ""
-    pub account: str = ""
     pub followups: Vec<drain.followup.Entry> = []
     pub followups_dirty: bool = false
     pub followups_available: bool = true
@@ -196,9 +219,13 @@ pub fn has_news(s: State) -> bool { !s.inbox.incoming.is_empty() || s.sync_faile
 
 /// Opens on the cached inbox, with no loading screen, while the sync runs.
 pub fn show_cached(mut s: State, move saved: drain.cache.Saved) {
-    let drain.cache.Saved { mails, more, labels, history, account } = move saved
-    s.history = history
-    s.history_account = account
+    let drain.cache.Saved { mails, more, labels, accounts } = move saved
+    let known: Vec<Account> = []
+    for a in accounts {
+        let held = for m in mails { if drain.accounts.account_of(m.gmail_id) == a.address { break true } } else { false }
+        known.push(Account { address: a.address.clone(), history: a.history.clone(), more: a.more, syncing: true, loaded: held || !a.history.is_empty() })
+    }
+    s.accounts = known
     s.ai.labels = labels.clone()
     s.labels = labels
     s.inbox = drain.inbox.Inbox.new(move mails)
@@ -340,11 +367,95 @@ priv fn clamp_scroll(mut s: State) {
     s.scroll = std.num.min(std.num.max(s.scroll, 0.0), scroll_max(s.inbox.visible().len(), view_h(s)))
 }
 
+/// Whether rows say whose each mail is.
+pub fn several(s: State) -> bool { s.accounts.len() > 1 }
+
+/// The accounts whose changes can't be saved now.
+pub fn blocked(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in s.accounts { if a.expired { out.push(a.address.clone()) } }
+    out
+}
+
+/// The changes that can be saved and are not yet.
+pub fn sendable(s: State) -> u64 {
+    let n = s.inbox.unsaved_count()
+    for a in blocked(s) { n -= std.num.min(s.inbox.unsaved_of(a), n) }
+    n
+}
+
+/// The account a mail is of: what its id says, else the only one there is.
+pub fn owner(s: State, id: str) -> str {
+    let said = drain.accounts.account_of(id)
+    if !said.is_empty() || s.accounts.len() != 1 { said } else { s.accounts[0].address.clone() }
+}
+
+/// The place of `address` among the accounts, which it joins if new.
+priv fn account_at(mut s: State, address: str) -> u64 {
+    for i in 0..s.accounts.len() { if s.accounts[i].address == address { return i } }
+    s.accounts.push(Account { address: address.clone() })
+    s.accounts.len() - 1
+}
+
+/// What the list says of the sync and of more mail is what its accounts say together.
+priv fn sum_accounts(mut s: State) {
+    if s.accounts.is_empty() { return }
+    s.syncing = for a in s.accounts { if a.syncing { break true } } else { false }
+    s.sync_failed = for a in s.accounts { if a.failed { break true } } else { false }
+    s.partial = for a in s.accounts { if a.partial { break true } } else { false }
+    s.more = for a in s.accounts { if a.more { break true } } else { false }
+}
+
+/// Keeps only the accounts not at `address`.
+priv fn forget_account(mut s: State, address: str) {
+    let kept: Vec<Account> = []
+    for a in s.accounts { if a.address != address { kept.push(a.clone()) } }
+    s.accounts = kept
+}
+
+/// Takes one account's mails, labels, search results and selection off the screen.
+priv fn drop_account(mut s: State, address: str) {
+    let open: str = if s.inbox.current() is .Some(m) { m.gmail_id.clone() } else { "" }
+    s.inbox.drop_account(address)
+    if drain.accounts.account_of(open) == address { s.reading = false }
+    let labels: Vec<drain.labels.Label> = []
+    for l in s.labels { if drain.accounts.account_of(l.id) != address { labels.push(l.clone()) } }
+    s.ai.labels = labels.clone()
+    s.labels = labels
+    drop_results(mut s, address)
+    forget_account(mut s, address)
+    s.paint = .None
+    s.cache_stale = true
+    sum_accounts(mut s)
+    clamp_scroll(mut s)
+}
+
+/// The accounts the provider says are signed in.
+priv fn take_accounts(mut s: State, list: Vec<drain.mail.Account>, complete: bool) {
+    if complete {
+        let gone: Vec<str> = []
+        for a in s.accounts {
+            let kept = for b in list { if b.address == a.address { break true } } else { false }
+            if !kept { gone.push(a.address.clone()) }
+        }
+        for address in gone { drop_account(mut s, address) }
+    }
+    for b in list {
+        let known = s.accounts.len()
+        let i = account_at(mut s, b.address)
+        s.accounts[i].expired = b.expired
+        if i == known { s.accounts[i].syncing = !b.expired }
+        if b.expired { s.accounts[i].syncing = false }
+    }
+    sum_accounts(mut s)
+}
+
 /// What to hand the provider now: the pending requests, then the oldest unconfirmed change.
 pub fn outgoing(mut s: State) -> Vec<drain.mail.Request> {
     let out = std.mem.take(mut s.requests)
     if s.demo && s.live { return [] }
-    if !s.saving && s.save_error.is_empty() && s.inbox.next_change() is .Some(change) {
+    if !s.saving && s.save_error.is_empty() && s.inbox.next_change_except(blocked(s)) is .Some(change) {
+        s.save_account = drain.inbox.change_account(change)
         out.push(.Apply(change.clone()))
         s.saving = true
     }
@@ -365,93 +476,202 @@ pub fn apply_event(mut s: State, move ev: drain.mail.Event) {
 
 priv fn take_event(mut s: State, move ev: drain.mail.Event) {
     match move ev {
-        .SignInNeeded(why) => {
-            leave_inbox(mut s, .SignIn)
-            s.cache_forget = true
-            s.alert = why
+        .SignInNeeded { why, account, alone } => {
+            if alone {
+                leave_inbox(mut s, .SignIn)
+                s.accounts = []
+                s.adding = false
+                s.cache_forget = true
+                s.alert = why
+            } else {
+                let i = account_at(mut s, account)
+                s.accounts[i].expired = true
+                s.accounts[i].syncing = false
+                s.accounts[i].failed = false
+                s.accounts[i].partial = false
+                if s.save_account == account {
+                    s.saving = false
+                    s.save_error = ""
+                }
+                s.alert = "$account needs signing in again"
+                sum_accounts(mut s)
+            }
         }
-        .SignedIn => {
+        .SignedIn { account } => {
             // With the cached inbox on screen there is nothing to wait for.
             if s.screen != .Inbox {
                 s.screen = .Loading
                 s.status = "Loading inbox…"
             }
+            if account.is_empty() { return }
+            let known = s.accounts.len()
+            let i = account_at(mut s, account)
+            let again = s.accounts[i].expired
+            s.accounts[i].expired = false
+            s.accounts[i].failed = false
+            s.accounts[i].syncing = true
+            if s.adding {
+                s.adding = false
+                s.status = ""
+                s.alert = if again { "Signed in to $account again" } else if i == known || !s.accounts[i].loaded { "Added $account" } else { "$account is already here" }
+            } else if again {
+                s.alert = ""
+            }
+            sum_accounts(mut s)
+        }
+        .Accounts { list, complete } => take_accounts(mut s, list, complete)
+        .AddFailed(why) => {
+            s.adding = false
+            s.status = ""
+            s.alert = why
         }
         .SearchResults { query, page_token, mails, next_page_token } => search_received(mut s, query, page_token, move mails, next_page_token)
         .SearchPart { query, page_token, found } => search_part(mut s, query, page_token, move found)
         .SearchFailed { query, page_token, why } => search_failed(mut s, query, page_token, why)
-        .Incomplete => s.partial = true
+        .Incomplete { account } => {
+            if account.is_empty() { s.partial = true }
+            else {
+                let i = account_at(mut s, account)
+                s.accounts[i].partial = true
+                sum_accounts(mut s)
+            }
+        }
         .Progress(text) => s.status = text
-        .Loaded { mails, more } => {
+        .Loaded { mails, more, account } => {
+            let first = false
+            let partial = s.partial
+            if !account.is_empty() {
+                // A cache too old to say whose it was: what it put up gives way to this list.
+                let bare = for m in s.inbox.mails { if drain.accounts.account_of(m.gmail_id).is_empty() { break true } } else { false }
+                if bare && !several(s) && !mails.is_empty() && drain.accounts.account_of(mails[0].gmail_id) == account {
+                    s.inbox.drop_account("")
+                }
+                let i = account_at(mut s, account)
+                first = !s.accounts[i].loaded
+                partial = s.accounts[i].partial
+            }
             if s.screen == .Inbox || s.inbox.unsaved_count() > 0 {
                 if s.screen != .Inbox { s.screen = .Inbox }
-                take_sync(mut s, move mails)
+                // An account's first mail goes where its date puts it, not behind the row.
+                if first && several(s) { take_first(mut s, move mails) }
+                else { take_sync(mut s, account, move mails, partial) }
             } else {
+                let labels = s.labels.clone()
                 leave_inbox(mut s, .Inbox)
+                s.ai.labels = labels.clone()
+                s.labels = labels
                 s.inbox = drain.inbox.Inbox.new(move mails)
             }
-            s.more = more
-            s.syncing = false
-            s.sync_failed = false
-            s.partial = false
+            if account.is_empty() {
+                s.more = more
+                s.syncing = false
+                s.sync_failed = false
+                s.partial = false
+            } else {
+                let i = account_at(mut s, account)
+                s.accounts[i].loaded = true
+                s.accounts[i].more = more
+                s.accounts[i].syncing = false
+                s.accounts[i].failed = false
+                s.accounts[i].partial = false
+                sum_accounts(mut s)
+            }
             s.cache_stale = true
         }
-        .Older { mails, more } => {
+        .Older { mails, more, account } => {
             take_older(mut s, move mails)
-            s.more = more
-            s.syncing = false
-            s.sync_failed = false
+            if account.is_empty() {
+                s.more = more
+                s.syncing = false
+                s.sync_failed = false
+            } else {
+                let i = account_at(mut s, account)
+                s.accounts[i].loaded = true
+                s.accounts[i].more = more
+                s.accounts[i].syncing = false
+                s.accounts[i].failed = false
+                sum_accounts(mut s)
+            }
             s.cache_stale = true
         }
-        .Unchanged => {
-            s.syncing = false
-            s.sync_failed = false
+        .Unchanged { account } => {
+            if account.is_empty() {
+                s.syncing = false
+                s.sync_failed = false
+            } else {
+                let i = account_at(mut s, account)
+                s.accounts[i].loaded = true
+                s.accounts[i].syncing = false
+                s.accounts[i].failed = false
+                sum_accounts(mut s)
+            }
         }
         .Synced { history, account } => {
-            s.history = history.clone()
-            s.history_account = account.clone()
+            if !account.is_empty() {
+                let i = account_at(mut s, account)
+                s.accounts[i].history = history.clone()
+            }
             s.cache_stale = true
         }
-        .OtherAccount => {
-            leave_inbox(mut s, .Loading)
-            s.status = "Loading inbox…"
-            s.cache_forget = true
+        .OtherAccount { account } => {
+            if several(s) && !account.is_empty() {
+                drop_account(mut s, account)
+            } else {
+                leave_inbox(mut s, .Loading)
+                s.accounts = []
+                s.status = "Loading inbox…"
+                s.cache_forget = true
+            }
         }
-        .LoadFailed(why) => {
+        .LoadFailed { why, account } => {
+            let who = if several(s) && !account.is_empty() { " $account" } else { "" }
+            if !account.is_empty() {
+                let i = account_at(mut s, account)
+                s.accounts[i].syncing = false
+                s.accounts[i].failed = true
+                s.accounts[i].partial = false
+                sum_accounts(mut s)
+            }
             if s.screen == .Inbox {
-                s.syncing = false
-                s.sync_failed = true
-                s.partial = false
-                s.alert = "Couldn't sync: $why"
+                if account.is_empty() {
+                    s.syncing = false
+                    s.sync_failed = true
+                    s.partial = false
+                }
+                s.alert = "Couldn't sync$who: $why"
                 return
             }
+            s.alert = "Couldn't load the inbox$who: $why"
+            // Another account may still bring its mail.
+            if several(s) && s.syncing { return }
             s.screen = .Loading
             s.load_failed = true
             s.status = ""
-            s.alert = "Couldn't load the inbox: $why"
         }
-        .Applied => {
-            if s.inbox.next_change() is .Some(change) {
-                if !s.account.is_empty() {
-                    for id in change.ids {
-                        if change.action == .Later {
-                            s.followups = drain.followup.set(s.followups, s.account, id, s.now_ms + 86_400_000)
-                            s.followups_dirty = true
-                        } else if change.action == .Unlater || change.action == .Archive {
-                            s.followups = drain.followup.remove(s.followups, s.account, id)
-                            s.followups_dirty = true
-                        }
+        .Applied { account } => {
+            if s.inbox.next_change_of(account) is .Some(change) {
+                for id in change.ids {
+                    let whose = owner(s, id)
+                    if whose.is_empty() { continue }
+                    let message = drain.accounts.raw(id)
+                    if change.action == .Later {
+                        s.followups = drain.followup.set(s.followups, whose, message, s.now_ms + 86_400_000)
+                        s.followups_dirty = true
+                    } else if change.action == .Unlater || change.action == .Archive {
+                        s.followups = drain.followup.remove(s.followups, whose, message)
+                        s.followups_dirty = true
                     }
                 }
             }
-            s.inbox.saved()
+            s.inbox.saved_of(account)
             s.saving = false
         }
-        .ApplyFailed(why) => {
+        .ApplyFailed { why, account } => {
             // Restarting would hide that the change was lost.
             if s.update.restart { s.update.restart = false; s.update.said = "" }
             s.saving = false
-            s.save_error = why.clone()
+            s.save_account = account.clone()
+            s.save_error = if several(s) && !account.is_empty() { "$account: $why" } else { why.clone() }
         }
         .Message(m) => {
             if s.reader_id == m.id {
@@ -464,20 +684,35 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
         .MessageFailed { id, why } => { if s.reader_id == id { s.reader_error = why } }
         .AttachmentNotice(notice) => s.alert = notice
         .InlineImage { id, cid, value } => drain.images.keep(mut s.pictures, id, "cid:$cid", value)
-        .Labels(labels) => {
-            s.ai.labels = labels.clone()
-            s.labels = labels
+        .Labels { labels, account } => {
+            let all: Vec<drain.labels.Label> = []
+            if !account.is_empty() {
+                for l in s.labels { if drain.accounts.account_of(l.id) != account { all.push(l.clone()) } }
+            }
+            for l in labels { all.push(l.clone()) }
+            s.ai.labels = all.clone()
+            s.labels = all
             s.cache_stale = true
         }
         .Warning(text) => s.alert = text
     }
 }
 
+/// An added account's first mail, among the rest: the cursor stays on its mail, and on its line.
+priv fn take_first(mut s: State, move mails: Vec<drain.inbox.Mail>) {
+    let line = s.inbox.position(s.inbox.cursor).to_f32() * ROW_H - s.scroll
+    s.inbox.join_account(move mails)
+    s.paint = .None
+    let _ = refilter(mut s)
+    s.scroll = s.inbox.position(s.inbox.cursor).to_f32() * ROW_H - line
+    clamp_scroll(mut s)
+}
+
 /// A newer list over the one on screen: the cursor stays on its mail, and on its line.
-priv fn take_sync(mut s: State, move mails: Vec<drain.inbox.Mail>) {
+priv fn take_sync(mut s: State, account: str, move mails: Vec<drain.inbox.Mail>, partial: bool) {
     let open: u64 = if s.inbox.current() is .Some(m) { m.id } else { 0 }
     let line = s.inbox.position(s.inbox.cursor).to_f32() * ROW_H - s.scroll
-    s.inbox.sync(mails, s.partial)
+    s.inbox.sync_account(account, mails, partial)
     s.paint = .None
     let now: u64 = if s.inbox.current() is .Some(m) { m.id } else { 0 }
     if now != open { s.reading = false }
@@ -507,8 +742,6 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.palette = false
     s.search = Search {}
     s.more = false
-    s.history = ""
-    s.history_account = ""
     s.saving = false
     s.save_error = ""
     s.load_failed = false
@@ -522,6 +755,20 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.sync_failed = false
     s.partial = false
     s.ai.dismiss()
+}
+
+/// Signs out of the only account, or of every one left, to the sign-in screen.
+priv fn sign_out_all(mut s: State) {
+    if s.inbox.unsaved_count() > 0 {
+        s.alert = "Still saving: try again in a moment"
+        return
+    }
+    leave_inbox(mut s, .SignIn)
+    s.accounts = []
+    s.adding = false
+    s.cache_forget = true
+    s.alert = ""
+    s.requests.push(.SignOut {})
 }
 
 priv fn count(n: u64, one: str) -> str {
@@ -703,14 +950,44 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SignOut => {
             if !s.live || s.screen == .SignIn { return }
-            if s.inbox.unsaved_count() > 0 {
-                s.alert = "Still saving: try again in a moment"
+            // With several, the palette says which.
+            if several(s) {
+                open_palette(mut s, mut cmds)
+                s.query = "Sign out"
                 return
             }
-            leave_inbox(mut s, .SignIn)
-            s.cache_forget = true
+            sign_out_all(mut s)
+        }
+        .SignOutOf(i) => {
+            if !s.live || s.screen == .SignIn || i >= s.accounts.len() { return }
+            if s.accounts.len() == 1 { sign_out_all(mut s); return }
+            let address = s.accounts[i].address.clone()
+            if s.inbox.unsaved_of(address) > 0 {
+                s.alert = if s.accounts[i].expired { "Sign in to $address again: its changes aren't saved yet" } else { "Still saving: try again in a moment" }
+                return
+            }
+            let others = for a in s.accounts { if a.address != address && !a.expired { break true } } else { false }
+            drop_account(mut s, address)
+            s.alert = "Signed out of $address"
+            s.requests.push(.SignOut { account: address })
+            if !others {
+                leave_inbox(mut s, .SignIn)
+                s.accounts = []
+                s.cache_forget = true
+            }
+        }
+        .AddAccount | .SignInAgain(_) => {
+            if !s.live || s.demo || s.screen != .Inbox || s.adding { return }
+            s.adding = true
             s.alert = ""
-            s.requests.push(.SignOut)
+            s.status = ""
+            s.requests.push(.SignIn)
+        }
+        .CancelAdd => {
+            if !s.adding { return }
+            s.adding = false
+            s.status = ""
+            s.requests.push(.CancelSignIn)
         }
         .Reload => {
             if s.screen == .Loading && s.load_failed { reload(mut s) }
@@ -1032,6 +1309,14 @@ priv fn reload(mut s: State) {
     }
     leave_inbox(mut s, .Loading)
     s.alert = ""
+    ask_load(mut s)
+}
+
+priv fn ask_load(mut s: State) {
+    for a in mut s.accounts {
+        a.syncing = !a.expired
+        a.failed = false
+    }
     s.requests.push(.Load)
 }
 
@@ -1076,7 +1361,7 @@ priv fn act(mut s: State, msg: Msg) {
             if s.inbox.is_empty() { s.reading = false }
         }
         .Later => {
-            if s.live && !s.demo && (!s.followups_available || s.account.is_empty()) {
+            if s.live && !s.demo && (!s.followups_available || s.accounts.is_empty()) {
                 s.alert = "Later schedule unavailable; wait for the account or check its schedule file"
                 return
             }
@@ -1284,6 +1569,8 @@ priv fn footer_area(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32) {
         s.alert.clone()
     } else if said {
         s.update.said.clone()
+    } else if s.adding {
+        if s.status.is_empty() { "Adding an account: finish in your browser" } else { s.status.clone() }
     } else if s.screen == .Inbox && s.inbox.can_undo() && !s.note.is_empty() {
         s.note.clone()
     } else if s.screen == .Inbox && s.syncing {
@@ -1467,6 +1754,7 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
     let tag_bg = ui.Color.over_srgb(p.bg, p.muted, 0.14)
     let quiet_tile = v.style(ui.Style { bg: .Some(tag_bg), radius: std.num.min(5.0, s.radius) })
     let quiet_tag = v.style(ui.Style { color: .Some(drain.theme.readable(p.muted, tag_bg)), font: ui.Font.sized(11.0, FACE_MONO_BOLD) })
+    let names = account_names(s)
     v.row("body", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
       v.stack("layers", ui.Box { w: .Fixed(list_w), h: .Fixed(h) }) { mut v =>
         drain.anim.highlight(mut v, s, list_w, h)
@@ -1509,6 +1797,8 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                             for k in 0..std.num.min(tags.len(), ROW_TAGS) { taken += std.num.min(tags[k].len(), 18) + 5 }
                             if m.later { taken += 16 }
                             if tags.len() > ROW_TAGS { taken += 4 }
+                            let whose = account_name(s, names, m.gmail_id, cols)
+                            if !whose.is_empty() { taken += whose.len() + 1 }
                             let free = if cols > taken { cols - taken } else { 0 }
                             // The `Later` label has its own tag.
                             let mine: Vec<u64> = []
@@ -1536,14 +1826,17 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
                             if m.later {
                                 v.row("later", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: quiet_tile }) { mut v =>
                                     let due = "later"
+                                    let mine = owner(s, m.gmail_id)
+                                    let message = drain.accounts.raw(m.gmail_id)
                                     for entry in s.followups {
-                                        if entry.account == s.account && entry.message == m.gmail_id {
+                                        if entry.account == mine && entry.message == message {
                                             due = if entry.due_ms <= s.now_ms { "due now" } else { "due in ${(entry.due_ms - s.now_ms + 3_599_999) / 3_600_000}h" }
                                         }
                                     }
                                     v.text("text", due, quiet_tag)
                                 }
                             }
+                            if !whose.is_empty() { v.text("account", whose, muted) }
                             v.text("when", m.when, muted)
                         }
                         v.text("subject", fit(m.subject, cols), if m.unread { strong } else { text })
@@ -1560,6 +1853,23 @@ priv fn list(s: State, acts: Vec<Action>, mut v: ui.View<Msg>, w: f32, h: f32) {
         scrollbar(s, acts, mut v, h, max, scroll)
     }
     on_pointer(s, acts, mut v, .ScrollBy(0.0), { move e => wheel(e) })
+}
+
+/// The short name of each account, when there are several.
+pub fn account_names(s: State) -> Vec<str> {
+    if !several(s) { return [] }
+    let addresses: Vec<str> = []
+    for a in s.accounts { addresses.push(a.address.clone()) }
+    drain.accounts.short_names(addresses)
+}
+
+/// What a row `cols` cells wide calls the account of `id`; empty with one account.
+pub fn account_name(s: State, names: Vec<str>, id: str, cols: u64) -> str {
+    let address = drain.accounts.account_of(id)
+    for i in 0..names.len() {
+        if i < s.accounts.len() && s.accounts[i].address == address { return fit(names[i], std.num.min(12, std.num.max(cols / 6, 3))) }
+    }
+    ""
 }
 
 /// A Gmail label, in its Gmail colors or else the theme's quiet ones.
@@ -1684,6 +1994,7 @@ pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
         v.row("meta", ui.Box { gap: 10.0 }) { mut v =>
             v.text("from", m.from, strong)
             v.space()
+            if several(s) { v.text("account", drain.accounts.account_of(m.gmail_id), muted) }
             v.text("when", m.when, muted)
         }
         if s.reader_message is .Some(full) {
@@ -1989,6 +2300,6 @@ pub fn refresh_inbox(mut s: State) -> bool {
     s.sync_failed = false
     s.syncing = true
     s.alert = ""
-    s.requests.push(.Load)
+    ask_load(mut s)
     true
 }
