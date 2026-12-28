@@ -7,10 +7,11 @@
 #define DT_MAX_HEADER 3000000
 
 /* An expression, run first: a mail made wider than the page is made smaller until it fits, as far
- * as its words stay readable. Addresses and the like are broken
- * first; other words never are. */
+ * as its words stay readable. Addresses and the like are broken first; other words never are.
+ * Older WebKits (macOS 15's) give the rectangles of what is made smaller as if it were not:
+ * `drainScale` is what to multiply them by. */
 static const char *const DT_FIT =
-"(function () { try {\n"
+"(function () { globalThis.drainScale = 1; try {\n"
 "  var root = Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(document);\n"
 "  var body = Document.prototype.querySelector.call(document, 'body');\n"
 "  var wide = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollWidth').get;\n"
@@ -25,6 +26,13 @@ static const char *const DT_FIT =
 "    if (w <= 682 || w > 1700) break;\n"
 "    zoom = Math.max(0.4, zoom * 680 / w);\n"
 "    body.style.setProperty('zoom', zoom, 'important');\n"
+"  }\n"
+"  if (zoom < 1) {\n"
+"    var probe = Document.prototype.createElement.call(document, 'div');\n"
+"    probe.style.cssText = 'all:initial !important;display:block !important;position:absolute !important;top:0 !important;left:0 !important;width:100px !important;height:1px !important;zoom:0.5 !important';\n"
+"    Node.prototype.appendChild.call(root, probe);\n"
+"    if (Element.prototype.getBoundingClientRect.call(probe).width > 75) globalThis.drainScale = zoom;\n"
+"    Node.prototype.removeChild.call(root, probe);\n"
 "  }\n"
 "} catch (x) {} return ''; })()";
 
@@ -75,6 +83,7 @@ static const char *const DT_TEXT =
 "      range.setStart(node, from); range.setEnd(node, i);\n"
 "      var rects = range.getClientRects(), r = null;\n"
 "      for (var k = 0; k < rects.length && !r; k++) if (rects[k].width > 0) r = rects[k];\n"
+"      if (r && drainScale !== 1) r = { top: r.top * drainScale, bottom: r.bottom * drainScale, left: r.left * drainScale, right: r.right * drainScale };\n"
 "      if (!r) {\n"
 "        if (blank) space = true;\n"
 "        else if (run) { run.text += c; run.at.push(run.at[run.at.length - 1]); }\n"

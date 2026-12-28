@@ -305,6 +305,8 @@ body {{ font-family: far; background-image: url({u}/background) }} li {{ list-st
         self.assert_color(pixel(670, 10), (0, 200, 0))
         x, _, w, _ = self.links[0][1][0]
         self.assertTrue(600 <= x and x + w <= 680, self.links)
+        self.assertEqual([t[5] for t in self.text], ['x', 'end'])
+        self.assertTrue(600 <= self.text[1][1] <= 680, self.text)
 
     def test_words_break_only_when_nothing_else_fits(self):
         cells = '<td>Status</td><td>' + 'some words ' * 40 + '</td>'
