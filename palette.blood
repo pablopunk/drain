@@ -33,6 +33,8 @@ priv fn title(a: Action) -> str {
         .ExtendUp => "Extend selection up"
         .SelectSender => "Select all from this sender"
         .SelectAll => "Select all"
+        .Copy => "Copy the selected text, or the whole mail"
+        .SelectText => "Select the mail's text"
         .Archive => "Archive"
         .Later => "Move to Later, or bring back"
         .Read => "Mark read or unread"

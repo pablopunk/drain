@@ -18,7 +18,9 @@ Drain shows formatted HTML inside the message reader when available, with plain 
 
 Remote images are off until you press `i` on a mail, and the choice lasts for that mail until you quit; images attached to the mail show by themselves. Loading them shows each image’s host your IP address and that you opened the mail. Tracking pixels (1–2 px images and known open trackers) are never loaded.
 
-Click a link in formatted mail to open it in your browser; the footer names where it goes while the pointer is on it. Without the mouse, press `f` and type a link’s label. While the labels are up, `Tab` and `Shift+Tab` go from link to link, naming each (`Enter` opens it), `j` and `k` scroll the mail, and `Esc` cancels. Only web and mail addresses open. Links in plain-text mail can’t be opened yet.
+Click a link in formatted mail to open it in your browser; the footer names where it goes while the pointer is on it. Without the mouse, press `f` and type a link’s label. While the labels are up, `Tab` and `Shift+Tab` go from link to link, naming each (`Enter` opens it), `j` and `k` scroll the mail, and `Esc` cancels. Only web and mail addresses open. Links in plain-text mail work the same way.
+
+Drag over a mail’s text to select it (double-click takes a word, three clicks a paragraph, Shift-click extends), or press `Ctrl+A` for all of it. `Ctrl+C` copies the selection, or the whole mail when nothing is selected, and `Esc` clears it.
 
 Use `a` to choose an attachment, `o` to open a supported file with the system viewer, or `d` to save it to Downloads.
 

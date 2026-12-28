@@ -8,8 +8,8 @@ pub const MAX_LINKS: u64 = 200
 pub const MAX_RECTS: u64 = 500
 /// A longer address is not opened.
 pub const MAX_URL: u64 = 2048
-/// The helper's header is smaller than this even with every link at its longest.
-const MAX_HEADER: u64 = 1_100_000
+/// The helper's header is smaller than this even with every link and the text at their longest.
+const MAX_HEADER: u64 = 4_200_000
 /// No picture is wider or taller than this, in the reader's CSS pixels.
 const MAX_AT: u64 = 20_000
 
@@ -36,6 +36,8 @@ pub struct Page {
     /// The picture, still base64.
     pub png: str
     pub links: Vec<Link>
+    /// Its text, in the order it reads.
+    pub text: Vec<drain.text.Run> = []
     /// The remote images the mail wants and wasn't given, which may be fetched if asked.
     pub images: Vec<str> = []
     /// How many are never fetched, and how many didn't load.
@@ -68,13 +70,15 @@ priv fn host_end(url: str, start: u64) -> u64 {
     end
 }
 
-/// `drain-reader 2`, then `link URL` each followed by its `rect X Y W H` lines, then `png` and the
+/// `drain-reader 2`, then `link URL` each followed by its `rect X Y W H` lines, its `text`, then `png` and the
 /// picture. Anything else is refused.
 pub fn parse(out: str) -> Option<Page> {
     let end = out.find("\npng\n") catch { NotFound => return .None }
     if end > MAX_HEADER { return .None }
     let links: Vec<Link> = []
     let rects: u64 = 0
+    let text: Vec<drain.text.Run> = []
+    let chars: u64 = 0
     let images: Vec<str> = []
     let trackers: u64 = 0
     let failed: u64 = 0
@@ -95,6 +99,11 @@ pub fn parse(out: str) -> Option<Page> {
             rects += 1
             let at = links.len() - 1
             links[at].rects.push(r)
+        } else if line.starts_with("text ") {
+            let .Some(run) = drain.text.parse(line[5..].clone()) else { return .None }
+            chars += run.len()
+            if !drain.text.room(text.len(), chars) { return .None }
+            text.push(move run)
         } else if line.starts_with("image ") {
             let url = line[6..]
             if !image_url(url) || images.len() == MAX_IMAGES { return .None }
@@ -110,7 +119,7 @@ pub fn parse(out: str) -> Option<Page> {
         }
     }
     if first || links.len() > 0 && links[links.len() - 1].rects.is_empty() { return .None }
-    .Some(Page { png: out[end + 5..].clone(), links, images, trackers, failed })
+    .Some(Page { png: out[end + 5..].clone(), links, text, images, trackers, failed })
 }
 
 /// A web address in printable ASCII, so that it is one line of the fetcher's input.

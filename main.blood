@@ -250,12 +250,15 @@ pub fn main() -> u8 {
         // The same without the images' revision: a change of this alone drops the picture.
         let html_base = ""
         let html_mail = ""
+        // The plain text of the open mail, and the page made of it.
+        let plain_body = ""
+        let plain_page = ""
         // The fetch of one mail's remote images, after `i`.
         let image_job: Option<drain.job.Job> = .None
         let image_mail = ""
         let image_asked: Vec<str> = []
-        // Whether the pointer is a hand, over a link.
-        let pointing = false
+        // The pointer is a hand over a link, and a bar over text.
+        let pointing = ui.PointerCursor.Default
         let refresh_interval: u64 = 120_000_000_000
         let refresh_at = std.sys.Clock.now() + refresh_interval
         let due_retry_at: u64 = 0
@@ -286,11 +289,18 @@ pub fn main() -> u8 {
                 r.invalidate_all()
             }
             if r.window(ui.app.MAIN) is .Some(info) { resized(mut state, info.h) }
-            let html = if state.reader_message is .Some(m) { m.html.clone() } else { "" }
+            // Plain text is shown the same way, as a page of its own.
+            let plain = ""
+            if state.reader_message is .Some(m) && m.html.is_empty() { plain = m.body.clone() }
+            if plain != plain_body {
+                plain_page = if plain.trim().is_empty() { "" } else { drain.text.page(plain) }
+                plain_body = plain.clone()
+            }
+            let html = if state.reader_message is .Some(m) && !m.html.is_empty() { m.html.clone() } else { plain_page.clone() }
             let mail = if html.is_empty() { "" } else if state.reader_message is .Some(m) { m.id.clone() } else { "" }
             let p = state.pal
             let scheme = if p.light { "light" } else { "dark" }
-            let mode = if state.html_original { "original" } else { "theme" }
+            let mode = if state.html_original && plain.is_empty() { "original" } else { "theme" }
             let base = if html.is_empty() { "" } else { "$mode|$scheme|${css_color(p.bg)}|${css_color(p.text)}|${css_color(p.accent)}|${css_color(p.muted)}|$mail|$html" }
             let key = if html.is_empty() { "" } else { "${state.pictures.rev}|$base" }
             if key != html_key {
@@ -330,6 +340,8 @@ pub fn main() -> u8 {
                         if done.code == 0 && drain.links.parse(done.out) is .Some(page) {
                             if (try std.enc.base64_decode_vec(std.bytes.of_str(page.png), .Standard)) is .Ok(bytes) {
                                 if (try image.decode(bytes, image.Caps { max_pixels: 16000000 })) is .Ok(img) {
+                                    // Plain text too long for a page stays as it is, whole.
+                                    if !plain.is_empty() && 680.0 * img.h.to_f32() / img.w.to_f32() >= drain.MAX_PAGE { continue }
                                     let id = ui.ImageId.none()
                                     let _ = r.with_window(ui.app.MAIN) { mut w => id = w.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64()) }
                                     let replaced = state.html_image
@@ -338,8 +350,10 @@ pub fn main() -> u8 {
                                     }
                                     drop_links(mut state)
                                     state.html_image = id
+                                    state.html_mail = html_mail.clone()
                                     state.html_height = 680.0 * img.h.to_f32() / img.w.to_f32()
                                     state.links = page.links.clone()
+                                    state.text = page.text.clone()
                                     drain.images.drawn(mut state.pictures, html_mail, page.images.clone(), page.trackers, page.failed)
                                     r.invalidate_all()
                                 }
@@ -391,15 +405,28 @@ pub fn main() -> u8 {
                 }
                 r.invalidate_all()
             }
+            if !state.copying.is_empty() {
+                let words = std.mem.take(mut state.copying)
+                let copied = false
+                let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(words) }
+                if !copied { state.alert = "Couldn't copy" }
+                r.invalidate_all()
+            }
+            let creeping = drain.creep(mut state)
+            if creeping { r.invalidate_all() }
             if state.reader_scroll != 0.0 {
                 let dy = std.mem.take(mut state.reader_scroll)
                 scroll_reader(mut r, mut state, dy)
             }
-            let hand = !link_target(state).is_empty() && state.link_hover.is_some()
-            if hand != pointing {
-                pointing = hand
+            let cursor = if state.pressing.is_none() && !link_target(state).is_empty() && state.link_hover.is_some() {
+                ui.PointerCursor.Pointer
+            } else if state.over_text || state.pressing.is_some() {
+                ui.PointerCursor.Text
+            } else { ui.PointerCursor.Default }
+            if cursor != pointing {
+                pointing = cursor
                 let _ = r.with_window(ui.app.MAIN) { mut w =>
-                    let _ = w.set_cursor(if hand { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default })
+                    let _ = w.set_cursor(cursor)
                 }
             }
             if !offline {
@@ -548,7 +575,7 @@ pub fn main() -> u8 {
             // and a little less often while AI requests or its sign-in are.
             let working = !offline && (gmail.busy() || !state.requests.is_empty() || (!state.demo && state.save_error.is_empty() && state.inbox.unsaved_count() > 0))
             let spinning = drain.anim.spinning(state)
-            r.set_idle_wait_ms(if state.anim.theme_at != 0 { 16 } else if !html_job.is_none() || !image_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() || state.update.checking || state.update.restart { 100 } else { 1000 })
+            r.set_idle_wait_ms(if creeping || state.anim.theme_at != 0 { 16 } else if !html_job.is_none() || !image_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() || state.update.checking || state.update.restart { 100 } else { 1000 })
             let now = generation(home)
             if now != seen {
                 seen = now

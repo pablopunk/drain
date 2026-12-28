@@ -1,0 +1,322 @@
+/// The text in the picture of an open mail: what the reader helper reports of where each
+/// character is, and what a drag, a double click or a key marks of it.
+namespace drain.text
+
+/// The most stretches, and characters over all of them, that one mail offers.
+const MAX_RUNS: u64 = 40_000
+const MAX_CHARS: u64 = 120_000
+
+/// Text on one line of the page, in CSS pixels of the reader's 680 wide page.
+pub struct Run {
+    /// A new line or paragraph starts here; else this goes on where the last one wrapped.
+    pub fresh: bool
+    pub y: u64
+    pub h: u64
+    pub text: str
+    /// Where in `text` each character begins, and its end.
+    pub bytes: Vec<u64>
+    /// The edges of the characters across the page, one more than there are characters.
+    /// They go down in text written right to left.
+    pub edges: Vec<i64>
+}
+
+/// A place between two characters: before character `at` of run `run`.
+@derive(Copy, Eq)
+pub struct Spot {
+    pub run: u64
+    pub at: u64
+}
+
+pub fn before(a: Spot, b: Spot) -> bool { a.run < b.run || (a.run == b.run && a.at < b.at) }
+
+/// The pointer over the page, in its pixels. Held past the top or bottom of the window, it also
+/// scrolls the mail by `pull` points; `scale` is how many points one pixel is drawn as.
+@derive(Copy, Eq)
+pub struct Pointer {
+    pub x: f32
+    pub y: f32
+    pub pull: f32 = 0.0
+    pub scale: f32 = 1.0
+}
+
+@derive(Copy, Eq)
+pub struct Span {
+    pub from: Spot
+    pub to: Spot
+}
+
+pub fn Span.is_empty(s: Span) -> bool { s.from == s.to }
+
+/// What a click marks, and a drag from it grows by.
+@derive(Copy, Eq)
+pub enum Unit { Char, Word, Paragraph }
+
+/// The text marked: from what was first pressed on to where the pointer is.
+@derive(Copy, Eq)
+pub struct Marked {
+    pub unit: Unit
+    pub origin: Span
+    pub span: Span
+}
+
+/// One rectangle to light up.
+@derive(Copy, Eq)
+pub struct Bar {
+    pub x: i64
+    pub y: u64
+    pub w: i64
+    pub h: u64
+}
+
+/// The rest of a `text BREAK X Y H D,D,... CHARACTERS` line, after `text `.
+pub fn parse(line: str) -> Option<Run> {
+    let rest = line.clone()
+    let n: Vec<u64> = []
+    while n.len() < 4 {
+        let gap = rest.find(" ") catch { NotFound => return .None }
+        if gap > 5 { return .None }
+        let .Some(v) = (try std.num.parse_u64(rest[0..gap])).ok() else { return .None }
+        n.push(v)
+        rest = rest[gap + 1..].clone()
+    }
+    if n[0] > 1 || n[1] > 680 || n[2] > 20_000 || n[3] == 0 || n[3] > 20_000 { return .None }
+    let gap = rest.find(" ") catch { NotFound => return .None }
+    let edges: Vec<i64> = [n[1].to_i64()]
+    let steps = rest[0..gap].clone()
+    for step in steps.split(",") {
+        let back = step.starts_with("-")
+        let digits = if back { step[1..].clone() } else { step.clone() }
+        if digits.len() > 4 { return .None }
+        let .Some(v) = (try std.num.parse_u64(digits)).ok() else { return .None }
+        let last = edges[edges.len() - 1]
+        let next = if back { last - v.to_i64() } else { last + v.to_i64() }
+        if next < 0 || next > 680 { return .None }
+        edges.push(next)
+    }
+    let text = rest[gap + 1..].clone()
+    let bytes: Vec<u64> = []
+    for i in 0..text.len() {
+        // The first byte of a character; the rest of one is 10xxxxxx.
+        if text.byte(i) & 0xc0 != 0x80 { bytes.push(i) }
+    }
+    bytes.push(text.len())
+    if bytes.len() != edges.len() { return .None }
+    .Some(Run { fresh: n[0] == 1, y: n[2], h: n[3], text, bytes, edges })
+}
+
+/// Whether one more run of `chars` characters is within what a mail may have.
+pub fn room(runs: u64, chars: u64) -> bool { runs < MAX_RUNS && chars <= MAX_CHARS }
+
+pub fn Run.len(r: Run) -> u64 { r.edges.len() - 1 }
+
+priv fn left(r: Run) -> i64 { std.num.min(r.edges[0], r.edges[r.edges.len() - 1]) }
+priv fn right(r: Run) -> i64 { std.num.max(r.edges[0], r.edges[r.edges.len() - 1]) }
+
+priv fn outside(v: f32, from: f32, to: f32) -> f32 {
+    if v < from { from - v } else if v > to { v - to } else { 0.0 }
+}
+
+/// Whether `x`, `y` is on text.
+pub fn over(runs: Vec<Run>, x: f32, y: f32) -> bool {
+    for r in runs {
+        if outside(y, r.y.to_f32(), (r.y + r.h).to_f32()) == 0.0 && outside(x, left(r).to_f32(), right(r).to_f32()) == 0.0 { return true }
+    }
+    false
+}
+
+/// The run nearest to `x`, `y`: one on the same line if there is any.
+priv fn nearest(runs: Vec<Run>, x: f32, y: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least: f32 = 0.0
+    for i in 0..runs.len() {
+        let far = outside(y, runs[i].y.to_f32(), (runs[i].y + runs[i].h).to_f32()) * 1000.0 + outside(x, left(runs[i]).to_f32(), right(runs[i]).to_f32())
+        if best.is_none() || far < least {
+            best = .Some(i)
+            least = far
+        }
+    }
+    best
+}
+
+/// The place between characters nearest to `x`, `y`.
+pub fn spot(runs: Vec<Run>, x: f32, y: f32) -> Option<Spot> {
+    let .Some(i) = nearest(runs, x, y) else { return .None }
+    let at: u64 = 0
+    let least: f32 = 100000.0
+    for k in 0..runs[i].edges.len() {
+        let far = std.f32.abs(runs[i].edges[k].to_f32() - x)
+        if far < least {
+            at = k
+            least = far
+        }
+    }
+    .Some(Spot { run: i, at })
+}
+
+/// The character under `x` of run `r`, or the one nearest.
+priv fn under(r: Run, x: f32) -> u64 {
+    for k in 0..r.len() {
+        let a = r.edges[k].to_f32()
+        let b = r.edges[k + 1].to_f32()
+        if x >= std.num.min(a, b) && x < std.num.max(a, b) { return k }
+    }
+    if (x < left(r).to_f32()) == (r.edges[0] <= r.edges[r.edges.len() - 1]) { 0 } else { r.len() - 1 }
+}
+
+/// 0 for a space, 1 for part of a word, 2 for anything else. Whatever isn't ASCII is a letter.
+priv fn class(r: Run, k: u64) -> u8 {
+    let c = r.text.byte(r.bytes[k])
+    if c == ' ' { 0 } else if c >= 0x80 || c == '_' || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { 1 } else { 2 }
+}
+
+/// What a press at `x`, `y` marks by itself.
+pub fn unit_at(runs: Vec<Run>, unit: Unit, x: f32, y: f32) -> Option<Span> {
+    let .Some(i) = nearest(runs, x, y) else { return .None }
+    match unit {
+        .Char => if spot(runs, x, y) is .Some(p) { .Some(Span { from: p, to: p }) } else { .None }
+        .Word => {
+            let k = under(runs[i], x)
+            let kind = class(runs[i], k)
+            let from = k
+            let to = k + 1
+            if kind != 2 {
+                while from > 0 && class(runs[i], from - 1) == kind { from -= 1 }
+                while to < runs[i].len() && class(runs[i], to) == kind { to += 1 }
+            }
+            .Some(Span { from: Spot { run: i, at: from }, to: Spot { run: i, at: to } })
+        }
+        .Paragraph => {
+            let from = i
+            let to = i
+            while from > 0 && !runs[from].fresh { from -= 1 }
+            while to + 1 < runs.len() && !runs[to + 1].fresh { to += 1 }
+            .Some(Span { from: Spot { run: from, at: 0 }, to: Spot { run: to, at: runs[to].len() } })
+        }
+    }
+}
+
+/// `m` once the pointer is at `x`, `y`.
+pub fn reach(runs: Vec<Run>, m: Marked, x: f32, y: f32) -> Marked {
+    let .Some(here) = unit_at(runs, m.unit, x, y) else { return m }
+    let from = if before(here.from, m.origin.from) { here.from } else { m.origin.from }
+    let to = if before(m.origin.to, here.to) { here.to } else { m.origin.to }
+    Marked { span: Span { from, to }, ..m }
+}
+
+pub fn all(runs: Vec<Run>) -> Option<Marked> {
+    if runs.is_empty() { return .None }
+    let last = runs.len() - 1
+    let span = Span { from: Spot { run: 0, at: 0 }, to: Spot { run: last, at: runs[last].len() } }
+    .Some(Marked { unit: .Char, origin: span, span })
+}
+
+/// What run `i` has of `span`, as characters from and to.
+priv fn part(runs: Vec<Run>, span: Span, i: u64) -> (u64, u64) {
+    let from = if i == span.from.run { span.from.at } else { 0 }
+    let to = if i == span.to.run { span.to.at } else { runs[i].len() }
+    (from, to)
+}
+
+/// The words marked. Lines the page wrapped are joined, cells beside each other are kept apart by
+/// a tab, and a gap between paragraphs is an empty line.
+pub fn words(runs: Vec<Run>, span: Span) -> str {
+    let out = ""
+    if runs.is_empty() || span.to.run >= runs.len() { return out }
+    let last: Option<u64> = .None
+    for i in span.from.run..span.to.run + 1 {
+        let (from, to) = part(runs, span, i)
+        if from >= to { continue }
+        if last is .Some(p) {
+            // A run with nothing marked in it can lie between the two.
+            let fresh = false
+            for k in p + 1..i + 1 { if runs[k].fresh { fresh = true } }
+            if fresh {
+                let bottom = runs[p].y + runs[p].h
+                if runs[i].y + 2 < bottom && runs[p].y + 2 < runs[i].y + runs[i].h {
+                    out.push("\t")
+                } else if runs[i].y > bottom && (runs[i].y - bottom) * 2 >= runs[i].h {
+                    out.push("\n\n")
+                } else {
+                    out.push("\n")
+                }
+            }
+        }
+        out.push(runs[i].text[runs[i].bytes[from]..runs[i].bytes[to]])
+        last = .Some(i)
+    }
+    out
+}
+
+/// What to light up for `span`: runs that touch on a line are one bar.
+pub fn bars(runs: Vec<Run>, span: Span) -> Vec<Bar> {
+    let out: Vec<Bar> = []
+    if runs.is_empty() || span.to.run >= runs.len() { return out }
+    for i in span.from.run..span.to.run + 1 {
+        let (from, to) = part(runs, span, i)
+        if from >= to { continue }
+        let a = runs[i].edges[from]
+        let b = runs[i].edges[to]
+        let bar = Bar { x: std.num.min(a, b), y: runs[i].y, w: std.num.max(a, b) - std.num.min(a, b), h: runs[i].h }
+        if bar.w == 0 { continue }
+        if !out.is_empty() {
+            let at = out.len() - 1
+            let o = out[at]
+            if o.y == bar.y && o.h == bar.h && bar.x >= o.x && bar.x <= o.x + o.w + 1 {
+                out[at].w = std.num.max(o.w, bar.x + bar.w - o.x)
+                continue
+            }
+        }
+        out.push(bar)
+    }
+    out
+}
+
+/// A plain text mail as a page, so that it is shown, selected and its links opened like any other.
+pub fn page(body: str) -> str {
+    let out = "<!doctype html><body style=\"margin:0\"><div style=\"white-space:pre-wrap;font:13px/21px Menlo,monospace\">"
+    let at: u64 = 0
+    while at < body.len() {
+        let next = link_start(body, at)
+        out.push(escaped(body[at..next].clone()))
+        if next == body.len() { break }
+        let end = link_end(body, next)
+        let url = escaped(body[next..end].clone())
+        out.push("<a href=\"$url\">$url</a>")
+        at = end
+    }
+    out.push("</div>")
+    out
+}
+
+priv fn link_start(body: str, from: u64) -> u64 {
+    let best = body.len()
+    for scheme in ["https://", "http://"] {
+        let at = body.find_from(scheme, from) catch { NotFound => continue }
+        best = std.num.min(best, at)
+    }
+    best
+}
+
+/// Where the address that starts at `from` ends: punctuation after it belongs to the sentence.
+priv fn link_end(body: str, from: u64) -> u64 {
+    let end = from
+    let open = false
+    while end < body.len() {
+        let c = body.byte(end)
+        if c <= ' ' || c == '<' || c == '>' || c == '"' || c == '`' || c >= 0x7f { break }
+        if c == '(' { open = true }
+        end += 1
+    }
+    let least = body.find_from("//", from) catch { NotFound => end }
+    while end > least + 2 {
+        let c = body.byte(end - 1)
+        let trailing = c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == '\'' || c == ']' || c == '*' || (c == ')' && !open)
+        if !trailing { break }
+        end -= 1
+    }
+    end
+}
+
+priv fn escaped(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("\0", "").clone()
+}

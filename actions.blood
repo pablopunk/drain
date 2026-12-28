@@ -87,7 +87,7 @@ priv fn mail_actions(x: Inbox, mut out: Vec<Action>) {
         out.push(entry(.Open, [plain(ui.KeyIn.Enter)], "enter", if reading { "close" } else { "open" }, if reading { 0 } else { 1 }, "enter", "open, close"))
         out.push(entry(.Toggle, [ch('x'), plain(ui.KeyIn.Space)], "x", "select", if reading { 7 } else { 1 }, "x space", "select, then next"))
         out.push(entry(.SelectSender, [ch('s')], "s", "sender", if reading || x.picked > 0 { 8 } else { 5 }, "s", "select everything from this sender"))
-        out.push(entry(.SelectAll, [ctrl('a')], "ctrl+a", "all", if reading || x.picked > 0 { 8 } else { 6 }, "ctrl+a", "select all"))
+        if !reading { out.push(entry(.SelectAll, [ctrl('a')], "ctrl+a", "all", if x.picked > 0 { 8 } else { 6 }, "ctrl+a", "select all")) }
         out.push(entry(.Archive, [ch('e'), ch('y')], "e", if !reading && x.picked > 0 { "archive ${x.picked}" } else { "archive" }, 2, "e y", "archive selected (or this one)"))
         let later = if x.aside { "unlater" } else { "later" }
         out.push(entry(.Later, [ch('l')], "l", if !reading && x.picked > 0 { "$later ${x.picked}" } else { later }, 2, "l", "set aside for 24 hours, or bring back"))
@@ -192,6 +192,7 @@ priv fn reader_entries(s: State, mut out: Vec<Action>) {
         if !m.html.is_empty() { out.push(html_action()) }
         if drain.images.blocked(s.pictures, m.id) { out.push(images_action()) }
         if has_links(s) { out.push(links_action()) }
+        if has_text(s) { text_entries(mut out, s.marked.is_some()) }
         if !m.attachments.is_empty() {
             let i = std.num.min(s.attachment_cursor, m.attachments.len() - 1)
             attachment_entries(mut out, !drain.attachments.viewer_ext(m.attachments[i].mime).is_empty())
@@ -205,6 +206,11 @@ priv fn html_action() -> Action {
 
 priv fn images_action() -> Action {
     entry(.LoadImages, [ch('i')], "i", "images", 1, "i", "load this mail's remote images")
+}
+
+priv fn text_entries(mut out: Vec<Action>, marked: bool) {
+    out.push(entry(.Copy, [ctrl('c')], "ctrl+c", if marked { "copy" } else { "copy mail" }, if marked { 0 } else { 5 }, "ctrl+c", "copy the selected text, or the whole mail"))
+    out.push(entry(.SelectText, [ctrl('a')], "ctrl+a", "select text", 8, "ctrl+a", "select the mail's text"))
 }
 
 priv fn links_action() -> Action {
@@ -282,6 +288,7 @@ pub fn catalog(live: bool) -> Vec<Listed> {
     reader.push(html_action())
     reader.push(images_action())
     reader.push(links_action())
+    text_entries(mut reader, true)
     attachment_entries(mut reader, true)
     add(mut out, move reader, "Reader")
     let drained: Vec<Action> = []
@@ -479,6 +486,7 @@ pub fn twin(s: State, msg: Msg) -> Msg {
         .OpenAt(_) | .SearchAt(_) => .Open
         .AttachmentAt(_) => .AttachmentNext
         .LinkAt(_) | .LinkHover(_) | .LinkLeave(_) => .Links
+        .TextDown(_, _) | .TextExtend(_) | .TextTo(_) | .TextUp(_) | .TextOver(_) => .SelectText
         .ToggleAt(_) | .PaintStart(_) | .PaintTo(_) => .Toggle
         .RangeTo(_) => .ExtendDown
         .ScrollBy(_) | .ScrollTo(_) => if s.palette { .Down } else { .PageDown }

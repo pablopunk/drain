@@ -56,7 +56,9 @@ fn screen(i: u64) -> State {
             s.demo = true
             press(mut w, mut s, ui.KeyIn.Enter, ui.Mods {})
             s.html_image = ui.ImageId { raw: 7u32 }
+            if s.reader_message is .Some(m) { s.html_mail = m.id.clone() }
             s.html_height = 300.0
+            if drain.text.parse("1 0 150 20 9,9 hi") is .Some(run) { s.text.push(move run) }
             s.links = [drain.links.Link { url: "https://a.example/", rects: [drain.links.Rect { x: 0, y: 0, w: 200, h: 100 }] }]
             if i == 20 { press(mut w, mut s, char('f'), ui.Mods {}) }
         }

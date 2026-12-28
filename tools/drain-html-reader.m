@@ -5,13 +5,14 @@
  * prints `drain-reader 2`, `link URL` and `rect X Y W H` lines, `image URL` for each remote image
  * it did without (and `trackers N`, `failed N`), `png`, and the base64 picture.
  * Scripts in the email never run and rendering fetches nothing; see drain-images.h for how images
- * the user asked for are had and given to it. */
+ * the user asked for are had and given to it, and drain-text.h for the `text` lines. */
 #include "drain-images.h"
+#include "drain-text.h"
 #import <Cocoa/Cocoa.h>
 #import <Network/Network.h>
 #import <WebKit/WebKit.h>
 
-static const CGFloat WIDTH = 680, MIN_HEIGHT = 200, MAX_HEIGHT = 7000;
+static const CGFloat WIDTH = 680, MIN_HEIGHT = 200, MAX_HEIGHT = 16000;
 static const NSUInteger MAX_EMAIL = 8388608;
 static NSURL *rulesDirectory;
 
@@ -33,7 +34,7 @@ static NSString *const LINKS =
      "    [a].concat(all(a, E, '*').slice(0, 50)).forEach(function (e) {\n"
      "      Array.prototype.forEach.call(E.getClientRects.call(e), function (r) {\n"
      "        var x = Math.max(0, Math.floor(r.left)), y = Math.max(0, Math.floor(r.top));\n"
-     "        var right = Math.min(680, Math.ceil(r.right)), bottom = Math.min(7000, Math.ceil(r.bottom));\n"
+     "        var right = Math.min(680, Math.ceil(r.right)), bottom = Math.min(16000, Math.ceil(r.bottom));\n"
      "        if (right - x < 3 || bottom - y < 3) return;\n"
      "        var covers = function (p, q) { return p[0] <= q[0] && p[1] <= q[1] && p[2] >= q[2] && p[3] >= q[3]; };\n"
      "        var box = [x, y, right, bottom];\n"
@@ -108,7 +109,7 @@ static NSString *color(const char *text) {
     /* The app's own script, which runs although the email's can't. An `!important` in a style
      * attribute would beat the theme, so in theme mode those are dropped. Then the height. */
     NSString *script = [NSString stringWithFormat:
-        @"(function () {"
+        @"%s; (function () {"
          "  if (%d) Document.prototype.querySelectorAll.call(document, '[style]').forEach(function (e) {"
          "    ['color','background-color','background-image','border-top-color','border-right-color',"
          "     'border-bottom-color','border-left-color','text-shadow','box-shadow'].forEach(function (p) {"
@@ -117,7 +118,7 @@ static NSString *color(const char *text) {
          "  });"
          "  var root = Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(document);"
          "  return Math.ceil(root.scrollHeight);"
-         "})()", self.theme ? 1 : 0];
+         "})()", DT_FIT, self.theme ? 1 : 0];
     [view evaluateJavaScript:script inFrame:nil inContentWorld:world() completionHandler:^(id value, NSError *error) {
         if (error || ![value isKindOfClass:NSNumber.class]) finish(1);
         CGFloat height = MIN(MAX([value doubleValue], MIN_HEIGHT), MAX_HEIGHT);
@@ -129,8 +130,9 @@ static NSString *color(const char *text) {
 
 /* Read after the last change of size, so the rectangles are those of the picture. */
 - (void)links:(CGFloat)height {
-    [self.view evaluateJavaScript:LINKS inFrame:nil inContentWorld:world() completionHandler:^(id value, NSError *error) {
-        if (error || ![value isKindOfClass:NSString.class] || [value length] > 600000) finish(1);
+    NSString *script = [NSString stringWithFormat:@"(%@).slice(0, -4) + %s + 'png\\n'", LINKS, DT_TEXT];
+    [self.view evaluateJavaScript:script inFrame:nil inContentWorld:world() completionHandler:^(id value, NSError *error) {
+        if (error || ![value isKindOfClass:NSString.class] || [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > DT_MAX_HEADER) finish(1);
         self.header = value;
         [self snapshot:height];
     }];
@@ -169,8 +171,8 @@ static NSString *color(const char *text) {
  * first cascade layer, so its `!important` rules beat the email's, however specific. */
 static NSString *document(NSString *email, BOOL theme, NSString *scheme, NSString *background, NSString *text, NSString *accent, NSString *muted) {
     NSMutableString *css = [NSMutableString stringWithString:
-        @"html{max-height:7000px !important;overflow:hidden !important}"
-         "body{overflow-wrap:anywhere}img{max-width:100% !important;height:auto}"];
+        @"html{max-height:16000px !important;overflow:hidden !important}"
+         "body{max-height:16000px !important;overflow:clip !important;overflow-wrap:break-word}img{max-width:100% !important;height:auto}"];
     if (theme) {
         [css appendFormat:
             @":root{color-scheme:%@ !important;background:%@ !important}"

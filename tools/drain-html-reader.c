@@ -2,9 +2,11 @@
  *   drain-html-reader MODE SCHEME BACKGROUND TEXT ACCENT MUTED < email.html
  * prints `drain-reader 2`, `link URL` and `rect X Y W H` lines, `image URL` for each remote image
  * it did without (and `trackers N`, `failed N`), `png`, and the base64 picture. See
- * drain-images.h for those, for `drain-html-reader images`, and for images given on stdin. */
+ * drain-images.h for those, for `drain-html-reader images`, and for images given on stdin, and
+ * drain-text.h for the `text` lines. */
 #define _DEFAULT_SOURCE
 #include "drain-images.h"
+#include "drain-text.h"
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
 #include <stdio.h>
@@ -29,7 +31,7 @@ static const char *LINKS =
     "    [a].concat(all(a, E, '*').slice(0, 50)).forEach(function (e) {\n"
     "      Array.prototype.forEach.call(E.getClientRects.call(e), function (r) {\n"
     "        var x = Math.max(0, Math.floor(r.left)), y = Math.max(0, Math.floor(r.top));\n"
-    "        var right = Math.min(680, Math.ceil(r.right)), bottom = Math.min(7000, Math.ceil(r.bottom));\n"
+    "        var right = Math.min(680, Math.ceil(r.right)), bottom = Math.min(16000, Math.ceil(r.bottom));\n"
     "        if (right - x < 3 || bottom - y < 3) return;\n"
     "        var covers = function (p, q) { return p[0] <= q[0] && p[1] <= q[1] && p[2] >= q[2] && p[3] >= q[3]; };\n"
     "        var box = [x, y, right, bottom];\n"
@@ -47,6 +49,7 @@ static const char *LINKS =
     "  }\n"
     "  return out + 'png\\n';\n"
     "})()\n";
+#define MAX_PIXELS 16000000
 static const char *WORLD = "drain";
 static char *header;
 static char *supplied = "";
@@ -61,11 +64,30 @@ static gboolean policy(WebKitWebView *view, WebKitPolicyDecision *decision, WebK
     else webkit_policy_decision_ignore(decision);
     return TRUE;
 }
+/* On a sharp screen the picture is twice the size of the page, which for a long mail is more than
+ * drain accepts: that one is brought back to the page's size. Takes `texture`. */
+static GdkTexture *halved(GdkTexture *texture) {
+    int width = gdk_texture_get_width(texture), height = gdk_texture_get_height(texture);
+    int w = width / 2, h = height / 2;
+    if (width > 2048 || height > 40000 || w < 1 || h < 1) { g_object_unref(texture); return NULL; }
+    guchar *from = g_malloc((gsize)width * height * 4), *to = g_malloc((gsize)w * h * 4);
+    gdk_texture_download(texture, from, (gsize)width * 4);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) for (int c = 0; c < 4; c++) {
+        const guchar *p = from + ((gsize)y * 2 * width + x * 2) * 4 + c;
+        to[((gsize)y * w + x) * 4 + c] = (guchar)((p[0] + p[4] + p[(gsize)width * 4] + p[(gsize)width * 4 + 4] + 2) / 4);
+    }
+    g_free(from); g_object_unref(texture);
+    GBytes *bytes = g_bytes_new_take(to, (gsize)w * h * 4);
+    texture = gdk_memory_texture_new(w, h, GDK_MEMORY_DEFAULT, bytes, (gsize)w * 4);
+    g_bytes_unref(bytes);
+    return texture;
+}
 static void snapshot_done(GObject *source, GAsyncResult *result, gpointer data) {
     (void)data; GError *error = NULL;
     GdkTexture *texture = webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(source), result, &error);
+    if (texture && (guint64)gdk_texture_get_width(texture) * gdk_texture_get_height(texture) > MAX_PIXELS) texture = halved(texture);
     if (texture && gdk_texture_get_width(texture) <= 2048 && gdk_texture_get_height(texture) <= 16384 &&
-        (guint64)gdk_texture_get_width(texture) * gdk_texture_get_height(texture) <= 16000000) {
+        (guint64)gdk_texture_get_width(texture) * gdk_texture_get_height(texture) <= MAX_PIXELS) {
         GBytes *png = gdk_texture_save_to_png_bytes(texture);
         gsize len; const guchar *bytes = g_bytes_get_data(png, &len);
         gchar *encoded = g_base64_encode(bytes, len);
@@ -84,7 +106,7 @@ static void links_done(GObject *source, GAsyncResult *result, gpointer data) {
     if (value && jsc_value_is_string(value)) header = jsc_value_to_string(value);
     if (error) g_error_free(error);
     if (value) g_object_unref(value);
-    if (!header || strlen(header) > 600000) { g_main_loop_quit(loop); return; }
+    if (!header || strlen(header) > DT_MAX_HEADER) { g_main_loop_quit(loop); return; }
     webkit_web_view_get_snapshot(WEBKIT_WEB_VIEW(source), WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL, snapshot_done, NULL);
 }
 /* The images are in place (or gone), so the links can be measured. */
@@ -95,7 +117,9 @@ static void prepared(GObject *source, GAsyncResult *result, gpointer data) {
     char *found = jsc_value_to_string(value);
     di_report(found, wanted, sizeof wanted);
     g_free(found); g_object_unref(value);
-    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(source), LINKS, -1, WORLD, NULL, NULL, links_done, NULL);
+    char *script = g_strconcat(DT_FIT, " + (", LINKS, ").slice(0, -4) + ", DT_TEXT, " + 'png\\n'", NULL);
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(source), script, -1, WORLD, NULL, NULL, links_done, NULL);
+    g_free(script);
 }
 static void loaded(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     (void)data;
@@ -139,7 +163,7 @@ int main(int argc, char **argv) {
         "default-content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'", NULL);
     g_object_unref(session); g_object_unref(settings);
     char *bg=gdk_rgba_to_string(&palette[0]), *fg=gdk_rgba_to_string(&palette[1]), *accent=gdk_rgba_to_string(&palette[2]), *border=gdk_rgba_to_string(&palette[3]);
-    char *css = g_strdup_printf("html { max-height: 7000px !important; overflow: hidden !important; } body { overflow-wrap:anywhere; } img { max-width:100%% !important; height:auto; } %s", strcmp(argv[1], "original") == 0 ? "" : g_strdup_printf(":root {color-scheme:%s !important;background:%s !important;} body,body * {color:%s !important;background-color:transparent !important;background-image:none !important;border-color:%s !important;text-shadow:none !important;box-shadow:none !important;} body a,body a * {color:%s !important;}", argv[2],bg,fg,border,accent));
+    char *css = g_strdup_printf("html { max-height: 16000px !important; overflow: hidden !important; } body { max-height: 16000px !important; overflow: clip !important; overflow-wrap:break-word; } img { max-width:100%% !important; height:auto; } %s", strcmp(argv[1], "original") == 0 ? "" : g_strdup_printf(":root {color-scheme:%s !important;background:%s !important;} body,body * {color:%s !important;background-color:transparent !important;background-image:none !important;border-color:%s !important;text-shadow:none !important;box-shadow:none !important;} body a,body a * {color:%s !important;}", argv[2],bg,fg,border,accent));
     WebKitUserStyleSheet *sheet=webkit_user_style_sheet_new(css,WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,WEBKIT_USER_STYLE_LEVEL_USER,NULL,NULL);
     webkit_user_content_manager_add_style_sheet(webkit_web_view_get_user_content_manager(view),sheet);
     webkit_user_style_sheet_unref(sheet); g_free(css); g_free(bg); g_free(fg); g_free(accent); g_free(border);

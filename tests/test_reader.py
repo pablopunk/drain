@@ -72,7 +72,7 @@ def png_of(r, g, b):
 def parse_output(stdout):
     """The links, as (url, [(x, y, w, h)]), and the PNG, from the reader's output."""
     header, png = stdout.split(b'\npng\n')
-    lines = header.decode('ascii').split('\n')
+    lines = [line for line in header.decode().split('\n') if not line.startswith('text ')]
     assert lines[0] == 'drain-reader 2', lines[0]
     links = []
     for line in lines[1:]:
@@ -84,6 +84,18 @@ def parse_output(stdout):
             links[-1][1].append(tuple(int(n) for n in rest.split(' ')))
     assert all(rects for _, rects in links)
     return links, base64.b64decode(png, validate=True)
+
+
+def text_of(stdout):
+    """The reader's text lines, as (starts a line, x, y, h, how far each character goes, characters)."""
+    out = []
+    for line in stdout.split(b'\npng\n')[0].decode().split('\n'):
+        if line.startswith('text '):
+            _, fresh, x, y, h, steps, words = line.split(' ', 6)
+            steps = [int(n) for n in steps.split(',')]
+            assert len(steps) == len(words), line
+            out.append((fresh == '1', int(x), int(y), int(h), steps, words))
+    return out
 
 
 class Trap:
@@ -124,6 +136,7 @@ class ReaderTests(unittest.TestCase):
         result = self.run_reader(args, html)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace')[-2000:])
         self.links, png = parse_output(result.stdout)
+        self.text = text_of(result.stdout)
         width, height, pixel = decode_png(png)
         self.assertEqual(width % 680, 0, width)
         self.assertLessEqual(width, 2048)
@@ -265,6 +278,48 @@ body {{ font-family: far; background-image: url({u}/background) }} li {{ list-st
         pixel, _ = self.render(ORIGINAL, html)
         self.assert_color(pixel(340, 50), (0, 200, 0))
         self.assertEqual([url for url, _ in self.links], ['https://a.example/'])
+
+    def test_text_is_where_the_picture_shows_it(self):
+        self.render(ORIGINAL, '<body style="margin:0;font:20px/30px monospace"><div style="padding:40px 0 0 100px">a<b>b</b>\n  c&amp;\u00e9</div><p>two<br>three</p>')
+        self.assertEqual([(fresh, words) for fresh, _, _, _, _, words in self.text], [(True, 'ab c&\u00e9'), (True, 'two'), (True, 'three')])
+        _, x, y, h, steps, _ = self.text[0]
+        self.assertEqual(x, 100)
+        self.assertTrue(40 <= y <= 50 and 15 <= h <= 30, (y, h))
+        self.assertTrue(all(10 <= n <= 14 for n in steps), steps)
+
+    def test_wrapped_text_goes_on_and_keeps_its_space(self):
+        self.render(ORIGINAL, '<body style="margin:0;width:200px;font:16px/20px monospace"><p>' + 'word ' * 30 + '</p><p>next</p>')
+        self.assertGreater(len(self.text), 4)
+        self.assertEqual([fresh for fresh, *_ in self.text], [True] + [False] * (len(self.text) - 2) + [True])
+        self.assertEqual(''.join(t[5] for t in self.text[:-1]).strip(), ('word ' * 30).strip())
+
+    def test_hidden_text_is_not_offered(self):
+        self.render(ORIGINAL, '<title>t</title><style>p{}</style><p style="display:none">a</p><p style="visibility:hidden">b</p><p style="opacity:0">c</p>'
+                              '<div style="max-height:0;overflow:hidden">d</div><img name="createTreeWalker"><p>seen\u200b\u202e</p>')
+        self.assertEqual([t[5] for t in self.text], ['seen'])
+
+    def test_a_wide_mail_is_made_to_fit(self):
+        html = ('<body style="margin:0"><table width="1000" cellspacing="0" cellpadding="0"><tr><td width="900" height="100">x</td>'
+                '<td width="100" style="background-color:rgb(0,200,0)"><a href="https://a.example/">end</a></td></tr></table></body>')
+        pixel, _ = self.render(ORIGINAL, html)
+        self.assert_color(pixel(670, 10), (0, 200, 0))
+        x, _, w, _ = self.links[0][1][0]
+        self.assertTrue(600 <= x and x + w <= 680, self.links)
+
+    def test_words_break_only_when_nothing_else_fits(self):
+        cells = '<td>Status</td><td>' + 'some words ' * 40 + '</td>'
+        self.render(ORIGINAL, '<table><tr>%s</tr></table>' % cells)
+        self.assertEqual(self.text[0][5], 'Status')
+        self.render(ORIGINAL, '<table><tr><td>%s</td><td>end</td></tr></table>' % ('x' * 600))
+        self.assertEqual(self.text[-1][5], 'end')
+
+    def test_a_long_mail_is_drawn(self):
+        pixel, height = self.render(ORIGINAL, '<body style="margin:0"><div style="height:9000px"></div><div style="height:50px;background:rgb(0,200,0)">end</div>')
+        self.assertGreaterEqual(height, 9050)
+        self.assert_color(pixel(340, 9030), (0, 200, 0))
+        self.assertEqual([t[5] for t in self.text], ['end'])
+        _, height = self.render(ORIGINAL, '<p>' + 'word ' * 60000 + '</p>')
+        self.assertLessEqual(height, 16384)
 
     def test_bad_input_is_refused(self):
         for html in (b'a\x00b', b'\xff\xfe', b'x' * (8388608 + 1)):

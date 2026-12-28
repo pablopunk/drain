@@ -44,6 +44,11 @@ pub enum Msg {
     // The links of an HTML mail: `f` and its hints, and the pointer on them.
     Links, LinkKey(u32), LinkNext, LinkPrev, LinkScroll(f32)
     LinkAt(u64), LinkHover(u64), LinkLeave(u64)
+    /// The text of an open mail: a press on it (its count of clicks), Shift with one, the drag,
+    /// the release (over the link it began on, if any), and the pointer coming onto it.
+    TextDown(drain.text.Pointer, u32), TextExtend(drain.text.Pointer), TextTo(drain.text.Pointer)
+    TextUp(Option<u64>), TextOver(bool)
+    Copy, SelectText
     AttachmentNext, AttachmentAt(u64), AttachmentOpen, AttachmentSave
     Ai(drain.ai.Msg)
     SignIn, CancelSignIn, SignOut, TrySample, LeaveSample, Reload, RefreshInbox, RetrySave
@@ -99,6 +104,16 @@ pub struct State {
     pub pictures: drain.images.Pictures = drain.images.Pictures {}
     /// The links in the picture of the HTML mail.
     pub links: Vec<drain.links.Link> = []
+    /// The mail that picture is of, the text in it, and what of the text is marked.
+    pub html_mail: str = ""
+    pub text: Vec<drain.text.Run> = []
+    pub marked: Option<drain.text.Marked> = .None
+    /// The button is down on the text, with the pointer there, and whether it has moved since.
+    pub pressing: Option<drain.text.Pointer> = .None
+    pub dragged: bool = false
+    pub over_text: bool = false
+    /// Text the loop puts on the clipboard.
+    pub copying: str = ""
     /// What has been typed of a hint label, while the hints are up.
     pub hints: Option<str> = .None
     /// The link `Tab` is on while the hints are up, and the one under the pointer.
@@ -517,7 +532,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let _ = refilter(mut s)
     let before = drain.anim.capture(s)
     // The pointer moves the list itself, so these are never eased.
-    let direct = msg is .LinkHover(_) | .LinkLeave(_) | .ScrollBy(_) | .ScrollTo(_) | .PaintStart(_) | .PaintTo(_) | .RangeTo(_) | .ToggleAt(_) | .OpenAt(_)
+    let direct = msg is .TextDown(_, _) | .TextExtend(_) | .TextTo(_) | .TextUp(_) | .TextOver(_) | .LinkHover(_) | .LinkLeave(_) | .ScrollBy(_) | .ScrollTo(_) | .PaintStart(_) | .PaintTo(_) | .RangeTo(_) | .ToggleAt(_) | .OpenAt(_)
     handle(mut s, move msg, mut cmds)
     if refilter(mut s) { reveal(mut s) }
     drain.anim.observe(mut s, move before, direct)
@@ -577,6 +592,7 @@ priv fn in_palette(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if on_text(mut s, msg) { return }
     match msg {
         .LinkHover(i) => { s.link_hover = .Some(i); return }
         .LinkLeave(i) => { if s.link_hover == .Some(i) { s.link_hover = .None }; return }
@@ -589,6 +605,9 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if has_links(s) && in_links(mut s, msg) { return }
     // Anything else puts the hints away.
     close_hints(mut s)
+    if msg == .Copy { copy_text(mut s); return }
+    if msg == .SelectText { if has_text(s) { s.marked = drain.text.all(s.text) }; return }
+    if msg == .Close && !s.help && has_text(s) && s.marked.is_some() { s.marked = .None; return }
     if msg == .Palette {
         open_palette(mut s, mut cmds)
         return
@@ -784,10 +803,84 @@ priv fn demo_inline(mut s: State, m: drain.gmail.FullMessage) {
     }
 }
 
-/// The HTML mail on screen has links.
-pub fn has_links(s: State) -> bool {
+/// The picture there is is of `m`.
+pub fn pictured(s: State, m: drain.gmail.FullMessage) -> bool { !s.html_image.is_none() && s.html_mail == m.id }
+
+priv fn picture_up(s: State) -> bool {
     let reading = if s.search.active { s.search.reading } else { s.screen == .Inbox && s.reading }
-    !s.links.is_empty() && reading && !s.help && s.reader_message is .Some(m) && !m.html.is_empty()
+    reading && !s.help && s.reader_message is .Some(m) && pictured(s, m)
+}
+
+/// The mail on screen has links.
+pub fn has_links(s: State) -> bool { !s.links.is_empty() && picture_up(s) }
+
+/// The mail on screen has text to select.
+pub fn has_text(s: State) -> bool { !s.text.is_empty() && picture_up(s) }
+
+/// Whether `msg` was the pointer on the text of the mail, which is then done.
+priv fn on_text(mut s: State, msg: Msg) -> bool {
+    match msg {
+        .TextDown(at, clicks) => {
+            let unit = if clicks >= 3 { drain.text.Unit.Paragraph } else if clicks == 2 { drain.text.Unit.Word } else { drain.text.Unit.Char }
+            s.pressing = .Some(at)
+            s.dragged = false
+            s.marked = if drain.text.unit_at(s.text, unit, at.x, at.y) is .Some(span) {
+                .Some(drain.text.Marked { unit, origin: span, span })
+            } else { .None }
+        }
+        .TextExtend(at) => {
+            s.pressing = .Some(at)
+            s.dragged = true
+            if s.marked is .Some(m) {
+                s.marked = .Some(drain.text.reach(s.text, m, at.x, at.y))
+            } else if drain.text.unit_at(s.text, .Char, at.x, at.y) is .Some(span) {
+                s.marked = .Some(drain.text.Marked { unit: .Char, origin: span, span })
+            }
+        }
+        .TextTo(at) => {
+            let .Some(was) = s.pressing else { return true }
+            // A click may shake a little.
+            if !s.dragged && std.f32.abs(at.x - was.x) + std.f32.abs(at.y - was.y) < 4.0 { return true }
+            s.dragged = true
+            s.pressing = .Some(at)
+            if s.marked is .Some(m) { s.marked = .Some(drain.text.reach(s.text, m, at.x, at.y)) }
+        }
+        .TextUp(link) => {
+            let clicked = s.pressing.is_some() && !s.dragged
+            s.pressing = .None
+            if s.marked is .Some(m) && m.span.is_empty() { s.marked = .None }
+            if clicked && s.marked.is_none() && link is .Some(i) && has_links(s) { open_link(mut s, i) }
+        }
+        .TextOver(on) => s.over_text = on
+        _ => return false
+    }
+    true
+}
+
+/// Goes on scrolling, and marking, while the pointer is held past the edge of the window.
+pub fn creep(mut s: State) -> bool {
+    let .Some(at) = s.pressing else { return false }
+    if at.pull == 0.0 || !s.dragged { return false }
+    let next = drain.text.Pointer { y: at.y + at.pull / at.scale, ..at }
+    if next.y < -200.0 || next.y > s.html_height + 200.0 { return false }
+    s.pressing = .Some(next)
+    s.reader_scroll += at.pull
+    if s.marked is .Some(m) { s.marked = .Some(drain.text.reach(s.text, m, next.x, next.y)) }
+    true
+}
+
+/// Copies what is marked, or with nothing marked the whole mail.
+priv fn copy_text(mut s: State) {
+    if !has_text(s) { return }
+    let what = "selection"
+    let marked = s.marked
+    if marked.is_none() {
+        what = "mail"
+        marked = drain.text.all(s.text)
+    }
+    let .Some(m) = marked else { return }
+    s.copying = drain.text.words(s.text, m.span)
+    s.alert = "Copied the $what"
 }
 
 priv fn close_hints(mut s: State) {
@@ -800,6 +893,10 @@ pub fn drop_links(mut s: State) {
     close_hints(mut s)
     s.links = []
     s.link_hover = .None
+    s.text = []
+    s.marked = .None
+    s.pressing = .None
+    s.over_text = false
 }
 
 /// Whether `msg` was for the links, which is then done.
@@ -1597,10 +1694,11 @@ pub fn reader_mail(s: State, m: drain.inbox.Mail, mut v: ui.View<Msg>, h: f32) {
             if !full.reply_to.is_empty() { v.text_box("reply_to", "Reply-To: ${full.reply_to}", .Fill, .Hug, muted) }
             if !full.date.is_empty() { v.text_box("date", "Date: ${full.date}", .Fill, .Hug, muted) }
             if !full.attachments.is_empty() { reader_attachments(s, full.attachments, mut v) }
-            if !full.html.is_empty() && !s.html_image.is_none() {
+            if pictured(s, full) {
                 let note = drain.images.note(s.pictures, full.id)
                 if !note.is_empty() { v.text("images-note", note, muted) }
                 html_body(s, mut v, body_width)
+                if s.html_height >= MAX_PAGE { v.text("cut", "This mail is too long to show whole.", muted) }
             } else if full.body.is_empty() {
                 v.text_box("body-status", if m.preview.is_empty() { "No readable message body." } else { "No readable message body. Gmail preview:" }, .Fill, .Hug, muted)
                 if !m.preview.is_empty() { v.text_box("body-preview", m.preview, .Fill, .Hug, text) }
@@ -1626,6 +1724,9 @@ priv fn placed(x: f32, y: f32, w: f32, h: f32) -> ui.Box {
     ui.Box { w: .Fixed(x + w), h: .Fixed(y + h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }
 }
 
+/// The reader cuts a page off here, in its pixels.
+pub const MAX_PAGE: f32 = 15990.0
+
 /// The picture of the HTML mail, `width` points wide, with its links over it.
 priv fn html_body(s: State, mut v: ui.View<Msg>, width: f32) {
     let p = s.pal
@@ -1647,7 +1748,21 @@ priv fn html_body(s: State, mut v: ui.View<Msg>, width: f32) {
                     v.rect("link", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: if on { lit } else { ui.StyleId.none() } })
                     clickable(s, acts, mut v, .LinkAt(i))
                     let lit_now = s.link_hover == .Some(i)
-                    on_pointer(s, acts, mut v, .LinkHover(i), { move e => pointed(i, lit_now, e) })
+                    on_pointer(s, acts, mut v, .LinkHover(i), { move e => pointed(s, i, lit_now, at, width / 680.0, e) })
+                }
+                n += 1
+            }
+        }
+        // After the links, whose places in the stack must stay the same while the pointer is down.
+        if s.marked is .Some(m) {
+            let glow = v.style(ui.Style { bg: .Some(p.accent.with_alpha(0.2)) })
+            let k = width / 680.0
+            for bar in drain.text.bars(s.text, m.span) {
+                let y = bar.y.to_f32() * k
+                let h = bar.h.to_f32() * k
+                if y + h > height + 1.0 { continue }
+                v.col_ix(n, placed(bar.x.to_f32() * k, y, bar.w.to_f32() * k, h)) { mut v =>
+                    v.rect("mark", ui.Box { w: .Fixed(bar.w.to_f32() * k), h: .Fixed(h), style: glow })
                 }
                 n += 1
             }
@@ -1672,14 +1787,56 @@ priv fn html_body(s: State, mut v: ui.View<Msg>, width: f32) {
             }
         }
     }
+    if has_text(s) { on_pointer(s, acts, mut v, .TextOver(true), { move e => pressed(s, width / 680.0, e) }) }
 }
 
-/// The pointer coming onto and leaving a link; the wheel passes on to the mail.
-priv fn pointed(i: u64, already: bool, move e: ui.InputEvent) -> ui.Reply<Msg> {
+/// The pointer coming onto and leaving a link, and pressing it, which may begin a selection; the
+/// wheel passes on to the mail. `at` is where the link is on the picture.
+priv fn pointed(s: State, i: u64, already: bool, at: ui.Rect, scale: f32, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    if has_text(s) {
+        if marking(s, .Some(i), at.x, at.y, scale, e) is .Some(msg) { return .Send(msg) }
+    }
     match e.kind {
         .Move => if already { .Pass } else { .Send(.LinkHover(i)) }
         .Leave => .Send(.LinkLeave(i))
         _ => .Pass
+    }
+}
+
+/// The pointer on the picture, where it isn't on a link.
+priv fn pressed(s: State, scale: f32, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    if marking(s, .None, 0.0, 0.0, scale, e) is .Some(msg) { return .Send(msg) }
+    match e.kind {
+        .Move => {
+            let over = drain.text.over(s.text, e.x / scale, e.y / scale)
+            if over == s.over_text { .Pass } else { .Send(.TextOver(over)) }
+        }
+        .Leave => if s.over_text { .Send(.TextOver(false)) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// What the pointer does to the selection from a node at `x`, `y` of the picture.
+priv fn marking(s: State, link: Option<u64>, x: f32, y: f32, scale: f32, e: ui.InputEvent) -> Option<Msg> {
+    let at = drain.text.Pointer { x: (x + e.x) / scale, y: (y + e.y) / scale, scale }
+    match e.kind {
+        .Down { button, clicks } => if button != .Left {
+            .None
+        } else if e.mods.shift {
+            .Some(.TextExtend(at))
+        } else {
+            .Some(.TextDown(at, clicks))
+        }
+        .Move => if s.pressing.is_none() { .None } else {
+            let on_window = e.rect.y + e.y
+            let top = HEADER_H + 24.0
+            let bottom = HEADER_H + s.list_h - 24.0
+            let past = if on_window < top { on_window - top } else if on_window > bottom { on_window - bottom } else { 0.0 }
+            .Some(.TextTo(drain.text.Pointer { pull: std.num.clamp(past * 0.3, -24.0, 24.0), ..at }))
+        }
+        .Up { button } => if s.pressing.is_none() { .None } else { .Some(.TextUp(link)) }
+        .Cancel => if s.pressing.is_none() { .None } else { .Some(.TextUp(.None)) }
+        _ => .None
     }
 }
 

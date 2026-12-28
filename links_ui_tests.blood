@@ -42,6 +42,7 @@ priv fn reading(mut w: ui.Scene<Msg>, move links: Vec<drain.links.Link>) -> Run 
     tap(mut w, mut r, ui.KeyIn.Enter)
     apply_event(mut r.s, .Message(drain.gmail.FullMessage { id: "a1", html: "<p>hi</p>", body: "hi" }))
     r.s.html_image = ui.ImageId { raw: 7u32 }
+    r.s.html_mail = "a1"
     r.s.html_height = 300.0
     r.s.links = links
     r
@@ -207,4 +208,61 @@ test "an address that is not safe is never handed on" {
     hit(mut w, mut r, 'f')
     hit(mut w, mut r, 'a')
     assert r.s.open_url.is_empty()
+}
+
+/// `two`, with "hello world" across the page under the first link and "ab" on it.
+priv fn worded(mut w: ui.Scene<Msg>) -> Run {
+    let r = two(mut w)
+    for line in ["1 100 45 20 10,10 ab", "1 0 100 20 10,10,10,10,10,10,10,10,10,10,10 hello world"] {
+        if drain.text.parse(line) is .Some(run) { r.s.text.push(move run) }
+    }
+    r
+}
+
+priv fn on_page(mut w: ui.Scene<Msg>, mut r: Run, x: f32, y: f32) -> (f32, f32) {
+    let (left, top, _, _) = clickable_box(mut w, mut r, 0, 960.0)
+    (left - 100.0 + x, top - 40.0 + y)
+}
+
+test "dragging over the text marks it, ctrl+c copies it and esc lets it go" {
+    let w = link_scene(960.0)
+    let r = worded(mut w)
+    let (x, y) = on_page(mut w, mut r, 1.0, 110.0)
+    link_input(mut w, mut r, .Move { x, y })
+    assert r.s.over_text
+    link_input(mut w, mut r, .Down { x, y })
+    link_input(mut w, mut r, .Move { x: x + 25.0, y })
+    link_input(mut w, mut r, .Move { x: x + 50.0, y })
+    link_input(mut w, mut r, .Up { x: x + 50.0, y })
+    assert r.s.pressing.is_none()
+    link_input(mut w, mut r, .Move { x: x + 90.0, y })
+    link_input(mut w, mut r, .Key { key: ui.KeyIn.Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+    assert r.s.copying == "hello"
+    tap(mut w, mut r, ui.KeyIn.Escape)
+    assert r.s.marked.is_none() && r.s.reading
+    link_input(mut w, mut r, .Key { key: ui.KeyIn.Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    link_input(mut w, mut r, .Key { key: ui.KeyIn.Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+    assert r.s.copying.contains("ab") && r.s.copying.contains("hello world") && r.s.inbox.selected_count() == 0
+    tap(mut w, mut r, ui.KeyIn.Escape)
+    tap(mut w, mut r, ui.KeyIn.Escape)
+    assert !r.s.reading
+}
+
+test "a drag that begins on a link marks its words, and a click still opens it, once" {
+    let w = link_scene(960.0)
+    let r = worded(mut w)
+    let (x, y) = on_page(mut w, mut r, 101.0, 55.0)
+    link_input(mut w, mut r, .Down { x, y })
+    link_input(mut w, mut r, .Move { x: x + 30.0, y })
+    link_input(mut w, mut r, .Up { x: x + 30.0, y })
+    assert r.s.open_url.is_empty()
+    assert r.s.marked is .Some(m) && drain.text.words(r.s.text, m.span) == "ab"
+    tap(mut w, mut r, ui.KeyIn.Escape)
+    r.got = []
+    link_input(mut w, mut r, .Down { x: x + 60.0, y })
+    link_input(mut w, mut r, .Up { x: x + 60.0, y })
+    assert r.s.open_url == "https://a.example/"
+    let opens: u64 = 0
+    for m in r.got { if m == .LinkAt(0) || m == .TextUp(.Some(0)) { opens += 1 } }
+    assert opens == 1
 }
