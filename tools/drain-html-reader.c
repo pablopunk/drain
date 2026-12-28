@@ -11,6 +11,7 @@
 #include <webkit/webkit.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Where the links are, for drain to lay over the picture. Run by drain, never by the email, in a
  * script world of its own, so nothing in the email can stand in for what it calls. The same
@@ -188,7 +189,8 @@ int main(int argc, char **argv) {
         "default-content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'", NULL);
     g_object_unref(session); g_object_unref(settings);
     char *bg=gdk_rgba_to_string(&palette[0]), *fg=gdk_rgba_to_string(&palette[1]), *accent=gdk_rgba_to_string(&palette[2]), *border=gdk_rgba_to_string(&palette[3]);
-    char *css = g_strdup_printf("html { max-height: 16000px !important; overflow: hidden !important; } body { max-height: 16000px !important; overflow: clip !important; overflow-wrap:break-word; } img { max-width:100%% !important; height:auto; } %s", strcmp(argv[1], "original") == 0 ? "" : g_strdup_printf(":root {color-scheme:%s !important;background:%s !important;} body,body * {color:%s !important;background-color:transparent !important;background-image:none !important;border-color:%s !important;text-shadow:none !important;box-shadow:none !important;} body a,body a * {color:%s !important;}", argv[2],bg,fg,border,accent));
+    /* What the email puts outside the body is cut off with it: WebKit would paint a page of any size. */
+    char *css = g_strdup_printf("html { min-width: 0 !important; min-height: 0 !important; max-height: 16000px !important; overflow: hidden !important; } body { position: relative !important; min-width: 0 !important; min-height: 0 !important; max-height: 16000px !important; overflow: clip !important; overflow-wrap:break-word; } img { max-width:100%% !important; height:auto; } %s", strcmp(argv[1], "original") == 0 ? "" : g_strdup_printf(":root {color-scheme:%s !important;background:%s !important;} body,body * {color:%s !important;background-color:transparent !important;background-image:none !important;border-color:%s !important;text-shadow:none !important;box-shadow:none !important;} body a,body a * {color:%s !important;}", argv[2],bg,fg,border,accent));
     WebKitUserStyleSheet *sheet=webkit_user_style_sheet_new(css,WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,WEBKIT_USER_STYLE_LEVEL_USER,NULL,NULL);
     webkit_user_content_manager_add_style_sheet(webkit_web_view_get_user_content_manager(view),sheet);
     webkit_user_style_sheet_unref(sheet); g_free(css); g_free(bg); g_free(fg); g_free(accent); g_free(border);
@@ -198,6 +200,8 @@ int main(int argc, char **argv) {
     g_signal_connect(view,"load-changed",G_CALLBACK(loaded),NULL);
     g_signal_connect(view,"web-process-terminated",G_CALLBACK(terminated),NULL);
     loop=g_main_loop_new(NULL,FALSE); g_timeout_add_seconds(15,timeout,NULL);
+    /* Should WebKit keep even the loop from running. */
+    alarm(20);
     webkit_web_view_load_html(view,html->str,NULL); g_main_loop_run(loop);
     g_free(header); g_main_loop_unref(loop); g_string_free(html,TRUE); return status;
 }

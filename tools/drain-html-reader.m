@@ -171,8 +171,8 @@ static NSString *color(const char *text) {
  * first cascade layer, so its `!important` rules beat the email's, however specific. */
 static NSString *document(NSString *email, BOOL theme, NSString *scheme, NSString *background, NSString *text, NSString *accent, NSString *muted) {
     NSMutableString *css = [NSMutableString stringWithString:
-        @"html{max-height:16000px !important;overflow:hidden !important}"
-         "body{max-height:16000px !important;overflow:clip !important;overflow-wrap:break-word}img{max-width:100% !important;height:auto}"];
+        @"html{min-width:0 !important;min-height:0 !important;max-height:16000px !important;overflow:hidden !important}"
+         "body{position:relative !important;min-width:0 !important;min-height:0 !important;max-height:16000px !important;overflow:clip !important;overflow-wrap:break-word}img{max-width:100% !important;height:auto}"];
     if (theme) {
         [css appendFormat:
             @":root{color-scheme:%@ !important;background:%@ !important}"
