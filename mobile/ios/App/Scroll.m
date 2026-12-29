@@ -88,6 +88,9 @@ int drain_ios_way(void) { return way; }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
+    // A list that changed width, on folding or turning, has nothing to scroll sideways.
+    CGSize all = self.contentSize;
+    if (all.width && all.width != self.bounds.size.width) self.contentSize = CGSizeMake(self.bounds.size.width, all.height);
     // The surface stays where the screen is, behind the indicator and the refresh control.
     self.surface.frame = self.bounds;
 }

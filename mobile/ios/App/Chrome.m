@@ -42,6 +42,8 @@ static UIBarButtonItem *button(NSString *symbol, NSString *label, void (^used)(v
 @property(nonatomic) UIViewController *screen;
 @property(nonatomic) UINavigationController *nav;
 @property(nonatomic) DrainScroll *scroll;
+@property(nonatomic) NSArray<NSLayoutConstraint *> *full, *beside;
+@property(nonatomic) UILabel *count;
 @property(nonatomic) UISearchController *search;
 @property(nonatomic) DrainSettings *settings;
 @property(nonatomic) DrainTabs *tabs;
@@ -106,10 +108,16 @@ static DrainList *list;
     return self;
 }
 
+/// Whether the system stacks the bars down a side of the screen, as on the iPhone Duo folded.
+- (BOOL)side {
+    if (@available(iOS 27.1, *)) return self.screen.traitCollection.verticalBarEdge != UIVerticalBarEdgeUnspecified;
+    return NO;
+}
+
 - (void)host:(UIView *)surface {
     UIView *root = self.screen.view;
     self.scroll = [[DrainScroll alloc] initWithFrame:root.bounds];
-    self.scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
     self.scroll.delegate = self;
     [surface removeFromSuperview];
     surface.translatesAutoresizingMaskIntoConstraints = YES;
@@ -117,6 +125,24 @@ static DrainList *list;
     [self.scroll addSubview:surface];
     self.scroll.surface = surface;
     [root addSubview:self.scroll];
+    // Beside a column of bars the list ends before it, and otherwise runs edge to edge.
+    UILayoutGuide *safe = root.safeAreaLayoutGuide;
+    self.full = @[ [self.scroll.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+                   [self.scroll.trailingAnchor constraintEqualToAnchor:root.trailingAnchor] ];
+    self.beside = @[ [self.scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+                     [self.scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor] ];
+    [NSLayoutConstraint activateConstraints:@[ [self.scroll.topAnchor constraintEqualToAnchor:root.topAnchor],
+                                               [self.scroll.bottomAnchor constraintEqualToAnchor:root.bottomAnchor] ]];
+    [NSLayoutConstraint activateConstraints:self.side ? self.beside : self.full];
+    if (@available(iOS 27.1, *)) {
+        __weak DrainList *me = self;
+        [self.screen registerForTraitChanges:UITraitCollection.systemTraitsAffectingVerticalBarEdge
+                                 withHandler:^(UIViewController *screen, UITraitCollection *before) {
+            [NSLayoutConstraint deactivateConstraints:me.side ? me.full : me.beside];
+            [NSLayoutConstraint activateConstraints:me.side ? me.beside : me.full];
+            if (me.state) [me show:me.state];
+        }];
+    }
     [self.screen setContentScrollView:self.scroll forEdge:NSDirectionalRectEdgeAll];
     [self build];
     UIRefreshControl *pull = [UIRefreshControl new];
@@ -146,6 +172,19 @@ static DrainList *list;
         edge.edge = UIRectEdgeTop;
         [self.tabs addInteraction:edge];
     }
+
+    // Beside the column there is no bar to hold the count, so it takes the tabs' place.
+    self.count = [UILabel new];
+    self.count.translatesAutoresizingMaskIntoConstraints = NO;
+    self.count.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    self.count.adjustsFontForContentSizeCategory = YES;
+    self.count.textColor = DrainAccent();
+    self.count.hidden = YES;
+    [root addSubview:self.count];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.count.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [self.count.bottomAnchor constraintEqualToAnchor:safe.topAnchor constant:-16],
+    ]];
 
     UIButtonConfiguration *look = UIButtonConfiguration.grayButtonConfiguration;
     if (@available(iOS 26.0, *)) look = UIButtonConfiguration.glassButtonConfiguration;
@@ -362,6 +401,8 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
     item.backButtonTitle = state[@"back"];
 
     NSString *mode = picked ? (searching ? @"picked-search" : @"picked") : @"plain";
+    BOOL side = self.side;
+    if (side) mode = [mode stringByAppendingString:@"-side"];
     static NSString *shown;
     if (![mode isEqualToString:shown]) {
         shown = mode;
@@ -378,7 +419,7 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
         item.hidesSearchBarWhenScrolling = NO;
         if (@available(iOS 26.0, *)) {
             item.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementIntegratedButton;
-            item.searchBarPlacementAllowsToolbarIntegration = NO;
+            item.searchBarPlacementAllowsToolbarIntegration = side;
         }
         UIBarButtonItem *(^room)(void) = ^{ return [UIBarButtonItem flexibleSpaceItem]; };
         UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[UIMenu menuWithChildren:@[
@@ -396,9 +437,26 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
             button(@"clock", @"later", ^{ DrainAct(@"later"); }), room(), more,
         ];
         if (!picked) self.screen.toolbarItems = nil;
+        if (@available(iOS 26.0, *)) if (side) {
+            // No bar across the top: everything goes down the column, search and settings at its
+            // foot under the thumb.
+            if (!picked) {
+                self.screen.toolbarItems = @[ item.leftBarButtonItems.firstObject, item.searchBarPlacementBarButtonItem ];
+            } else {
+                NSMutableArray *column = [NSMutableArray arrayWithArray:item.leftBarButtonItems];
+                [column addObjectsFromArray:item.rightBarButtonItems];
+                [column addObject:room()];
+                [column addObjectsFromArray:self.screen.toolbarItems];
+                self.screen.toolbarItems = column;
+            }
+            item.leftBarButtonItems = item.rightBarButtonItems = nil;
+        }
     }
 
     NSArray<NSString *> *names = state[@"tabs"];
+    BOOL counted = side && picked && !searching, tabbed = names.count > 0;
+    self.count.hidden = !counted;
+    self.count.text = item.title;
     if (picked || searching) names = @[];
     // Hidden while picking or searching, they stay as they were, scrolled where they were.
     if (names.count) [self.tabs show:names selected:[state[@"tab"] integerValue]];
@@ -412,7 +470,9 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
     CGFloat under = news.length ? 44 : 0;
     self.tabsFoot.constant = -under - 6;
     self.tabsTall.constant = self.tabs.height;
-    UIEdgeInsets room = UIEdgeInsetsMake(under + (names.count ? self.tabs.height + 12 : 0), 0, 0, 0);
+    // The count keeps the tabs' room, so that no row moves when a selection starts or ends.
+    CGFloat strip = names.count || (counted && tabbed) ? self.tabs.height + 12 : counted ? 44 : 0;
+    UIEdgeInsets room = UIEdgeInsetsMake(under + strip, 0, 0, 0);
     if (!UIEdgeInsetsEqualToEdgeInsets(self.screen.additionalSafeAreaInsets, room)) self.screen.additionalSafeAreaInsets = room;
 
     if (!searching && self.search.active) self.search.active = NO;
@@ -440,7 +500,6 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
     NSString *screen = state[@"screen"];
     BOOL welcome = [screen isEqualToString:@"welcome"];
     self.scroll.scrollEnabled = !welcome;
-    [self.nav setNavigationBarHidden:welcome animated:NO];
     if (self.leaving && ![screen isEqualToString:self.leaving]) self.leaving = nil;
 
     UIViewController *wanted = nil;
@@ -463,19 +522,22 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
         self.scroll.contentSize = CGSizeZero;
         [self report];
     }
-    [self tools];
+    [self tools:self.nav.topViewController animated:YES];
     [self toast:state[@"toast"] undo:[state[@"undo"] boolValue]];
 }
 
-- (void)tools {
-    UIViewController *top = self.nav.topViewController;
-    BOOL wanted = [top isKindOfClass:DrainReader.class]
-        || (top == self.screen && [self.state[@"selected"] integerValue] > 0);
-    if (self.nav.toolbarHidden == wanted) [self.nav setToolbarHidden:!wanted animated:YES];
+/// The bars that `top` shows.
+- (void)tools:(UIViewController *)top animated:(BOOL)animated {
+    BOOL welcome = [self.state[@"screen"] isEqualToString:@"welcome"];
+    BOOL list = top == self.screen, picked = [self.state[@"selected"] integerValue] > 0;
+    BOOL bare = welcome || (self.side && list);
+    if (self.nav.navigationBarHidden != bare) [self.nav setNavigationBarHidden:bare animated:NO];
+    BOOL wanted = [top isKindOfClass:DrainReader.class] || (list && !welcome && (picked || self.side));
+    if (self.nav.toolbarHidden == wanted) [self.nav setToolbarHidden:!wanted animated:animated];
 }
 
 - (void)navigationController:(UINavigationController *)nav willShowViewController:(UIViewController *)next animated:(BOOL)animated {
-    if (next == self.screen && ![self.state[@"selected"] integerValue]) [nav setToolbarHidden:YES animated:animated];
+    if (next == self.screen) [self tools:next animated:animated];
 }
 
 // Going back is UIKit's, with the button or the swipe; Blood hears once it has happened.
@@ -485,7 +547,7 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
         self.leaving = screen;
         DrainAct([screen isEqualToString:@"reader"] ? @"close" : @"help_close");
     }
-    [self tools];
+    [self tools:self.nav.topViewController animated:YES];
     [self placeToast];
 }
 

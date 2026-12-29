@@ -270,6 +270,8 @@ priv fn route(mut a: App, mut w: ui.Scene<drain.Msg>, ev: ui.engine.HostEvent) {
     if ev.kind == ui.engine.EV_RESIZE {
         a.width = dp(ev.a)
         a.height = dp(ev.b)
+        // Rows are cut to the width, which the scene does not know they read: draw them again.
+        w.invalidate()
     }
     let swipe = std.mem.take(mut a.swipe)
     if swipe is .Some(sw) {
