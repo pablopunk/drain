@@ -313,6 +313,8 @@ priv fn pop(mut c: Client) {
 
 /// Reports that the current request did not work, and drops it.
 priv fn fail_front(mut c: Client, why: str) {
+    // A load that fails before the address is known asks for it again the next time.
+    if c.queue.get_view(0) is .Some(.Load) { c.asked_account = false }
     // Without the labels the rows only lack their chips, so that is not worth a message.
     // Nor, without the address, do requests to the model only say less.
     if c.queue.get_view(0) is .Some(.Labels) || c.queue.get_view(0) is .Some(.Profile) {

@@ -55,7 +55,7 @@ final class ListScreen {
     private EditText query;
     private LinearLayout bar, welcome;
     private TextView said;
-    private MaterialButton signIn, scan, cancel, forget;
+    private MaterialButton signIn, scan, cancel, forget, again;
     private CircularProgressIndicator waiting;
     private Snackbar snackbar;
     private String snacked = "";
@@ -202,10 +202,13 @@ final class ListScreen {
         forget = new MaterialButton(context, null, R.attr.materialButtonOutlinedStyle);
         forget.setText("Remove");
         forget.setOnClickListener(v -> Platform.act("forget"));
+        again = new MaterialButton(context);
+        again.setText("Try again");
+        again.setOnClickListener(v -> Platform.act("retry"));
         welcome.addView(name, Kit.row(Kit.MATCH, Kit.WRAP));
         welcome.addView(said, Kit.row(Kit.MATCH, Kit.WRAP));
         welcome.addView(waiting, Kit.row(Kit.WRAP, Kit.WRAP));
-        for (MaterialButton button : new MaterialButton[] {signIn, scan, cancel, forget}) {
+        for (MaterialButton button : new MaterialButton[] {signIn, scan, cancel, forget, again}) {
             LinearLayout.LayoutParams wide = Kit.row(Kit.dp(context, 260), Kit.dp(context, 56));
             wide.topMargin = Kit.dp(context, 8);
             welcome.addView(button, wide);
@@ -229,6 +232,7 @@ final class ListScreen {
             signIn.setText(refused ? "Sign in again" : "Sign in with Google");
             signIn.setVisibility(can ? View.VISIBLE : View.GONE);
             forget.setVisibility(refused ? View.VISIBLE : View.GONE);
+            again.setVisibility(stage.equals("failed") ? View.VISIBLE : View.GONE);
             scan.setVisibility(can && next.optBoolean("scan") ? View.VISIBLE : View.GONE);
             cancel.setVisibility(stage.equals("signingin") ? View.VISIBLE : View.GONE);
             waiting.setVisibility(stage.equals("wait") ? View.VISIBLE : View.GONE);

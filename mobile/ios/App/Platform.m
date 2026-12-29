@@ -19,7 +19,7 @@
 
 // `loop.blood`'s codes, both ways.
 enum { OutLog, OutReader, OutReaderHide, OutImages, OutSheet, OutPrompt, OutCloseBrowser, OutFrame, OutHaptic, OutScan, OutScanState, OutScanDone, OutChrome, OutScrollBy, OutStrips, OutFavicons };
-enum { InAppearance = 1001, InForeground, InSheet, InReaderSwipe, InReport, InImages, InPrompt, InScanned = 1009, InFavicons = 1013 };
+enum { InAppearance = 1001, InForeground, InSheet, InReaderSwipe, InReport, InImages, InPrompt, InScanned = 1009, InFavicons = 1013, InOnline = 1015 };
 
 static __weak UIViewController *screen;
 
@@ -946,5 +946,12 @@ void DrainAttach(UIViewController *controller) {
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) { tell(InForeground, @""); }];
+    static nw_path_monitor_t network;
+    network = nw_path_monitor_create();
+    nw_path_monitor_set_queue(network, dispatch_get_main_queue());
+    nw_path_monitor_set_update_handler(network, ^(nw_path_t path) {
+        if (nw_path_get_status(path) == nw_path_status_satisfied) tell(InOnline, @"");
+    });
+    nw_path_monitor_start(network);
     [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { tick(); }];
 }

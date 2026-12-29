@@ -156,7 +156,7 @@ priv fn chrome(a: App) -> str {
         back: if s.search.active { "Search" } else if s.later_tab { "Later" } else if s.tab.is_empty() { "All" } else { s.tab.clone() }
         selected: selected_count(s)
         said: if refused(s) { "${s.refused} needs signing in again" } else if !s.alert.is_empty() { s.alert.clone() } else { s.status.clone() }
-        stage: if refused(s) { "refused" } else if s.screen == .SignIn { "signin" } else if s.screen == .SigningIn { "signingin" } else { "wait" }
+        stage: if refused(s) { "refused" } else if s.screen == .Loading && s.load_failed { "failed" } else if s.screen == .SignIn { "signin" } else if s.screen == .SigningIn { "signingin" } else { "wait" }
         scan: a.can_scan
         searching: s.search.active
         query: s.search.query.clone()
@@ -235,6 +235,7 @@ priv fn act(mut a: App, text: str, mut cmds: ui.Cmds<drain.Msg>) {
         "search_submit" => .SearchSubmit
         "tab" => .TabAt(n)
         "forget" => .ForgetRefused
+        "retry" => .Reload
         // What an account needs is in the settings.
         "news" => if for who in a.s.accounts { if who.expired { break true } } else { false } { .Help } else { .News }
         "undo" => .Undo

@@ -2444,6 +2444,15 @@ priv fn help(s: State, mut v: ui.View<Msg>, h: f32) {
     }
 }
 
+/// Asks again for what didn't come: the whole inbox, or the last sync.
+pub fn retry_load(mut s: State) -> bool {
+    if s.screen == .Loading && s.load_failed {
+        reload(mut s)
+        return true
+    }
+    s.sync_failed && refresh_inbox(mut s)
+}
+
 /// Keep the current inbox visible while asking Gmail for a fresh snapshot.
 pub fn refresh_inbox(mut s: State) -> bool {
     if !s.live || s.demo || s.screen != .Inbox || s.syncing { return false }

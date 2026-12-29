@@ -131,7 +131,9 @@ priv fn open_mail(s: drain.State) -> Option<drain.inbox.Mail> {
 priv fn news_line(a: App) -> str {
     let s = a.s
     if a.pull > 0.0 { return if a.pull >= PULL_AT { "↓ release to sync" } else { "↓ pull to sync" } }
-    if !s.alert.is_empty() { return s.alert.clone() }
+    // A sync that failed is said quietly, without the why: what was here stays.
+    let quiet = s.sync_failed && (s.alert.starts_with("Couldn't sync") || s.alert.starts_with("Couldn't load"))
+    if !s.alert.is_empty() && !quiet { return s.alert.clone() }
     if !s.search.active && !s.inbox.incoming.is_empty() { return "↑ ${s.inbox.incoming.len()} new" }
     if s.sync_failed { return "couldn't sync · try again" }
     if s.syncing { return "syncing…" }
@@ -429,7 +431,7 @@ priv fn rows(a: App, mut v: ui.View<drain.Msg>) {
 
 priv fn empty_line(s: drain.State) -> str {
     if s.search.active { if s.search.query.is_empty() { "from: has:attachment older_than:30d" } else if s.search.loading { "searching…" } else { "nothing found" } }
-    else if s.syncing { "" } else if drain.drained(s) { "inbox zero" } else { "nothing here" }
+    else if s.syncing { "" } else if s.sync_failed { "couldn't sync" } else if drain.drained(s) { "inbox zero" } else { "nothing here" }
 }
 
 priv fn list_body(a: App, mut v: ui.View<drain.Msg>) {

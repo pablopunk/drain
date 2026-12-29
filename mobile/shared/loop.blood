@@ -49,6 +49,8 @@ const IN_ACTION: u32 = 1011
 const IN_FAVICONS: u32 = 1013
 /// Android: the app is no longer in front. iOS sends nothing until it is again.
 const IN_BACKGROUND: u32 = 1014
+/// There is a network again.
+const IN_ONLINE: u32 = 1015
 
 const REFRESH_NS: u64 = 120_000_000_000
 const TOAST_NS: u64 = 6_000_000_000
@@ -323,10 +325,13 @@ priv fn native(mut a: App, kind: u32, text: str) {
         a.s.pal = colors(a, text == "light")
     } else if kind == IN_BACKGROUND {
         a.away = true
-    } else if kind == IN_FOREGROUND {
-        a.away = false
-        a.s.opening.since = .None
-        if drain.refresh_inbox(mut a.s) { a.log("foreground sync") }
+    } else if kind == IN_FOREGROUND || kind == IN_ONLINE {
+        if kind == IN_FOREGROUND {
+            a.away = false
+            a.s.opening.since = .None
+        }
+        // What didn't come is asked for again; coming back to the app also syncs.
+        if drain.retry_load(mut a.s) || kind == IN_FOREGROUND && drain.refresh_inbox(mut a.s) { a.log("sync") }
         // What couldn't be fetched without a network is asked for again.
         a.icon_sites = []
         a.icon_mails = 0

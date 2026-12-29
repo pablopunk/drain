@@ -51,7 +51,7 @@ static UIBarButtonItem *button(NSString *symbol, NSString *label, void (^used)(v
 @property(nonatomic) UILabel *name;
 @property(nonatomic) UIView *welcome;
 @property(nonatomic) UILabel *said;
-@property(nonatomic) UIButton *signIn, *scan, *cancel, *forget;
+@property(nonatomic) UIButton *signIn, *scan, *cancel, *forget, *again;
 @property(nonatomic) UIActivityIndicatorView *waiting;
 @property(nonatomic) UIButton *news;
 @property(nonatomic) NSLayoutConstraint *tabsFoot;
@@ -300,8 +300,9 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
         self.scan = welcomeButton(UIButtonConfiguration.grayButtonConfiguration, @"Scan from desktop", @"scan");
         self.cancel = welcomeButton(UIButtonConfiguration.grayButtonConfiguration, @"Cancel", @"cancel_signin");
         self.forget = welcomeButton(UIButtonConfiguration.grayButtonConfiguration, @"Remove", @"forget");
+        self.again = welcomeButton(UIButtonConfiguration.filledButtonConfiguration, @"Try again", @"retry");
         self.waiting = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-        UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[ name, self.said, self.waiting, self.signIn, self.scan, self.cancel, self.forget ]];
+        UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[ name, self.said, self.waiting, self.signIn, self.scan, self.cancel, self.forget, self.again ]];
         all.axis = UILayoutConstraintAxisVertical;
         all.spacing = 14;
         [all setCustomSpacing:28 afterView:self.said];
@@ -324,6 +325,7 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
     look.title = refused ? @"Sign in again" : @"Sign in with Google";
     self.signIn.configuration = look;
     self.forget.hidden = !refused;
+    self.again.hidden = ![stage isEqualToString:@"failed"];
     self.scan.hidden = !out || ![state[@"scan"] boolValue];
     self.cancel.hidden = ![stage isEqualToString:@"signingin"];
     if ([stage isEqualToString:@"wait"]) [self.waiting startAnimating];

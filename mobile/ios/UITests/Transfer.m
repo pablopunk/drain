@@ -156,6 +156,40 @@ static NSArray<NSString *> *codes(void) { return @[
     [self waitFor:@"ada@example.org"];
 }
 
+// Without a network the first load offers to try again, and does by itself on coming back.
+- (void)testLoadFailsAndIsRetried {
+    NSString *down = [dir stringByAppendingPathComponent:@"down"];
+    [NSData.data writeToFile:down atomically:YES];
+    [self launch:codes() env:@{ @"DRAIN_NET_FAIL" : down }];
+    [self waitFor:@"Scan from desktop"];
+    [[self labelled:@"Scan from desktop"] tap];
+    [self waitFor:@"From your computer"];
+    [app.buttons[@"Import"] tap];
+    [self waitFor:@"Couldn't load the inbox"];
+    XCTAssertFalse(app.activityIndicators.firstMatch.exists);
+    [self shot:@"32-load-failed"];
+    [app.buttons[@"Try again"] tap];
+    // The words are there from before: give the retry time to fail while the network is still gone.
+    [NSThread sleepForTimeInterval:2];
+    [self waitFor:@"Couldn't load the inbox"];
+    [NSFileManager.defaultManager removeItemAtPath:down error:nil];
+    [app.buttons[@"Try again"] tap];
+    [self waitFor:@"inbox zero"];
+
+    // With the list up, a sync that fails is only mentioned.
+    [NSData.data writeToFile:down atomically:YES];
+    [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
+    [app activate];
+    [self waitFor:@"couldn't sync · try again"];
+    XCTAssertFalse(app.alerts.firstMatch.exists);
+    [self shot:@"33-sync-failed"];
+    [NSFileManager.defaultManager removeItemAtPath:down error:nil];
+    [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
+    [app activate];
+    [self waitFor:@"inbox zero"];
+    XCTAssert([[self labelled:@"couldn't sync"] waitForNonExistenceWithTimeout:8]);
+}
+
 // With pictures of the desktop's codes (DRAIN_IOS_FEED), read by CoreImage.
 - (void)testScanPictures {
     NSString *pictures = NSProcessInfo.processInfo.environment[@"FEED"];

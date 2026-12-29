@@ -37,6 +37,12 @@ static NSString *log_path(void) { return NSProcessInfo.processInfo.environment[@
 }
 
 - (void)startLoading {
+    // While the file DRAIN_NET_FAIL names exists there is no network.
+    NSString *down = NSProcessInfo.processInfo.environment[@"DRAIN_NET_FAIL"];
+    if (down && [NSFileManager.defaultManager fileExistsAtPath:down]) {
+        [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNotConnectedToInternet userInfo:nil]];
+        return;
+    }
     NSString *path = self.request.URL.path;
     NSString *reply = @"{}";
     // The made-up tokens end in the account's name, which the access token carries on.

@@ -442,3 +442,24 @@ test "sample lesson is isolated and returns to sign in" {
     let requests = outgoing(mut s)
     assert requests.len() == 1 && requests[0] is .SignIn
 }
+
+test "a first load that failed is asked for again, and only then" {
+    let s = remote_state()
+    leave_inbox(mut s, .Loading)
+    assert !retry_load(mut s)
+    apply_event(mut s, .LoadFailed { why: "couldn't connect" })
+    s.requests.clear()
+    assert s.load_failed && retry_load(mut s)
+    assert s.screen == .Loading && !s.load_failed && s.alert.is_empty() && !s.requests.is_empty()
+}
+
+test "a sync that failed keeps the mail, and is asked for again" {
+    let s = remote_state()
+    let before = s.inbox.len()
+    assert before > 0 && !retry_load(mut s)
+    apply_event(mut s, .LoadFailed { why: "Gmail said 503" })
+    assert s.screen == .Inbox && s.inbox.len() == before && s.sync_failed
+    s.requests.clear()
+    assert retry_load(mut s)
+    assert !s.sync_failed && s.syncing && s.inbox.len() == before && !s.requests.is_empty()
+}

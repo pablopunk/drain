@@ -46,6 +46,13 @@ public final class MainActivity extends AppCompatActivity {
     private int top, bottom;
     private ActivityResultLauncher<String> permission;
 
+    /** A network again: what didn't come without one is asked for. */
+    private final android.net.ConnectivityManager.NetworkCallback network = new android.net.ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(android.net.Network found) {
+            main.post(() -> Platform.tell(Platform.IN_ONLINE, ""));
+        }
+    };
+
     private final OnBackPressedCallback back = new OnBackPressedCallback(false) {
         // Predictive back: the screen on top follows the finger.
         @Override public void handleOnBackStarted(BackEventCompat event) {}
@@ -113,6 +120,7 @@ public final class MainActivity extends AppCompatActivity {
         Platform.attach(this, blood);
         appearance();
         main.postDelayed(tick, 1000);
+        getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(network);
     }
 
     /** The screens over the list, made again when light turns dark; the list and Blood stay. */
@@ -205,6 +213,7 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onDestroy() {
         main.removeCallbacks(tick);
+        getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(network);
         if (reader != null) reader.hide();
         Platform.detach(this);
         super.onDestroy();
