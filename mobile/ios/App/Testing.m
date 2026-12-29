@@ -104,9 +104,10 @@ static UIView *find(UIView *in, Class kind) {
     CFTimeInterval busy = self.busy + (self.woke ? now - self.woke : 0);
     self.busy = 0;
     if (self.woke) self.woke = now;
-    [self.lines appendFormat:@"%.4f %.1f %.1f %.2f %.4f %d\n", link.timestamp, list.contentOffset.y,
+    [self.lines appendFormat:@"%.4f %.1f %.1f %.2f %.4f %d %.1f %d\n", link.timestamp, list.contentOffset.y,
         page ? page.scrollView.contentOffset.y : 0, busy * 1000,
-        page ? page.scrollView.decelerationRate : list.decelerationRate, UIAccessibilityIsReduceMotionEnabled()];
+        page ? page.scrollView.decelerationRate : list.decelerationRate, UIAccessibilityIsReduceMotionEnabled(),
+        list.contentOffset.y + list.adjustedContentInset.top, list.refreshControl.refreshing];
     if (++self.frames % 30 == 0) [self.lines writeToFile:self.path atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 

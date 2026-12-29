@@ -15,12 +15,15 @@ def replace(old, new):
 
 
 replace("inFlight;\n@property(nonatomic) CGSize", "inFlight, decided;\n@property(nonatomic) CGSize")
+# Whether a drag swipes or scrolls is said in one place (`App/Scroll.m`), so the two can't both act.
+replace("- (void)track:(UITouch *)touch {",
+        "extern int drain_ios_way(void);\n- (void)track:(UITouch *)touch {")
 replace("    if (_controlDrag) {\n        if (!CGPointEqualToPoint",
         "    if (_controlDrag && !_decided) {\n"
-        "        CGFloat dx = p.x - _origin.x, dy = p.y - _origin.y;\n"
-        "        if (hypot(dx, dy) <= 8) return;\n"
+        "        int way = drain_ios_way();\n"
+        "        if (!way) return;\n"
         "        _decided = YES;\n"
-        "        if (fabs(dy) > fabs(dx)) _controlDrag = NO;\n"
+        "        if (way == 2) _controlDrag = NO;\n"
         "    }\n"
         "    if (_controlDrag) {\n        if (!CGPointEqualToPoint")
 replace("    _dragging = _controlDrag = NO;\n", "    _dragging = _controlDrag = _decided = NO;\n")

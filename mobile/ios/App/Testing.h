@@ -8,6 +8,7 @@ void DrainTestWipe(void);
 /// id of each token request is added to FILE.
 void DrainTestNet(NSURLSessionConfiguration *configuration);
 /// With DRAIN_PROBE=FILE, a line per screen frame is written there: the time, how far the list and
-/// the open mail are scrolled, and how long the main thread worked since the last one.
+/// the open mail are scrolled, how long the main thread worked since the last one, how far the
+/// list is from resting at its top and whether it is being refreshed.
 void DrainTestProbe(void);
 #endif

@@ -50,6 +50,88 @@
     XCTAssert([record synthesizeWithError:&error], @"%@", error);
 }
 
+// A finger through `points`, each reached that many seconds after it landed.
+- (void)finger:(NSArray<NSArray<NSNumber *> *> *)points {
+    CGPoint from = CGPointMake(points[0][0].doubleValue, points[0][1].doubleValue);
+    XCPointerEventPath *path = [[XCPointerEventPath alloc] initForTouchAtPoint:from offset:0];
+    for (NSArray<NSNumber *> *p in points)
+        if (p[2].doubleValue > 0)
+            [path moveToPoint:CGPointMake(p[0].doubleValue, p[1].doubleValue) atOffset:p[2].doubleValue];
+    [path liftUpAtOffset:points.lastObject[2].doubleValue + 0.05];
+    [self play:@[ path ]];
+}
+- (void)shot:(NSString *)name {
+    NSString *dir = NSProcessInfo.processInfo.environment[@"SHOTS"];
+    [XCUIScreen.mainScreen.screenshot.PNGRepresentation
+        writeToFile:[dir stringByAppendingPathComponent:[name stringByAppendingString:@".png"]] atomically:YES];
+}
+- (CGFloat)firstRow {
+    return CGRectGetMidY([self labelled:@"Ada Moreno"].frame);
+}
+/// The probe's samples: how far from resting at the top the list was, and whether refreshing.
+- (NSArray<NSArray<NSNumber *> *> *)samples:(NSString *)name {
+    [NSThread sleepForTimeInterval:2];
+    NSString *path = [NSProcessInfo.processInfo.environment[@"SHOTS"] stringByAppendingPathComponent:name];
+    NSString *all = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *line in [all componentsSeparatedByString:@"\n"]) {
+        NSArray<NSString *> *f = [line componentsSeparatedByString:@" "];
+        if (f.count >= 8) [out addObject:@[ @(f[6].doubleValue), @(f[7].intValue) ]];
+    }
+    XCTAssert(out.count > 120, @"no samples");
+    return [out subarrayWithRange:NSMakeRange(60, out.count - 60)];
+}
+
+// Sideways from the first row, however the thumb wanders: the list stays where it is.
+- (void)testSwipesDoNotMoveTheList {
+    [self launch:@[ @"--many", @"--tabs5" ] probe:@"probe-swipes.txt"];
+    [NSThread sleepForTimeInterval:2];
+    CGFloat y = [self firstRow];
+    for (NSNumber *way in @[ @1, @-1 ]) {
+        CGFloat s = way.doubleValue, x = s > 0 ? 60 : 340;
+        // Slightly off the level, downwards, as a thumb swipes.
+        [self finger:@[ @[ @(x), @(y), @0 ], @[ @(x + s * 90), @(y + 50), @0.2 ] ]];
+        // Well off it.
+        [self finger:@[ @[ @(x), @(y), @0 ], @[ @(x + s * 100), @(y + 84), @0.25 ] ]];
+        // A slow start that wobbles downwards first.
+        [self finger:@[ @[ @(x), @(y), @0 ], @[ @(x + s * 3), @(y + 4), @0.2 ], @[ @(x + s * 12), @(y + 9), @0.35 ],
+                        @[ @(x + s * 100), @(y + 40), @0.7 ] ]];
+        // Sideways, then down over more rows.
+        [self finger:@[ @[ @(x), @(y), @0 ], @[ @(x + s * 80), @(y + 6), @0.15 ], @[ @(x + s * 90), @(y + 300), @0.8 ],
+                        @[ @(x + s * 90), @(y + 300), @1.2 ] ]];
+        // Down over rows, then up past the first and the bar, and back to where it began.
+        [self finger:@[ @[ @(x), @(y), @0 ], @[ @(x + s * 70), @(y + 10), @0.15 ], @[ @(x + s * 80), @(y + 250), @0.6 ],
+                        @[ @(x + s * 80), @(y - 100), @1.3 ], @[ @(x + s * 80), @(y - 100), @2.3 ], @[ @(x), @(y), @2.8 ] ]];
+    }
+    [self shot:@"34-swiped"];
+    double low = 0, high = 0;
+    int refreshed = 0;
+    for (NSArray<NSNumber *> *at in [self samples:@"probe-swipes.txt"]) {
+        low = MIN(low, at[0].doubleValue);
+        high = MAX(high, at[0].doubleValue);
+        refreshed |= at[1].intValue;
+    }
+    XCTAssertEqualWithAccuracy(low, 0, 1, @"pulled down");
+    XCTAssertEqualWithAccuracy(high, 0, 1, @"scrolled");
+    XCTAssertFalse(refreshed);
+}
+
+// The reverse: a scroll that leans to a side stays a scroll, and takes no row with it.
+- (void)testALeaningScrollSwipesNothing {
+    [self launch:@[ @"--many" ] probe:@"probe-lean.txt"];
+    [NSThread sleepForTimeInterval:2];
+    for (NSNumber *way in @[ @1, @-1 ]) {
+        CGFloat s = way.doubleValue, x = 200;
+        [self finger:@[ @[ @(x), @600, @0 ], @[ @(x + s * 130), @380, @0.25 ] ]];
+        [self finger:@[ @[ @(x), @600, @0 ], @[ @(x + s * 3), @585, @0.2 ], @[ @(x + s * 150), @400, @0.6 ] ]];
+    }
+    XCTAssertFalse([self labelled:@"rchived"].exists);
+    XCTAssertFalse([self labelled:@"to later"].exists);
+    double high = 0;
+    for (NSArray<NSNumber *> *at in [self samples:@"probe-lean.txt"]) high = MAX(high, at[0].doubleValue);
+    XCTAssert(high > 300, @"did not scroll: %f", high);
+}
+
 - (void)testFlickingALongList {
     [self launch:@[ @"--many" ] probe:@"probe-list.txt"];
     for (int i = 0; i < 6; i++) {
