@@ -55,6 +55,7 @@ priv fn title(a: Action) -> str {
         .SignOut => "Sign out"
         .AddAccount => "Add another account"
         .CancelAdd => "Cancel adding account"
+        .ForgetRefused => "Remove the account"
         .Reload => "Try loading again"
         .Ai(m) => match m {
             .Pick => "Categories, or connect AI"

@@ -715,13 +715,15 @@ priv fn refreshed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, 
     match drain.oauth.parse_tokens(drain.curl.response(done.out).body) {
         .Granted(t) => keep_access(mut c, t)
         .Refused(why) => {
-            if why != "invalid_grant" {
+            // A client kept with its account (on a phone, the desktop's) can stop being taken.
+            let gone = why == "invalid_grant" || why == "invalid_client" && c.own_client
+            if !gone {
                 fail_front(mut c, "Google refused the sign-in: $why")
                 return
             }
             // Refresh tokens of an app in testing last 7 days.
             if c.queue.get_view(0) is .Some(.Apply(_)) { c.events.push(.ApplyFailed { why: "the sign-in expired" }) }
-            need_sign_in(mut c, "Your Google sign-in expired: sign in again")
+            need_sign_in(mut c, if why == "invalid_grant" { "Your Google sign-in expired: sign in again" } else { "Google no longer takes this sign-in: sign in again" })
             forget(mut c)
         }
     }

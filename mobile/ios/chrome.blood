@@ -101,9 +101,13 @@ priv fn groups(a: App) -> Vec<Group> {
         let expired = s.accounts[i].expired
         who.push(Line {
             label: s.accounts[i].address.clone()
-            detail: if expired { "sign in again" } else { "$n" }
+            detail: if expired { "refused by Google" } else { "$n" }
             act: if expired { "signin\n$i" } else { "signout\n$i" }
         })
+        if expired {
+            who.push(Line { label: "Sign in again", act: "signin\n$i", kind: "add" })
+            who.push(Line { label: "Remove", act: "signout\n$i", kind: "add" })
+        }
     }
     who.push(Line { label: "Add account", act: "add_account", kind: "add" })
     if a.can_scan { who.push(Line { label: "Scan from desktop", act: "scan", kind: "add" }) }
@@ -124,6 +128,9 @@ priv fn groups(a: App) -> Vec<Group> {
     ]
 }
 
+/// Signed out because Google refused the only account that was left.
+priv fn refused(s: drain.State) -> bool { s.screen == .SignIn && !s.refused.is_empty() }
+
 priv fn chrome(a: App) -> str {
     let s = a.s
     let open = open_mail(s)
@@ -133,7 +140,7 @@ priv fn chrome(a: App) -> str {
         let here = drain.left(s)
         let counts = drain.ai.counts(s.ai, s.inbox)
         for i in 0..drain.tab_count(s) {
-            let name = if i == 0 { "All" } else if i == 1 { "Later" } else { drain.fit(s.ai.config.categories[i - 2].name, 40) }
+            let name = if i == 0 { "All" } else if i == 1 { "Later" } else { drain.fit(s.ai.config.categories[i - 2].name, if a.android { 10u64 } else { 40u64 }) }
             let n = if i == 0 { here } else if i == 1 { s.inbox.len() - here } else { counts[i - 2] }
             tabs.push("$name $n")
         }
@@ -148,8 +155,8 @@ priv fn chrome(a: App) -> str {
         light: s.pal.light
         back: if s.search.active { "Search" } else if s.later_tab { "Later" } else if s.tab.is_empty() { "All" } else { s.tab.clone() }
         selected: selected_count(s)
-        said: if !s.alert.is_empty() { s.alert.clone() } else { s.status.clone() }
-        stage: if s.screen == .SignIn { "signin" } else if s.screen == .SigningIn { "signingin" } else { "wait" }
+        said: if refused(s) { "${s.refused} needs signing in again" } else if !s.alert.is_empty() { s.alert.clone() } else { s.status.clone() }
+        stage: if refused(s) { "refused" } else if s.screen == .SignIn { "signin" } else if s.screen == .SigningIn { "signingin" } else { "wait" }
         scan: a.can_scan
         searching: s.search.active
         query: s.search.query.clone()
@@ -227,7 +234,9 @@ priv fn act(mut a: App, text: str, mut cmds: ui.Cmds<drain.Msg>) {
         "search_open" => .SearchOpen
         "search_submit" => .SearchSubmit
         "tab" => .TabAt(n)
-        "news" => .News
+        "forget" => .ForgetRefused
+        // What an account needs is in the settings.
+        "news" => if for who in a.s.accounts { if who.expired { break true } } else { false } { .Help } else { .News }
         "undo" => .Undo
         "archive" => .Archive
         "read" => .Read

@@ -52,7 +52,7 @@ final class ListScreen {
     private EditText query;
     private LinearLayout bar, welcome;
     private TextView said;
-    private MaterialButton signIn, scan, cancel;
+    private MaterialButton signIn, scan, cancel, forget;
     private CircularProgressIndicator waiting;
     private Snackbar snackbar;
     private String snacked = "";
@@ -195,10 +195,13 @@ final class ListScreen {
         cancel = new MaterialButton(context, null, R.attr.materialButtonOutlinedStyle);
         cancel.setText("Cancel");
         cancel.setOnClickListener(v -> Platform.act("cancel_signin"));
+        forget = new MaterialButton(context, null, R.attr.materialButtonOutlinedStyle);
+        forget.setText("Remove");
+        forget.setOnClickListener(v -> Platform.act("forget"));
         welcome.addView(name, Kit.row(Kit.MATCH, Kit.WRAP));
         welcome.addView(said, Kit.row(Kit.MATCH, Kit.WRAP));
         welcome.addView(waiting, Kit.row(Kit.WRAP, Kit.WRAP));
-        for (MaterialButton button : new MaterialButton[] {signIn, scan, cancel}) {
+        for (MaterialButton button : new MaterialButton[] {signIn, scan, cancel, forget}) {
             LinearLayout.LayoutParams wide = Kit.row(Kit.dp(context, 260), Kit.dp(context, 56));
             wide.topMargin = Kit.dp(context, 8);
             welcome.addView(button, wide);
@@ -218,8 +221,11 @@ final class ListScreen {
             String words = next.optString("said");
             said.setText(words);
             said.setVisibility(words.isEmpty() ? View.INVISIBLE : View.VISIBLE);
-            signIn.setVisibility(stage.equals("signin") ? View.VISIBLE : View.GONE);
-            scan.setVisibility(stage.equals("signin") && next.optBoolean("scan") ? View.VISIBLE : View.GONE);
+            boolean refused = stage.equals("refused"), can = refused || stage.equals("signin");
+            signIn.setText(refused ? "Sign in again" : "Sign in with Google");
+            signIn.setVisibility(can ? View.VISIBLE : View.GONE);
+            forget.setVisibility(refused ? View.VISIBLE : View.GONE);
+            scan.setVisibility(can && next.optBoolean("scan") ? View.VISIBLE : View.GONE);
             cancel.setVisibility(stage.equals("signingin") ? View.VISIBLE : View.GONE);
             waiting.setVisibility(stage.equals("wait") ? View.VISIBLE : View.GONE);
             toast("", false);

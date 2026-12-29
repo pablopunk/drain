@@ -70,6 +70,8 @@ pub enum Msg {
     ScanDesktop
     /// The account at that place in `State.accounts`.
     SignInAgain(u64), SignOutOf(u64)
+    /// On the sign-in screen, the refused account dropped rather than signed in again.
+    ForgetRefused
     // The mouse. Rows are positions in the list.
     OpenAt(u64), ToggleAt(u64), RangeTo(u64)
     /// A press on a checkbox, and the drag from it over other rows.
@@ -124,6 +126,8 @@ pub struct Account {
 }
 
 pub struct State {
+    /// The account Google refused when no other one works, named on the sign-in screen.
+    pub refused: str = ""
     pub inbox: drain.inbox.Inbox
     pub pal: drain.theme.Palette = drain.theme.Palette.fallback()
     /// Hyprland's window rounding, so small marks inside the window match its corners.
@@ -498,6 +502,7 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
     match move ev {
         .SignInNeeded { why, account, alone } => {
             if alone {
+                if !account.is_empty() { s.refused = account.clone() }
                 leave_inbox(mut s, .SignIn)
                 s.accounts = []
                 s.adding = false
@@ -518,6 +523,7 @@ priv fn take_event(mut s: State, move ev: drain.mail.Event) {
             }
         }
         .SignedIn { account } => {
+            s.refused = ""
             // With the cached inbox on screen there is nothing to wait for.
             if s.screen != .Inbox {
                 s.screen = .Loading
@@ -1021,6 +1027,11 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.accounts = []
                 s.cache_forget = true
             }
+        }
+        .ForgetRefused => {
+            if s.screen != .SignIn || s.refused.is_empty() { return }
+            s.requests.push(.SignOut { account: std.mem.replace(mut s.refused, "") })
+            s.alert = ""
         }
         .AddAccount | .SignInAgain(_) => {
             if !s.live || s.demo || s.screen != .Inbox || s.adding { return }

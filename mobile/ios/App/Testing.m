@@ -41,6 +41,7 @@ static NSString *log_path(void) { return NSProcessInfo.processInfo.environment[@
     NSString *reply = @"{}";
     // The made-up tokens end in the account's name, which the access token carries on.
     NSString *who = @"";
+    NSInteger status = 200;
     if ([path hasSuffix:@"/token"]) {
         for (NSString *pair in [[self body] componentsSeparatedByString:@"&"]) {
             if ([pair hasPrefix:@"refresh_token="]) who = [pair componentsSeparatedByString:@"-"].lastObject;
@@ -50,11 +51,16 @@ static NSString *log_path(void) { return NSProcessInfo.processInfo.environment[@
             [[before stringByAppendingString:line] writeToFile:log_path() atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         reply = [NSString stringWithFormat:@"{\"access_token\":\"test-%@\",\"expires_in\":3600}", who];
+        // DRAIN_NET_REFUSE names the accounts whose client Google no longer takes.
+        if ([NSProcessInfo.processInfo.environment[@"DRAIN_NET_REFUSE"] containsString:who]) {
+            status = 401;
+            reply = @"{\"error\":\"invalid_client\"}";
+        }
     } else if ([path hasSuffix:@"/profile"]) {
         who = [[self.request valueForHTTPHeaderField:@"Authorization"] componentsSeparatedByString:@"-"].lastObject;
         reply = [NSString stringWithFormat:@"{\"emailAddress\":\"%@@example.org\",\"historyId\":\"1\"}", who];
     }
-    NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:nil];
+    NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:status HTTPVersion:@"HTTP/1.1" headerFields:nil];
     [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
     [self.client URLProtocol:self didLoadData:[reply dataUsingEncoding:NSUTF8StringEncoding]];
     [self.client URLProtocolDidFinishLoading:self];

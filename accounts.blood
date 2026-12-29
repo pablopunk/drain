@@ -388,7 +388,12 @@ priv fn sign_out(mut h: Hub, account: str) needs { std.sys.Process, std.sys.Net,
         if account.is_empty() || h.slots[i].address == account { drop_account(mut h, i) }
         else { i += 1 }
     }
-    if !working(h, std.u64.MAX) { alone(mut h, "Signed out", "") }
+    if !working(h, std.u64.MAX) {
+        // Another account that was refused is asked about next.
+        let next: str = ""
+        for i in 0..h.slots.len() { if h.slots[i].expired && next.is_empty() { next = h.slots[i].address.clone() } }
+        alone(mut h, "Signed out", next)
+    }
     tell_accounts(mut h)
     save_list(mut h)
 }

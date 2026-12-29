@@ -378,7 +378,7 @@ priv fn row(a: App, at: u64, i: u64, picking: bool, whose: str, mut v: ui.View<d
     let swiped = off != 0.0 || shut > 0.0
     let right = off > 0.0 || off == 0.0 && a.swipe is .Some(w) && w.dx > 0.0
     // On iPhone UIKit draws the strip's symbol and count (`App/Strips.m`).
-    let words = !a.native
+    let words = !a.native || a.android
     // Archive is green and Later blue, deeper once letting go would act.
     let color: u32 = if right { if armed { 0x28a745 } else { 0x35503a } } else { if armed { 0x0a7aff } else { 0x36446f } }
     let born = a.born.contains(m.id)

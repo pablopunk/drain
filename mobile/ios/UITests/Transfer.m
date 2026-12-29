@@ -121,6 +121,41 @@ static NSArray<NSString *> *codes(void) { return @[
     [app.buttons[@"Close"] tap];
 }
 
+// Google takes neither imported account: each is named, and can be signed in again or removed.
+- (void)testRefusedAccounts {
+    [self launch:codes() env:@{ @"DRAIN_NET_REFUSE" : @"ada grace" }];
+    [self waitFor:@"Scan from desktop"];
+    [[self labelled:@"Scan from desktop"] tap];
+    [self waitFor:@"From your computer"];
+    [app.buttons[@"Import"] tap];
+    [self waitFor:@"needs signing in again"];
+    [self waitFor:@"Sign in again"];
+    [self shot:@"29-refused"];
+    [app.buttons[@"Remove"] tap];
+    [self waitFor:@"needs signing in again"];
+    [app.buttons[@"Remove"] tap];
+    [self waitFor:@"Sign in with Google"];
+    XCTAssertFalse(app.buttons[@"Remove"].exists);
+}
+
+// One of two is refused: the other one's mail is there, and the settings say which.
+- (void)testOneRefusedAccount {
+    [self launch:codes() env:@{ @"DRAIN_NET_REFUSE" : @"grace" }];
+    [self waitFor:@"Scan from desktop"];
+    [[self labelled:@"Scan from desktop"] tap];
+    [self waitFor:@"From your computer"];
+    [app.buttons[@"Import"] tap];
+    [self waitFor:@"inbox zero"];
+    [self settings];
+    [self waitFor:@"refused by Google"];
+    [self waitFor:@"Sign in again"];
+    [self shot:@"30-one-refused"];
+    [[self labelled:@"Remove"] tap];
+    [[self labelled:@"Sign out"] tap];
+    XCTAssert([[self labelled:@"refused by Google"] waitForNonExistenceWithTimeout:8]);
+    [self waitFor:@"ada@example.org"];
+}
+
 // With pictures of the desktop's codes (DRAIN_IOS_FEED), read by CoreImage.
 - (void)testScanPictures {
     NSString *pictures = NSProcessInfo.processInfo.environment[@"FEED"];
