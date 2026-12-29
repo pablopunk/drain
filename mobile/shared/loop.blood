@@ -18,6 +18,10 @@ const OUT_CLOSE_BROWSER: i32 = 6
 /// The web view moved (`Frame`).
 const OUT_FRAME: i32 = 7
 const OUT_HAPTIC: i32 = 8
+/// Open the scanner, tell it how far it is (`Scanned`), and close it with everything read.
+const OUT_SCAN: i32 = 9
+const OUT_SCAN_STATE: i32 = 10
+const OUT_SCAN_DONE: i32 = 11
 
 // What the platform tells the screen, as event kinds above the surface's.
 const IN_APPEARANCE: u32 = 1001
@@ -28,6 +32,7 @@ const IN_REPORT: u32 = 1005
 const IN_IMAGES: u32 = 1006
 const IN_PROMPT: u32 = 1007
 const IN_DRAG_END: u32 = 1008
+const IN_SCANNED: u32 = 1009
 
 const REFRESH_NS: u64 = 120_000_000_000
 const TOAST_NS: u64 = 6_000_000_000
@@ -113,6 +118,12 @@ struct App {
     /// Press "Sign in with Google" once the screen is up, for a launch nothing can tap.
     autosign: bool = false
     out: Vec<(i32, str)> = []
+    /// The platform has a scanner for the desktop's codes, the parts read, the whole once it is
+    /// there, and the yes to saving it.
+    can_scan: bool = false
+    scan: drain.transfer.Collector = drain.transfer.Collector.new()
+    moved: Option<drain.transfer.Bundle> = .None
+    importing: bool = false
 }
 
 fn App.log(mut a: App, line: str) { a.out.push((OUT_LOG, line.clone())) }
@@ -149,6 +160,7 @@ priv fn tapped(mut a: App, move msg: drain.Msg, mut cmds: ui.Cmds<drain.Msg>) {
     match msg {
         .OpenAt(i) if selected_count(a.s) > 0 => toggle(mut a, i)
         .SearchAt(i) if selected_count(a.s) > 0 => toggle(mut a, i)
+        .ScanDesktop => start_scan(mut a)
         .Palette => sheet(mut a, "more", "", ["Select same sender", "Select all", "Clear selection"])
         .SignOutOf(i) => {
             if i < a.s.accounts.len() { sheet(mut a, "signout:$i", a.s.accounts[i].address, ["Sign out"]) }
@@ -191,6 +203,8 @@ impl ui.App<drain.Msg> for App {
 priv fn picked(mut a: App, id: str, choice: u64) {
     if id == "more" {
         core(mut a, if choice == 0 { drain.Msg.SelectSender } else if choice == 1 { drain.Msg.SelectAll } else { drain.Msg.Close })
+    } else if id == "transfer" {
+        if choice == 0 { a.importing = true } else { a.moved = .None }
     } else if id.starts_with("signout:") {
         core(mut a, .SignOutOf(std.num.parse_u64(id[8..]) ?? 0))
     } else if id == "ai-connect" {
@@ -260,6 +274,8 @@ priv fn native(mut a: App, kind: u32, text: str) {
         a.fetching = ""
     } else if kind == IN_PROMPT && lines.len() >= 3 {
         typed(mut a, lines[0].clone(), lines[1].trim(), lines[2].trim())
+    } else if kind == IN_SCANNED {
+        scanned(mut a, text)
     } else if kind == IN_DRAG_END {
         drag_ended(mut a)
     }

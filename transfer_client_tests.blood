@@ -1,0 +1,130 @@
+/// A transfer saved on the receiving side, against a fake secret store and a loopback stand-in for
+/// Google: each account is refreshed with the client its token was issued to.
+namespace drain.gmail
+
+/// A secret store in a directory, taking either system's commands.
+priv fn store_in(dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(dir, "secrets"))?
+    let tool = std.path.join(dir, "tool")
+    let script = "#!/bin/sh\nd='$dir/secrets'\nfor a; do last=$$a; done\ncase $$1 in\n  lookup) cat \"$$d/$$last\" 2>/dev/null ;;\n  store) case $$last in *fails*) exit 1 ;; esac; cat >\"$$d/$$last\" ;;\n  clear) rm -f \"$$d/$$last\" ;;\n  find-generic-password) cat \"$$d/$$5\" 2>/dev/null ;;\n  delete-generic-password) rm -f \"$$d/$$5\" ;;\n  -i) read -r _ _ _ _ _ a _ v; v=$${v#\\\"}; v=$${v%\\\"}; case $$a in *fails*) exit 1 ;; esac; printf %s \"$$v\" | sed 's/\\\\\\(.\\)/\\1/g' >\"$$d/$$a\" ;;\nesac\n"
+    std.sys.Fs.write_atomic(tool, std.bytes.of_str(script))?
+    let chmod = std.sys.command("chmod")
+    std.sys.arg(mut chmod, "700")
+    std.sys.arg(mut chmod, tool)
+    let _ = (try std.sys.Process.run(chmod)).ok()
+    tool
+}
+
+priv fn scratch() -> str needs { std.sys.Env, std.sys.Clock } {
+    std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "drain-transfer-test-${std.sys.Clock.now()}")
+}
+
+priv fn secret(dir: str, name: str) -> str needs { std.sys.Fs } {
+    (std.sys.Fs.read_text(std.path.join(dir, "secrets/$name")) ?? "").trim()
+}
+
+priv fn name_of(address: str) -> str {
+    let at = address.find("@") catch { NotFound => return address.clone() }
+    address[0..at].clone()
+}
+
+priv fn moved(addresses: Vec<str>) -> drain.transfer.Bundle {
+    let accounts: Vec<drain.transfer.SignedIn> = []
+    for a in addresses {
+        accounts.push(drain.transfer.SignedIn { address: a.clone(), token: "1//desktop-${name_of(a)}", app: drain.oauth.App { id: "desktop-client", secret: "desktop-secret" } })
+    }
+    let config = drain.categories.Config { enabled: true }
+    config.categories.push(drain.categories.Category { id: "k1", name: "Invoices" })
+    drain.transfer.bundle(accounts, config, "sk-or-v1-madeup0123456789")
+}
+
+/// Starts a client for `key` as the phone does, and returns the refresh request it makes.
+priv fn refresh_of(tool: str, key: str) -> str needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let _ = (try std.sys.Net.set_nonblocking(server, true)).is_ok()
+    let port = std.sys.Net.local_port(server) ?? 0
+    let c = Client {
+        home: "/nonexistent", app: .Some(drain.oauth.App { id: "phone-client", secret: "" }), job: .None,
+        redirect: drain.browser.Redirect.new(), api: "http://127.0.0.1:$port", keyring: tool.clone(), key: key.clone(), own_client: true
+    }
+    c.send(.Start)
+    let request = ""
+    let until = std.sys.Clock.now() + 20_000_000_000
+    while request.is_empty() && std.sys.Clock.now() < until {
+        let _ = c.poll()
+        let got = try std.sys.Net.accept_nonblocking(server)
+        if move got is .Ok(fd) {
+            let _ = (try std.sys.Net.set_nonblocking(fd, false)).is_ok()
+            let buf = std.bytes.Bytes.new()
+            loop {
+                let n = std.sys.Net.recv_upto(fd, mut buf, 4096) ?? 0
+                let text = std.text.from_utf8_slice(buf.view_of()) ?? ""
+                if n == 0 || text.contains("grant_type=refresh_token") { request = text.clone(); break }
+            }
+            std.sys.Net.close_quiet(move fd)
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    c.close()
+    std.sys.Net.close_quiet(move server)
+    request
+}
+
+test "a moved account refreshes with the desktop's client, one signed in here with this device's" {
+    provide { std.sys.Host } {
+        let dir = scratch()
+        let tool = store_in(dir)?
+        // Signed in on this device before the transfer.
+        drain.secrets.write(std.os.target(), tool, "gmail-phone@example.org", "1//phone-token")
+        std.sys.Fs.make_dir_all(std.path.join(dir, ".config/drain"))?
+        drain.cache.save(drain.accounts.path(dir, ""), drain.accounts.encode([drain.accounts.Entry { address: "phone@example.org", key: "gmail-phone@example.org" }]))?
+        let done = drain.transfer.import(moved(["ada@example.org", "phone@example.org"]), [], dir, "", tool)
+        assert done is .Saved { added, kept } && added.len() == 1 && added[0] == "ada@example.org" && kept.len() == 1
+        // The one already here is not twice in the list, and keeps its own sign-in.
+        let .Some(entries) = drain.accounts.decode(std.sys.Fs.read_text(drain.accounts.path(dir, "")) ?? "") else { assert false; return }
+        assert entries.len() == 2
+        assert secret(dir, "gmail-phone@example.org") == "1//phone-token"
+        assert secret(dir, "client-gmail-phone@example.org") == ""
+        assert secret(dir, "gmail-ada@example.org") == "1//desktop-ada"
+        assert secret(dir, "openrouter") == "sk-or-v1-madeup0123456789"
+        let config = drain.categories.parse(std.sys.Fs.read_text(drain.categories.path(std.path.join(dir, ".config"))) ?? "")
+        assert config.enabled && config.categories.len() == 1
+
+        let ada = refresh_of(tool, "gmail-ada@example.org")?
+        assert ada.contains("client_id=desktop-client") && ada.contains("client_secret=desktop-secret")
+        assert ada.contains("refresh_token=1%2F%2Fdesktop-ada")
+        let phone = refresh_of(tool, "gmail-phone@example.org")?
+        assert phone.contains("client_id=phone-client") && !phone.contains("client_secret") && !phone.contains("desktop")
+
+        // Again: nothing is added, and nothing doubled.
+        let again = drain.transfer.import(moved(["ada@example.org"]), [], dir, "", tool)
+        assert again is .Saved { added, kept } && added.is_empty() && kept.len() == 1
+        // An expired sign-in here is replaced by the desktop's.
+        let replaced = drain.transfer.import(moved(["phone@example.org"]), ["phone@example.org"], dir, "", tool)
+        assert replaced is .Saved { added, .. } && added.len() == 1
+        assert secret(dir, "gmail-phone@example.org") == "1//desktop-phone"
+        assert secret(dir, "client-gmail-phone@example.org").contains("desktop-client")
+        let _ = (try std.sys.Fs.remove_tree(dir)).is_ok()
+    }
+}
+
+test "an import that can't be saved whole leaves nothing behind" {
+    provide { std.sys.Host } {
+        let dir = scratch()
+        let tool = store_in(dir)?
+        // The store refuses the second account.
+        let done = drain.transfer.import(moved(["ada@example.org", "fails@example.org"]), [], dir, "", tool)
+        assert done is .Failed(_)
+        assert secret(dir, "gmail-ada@example.org") == "" && secret(dir, "client-gmail-ada@example.org") == ""
+        assert secret(dir, "openrouter") == ""
+        assert !std.sys.Fs.exists(drain.accounts.path(dir, ""))?
+        assert !std.sys.Fs.exists(drain.categories.path(std.path.join(dir, ".config")))?
+        // A list that can't be read is left alone.
+        std.sys.Fs.make_dir_all(std.path.join(dir, ".config/drain"))?
+        std.sys.Fs.write_atomic(drain.accounts.path(dir, ""), std.bytes.of_str("not a list"))?
+        assert drain.transfer.import(moved(["ada@example.org"]), [], dir, "", tool) is .Failed(_)
+        assert secret(dir, "gmail-ada@example.org") == ""
+        assert (std.sys.Fs.read_text(drain.accounts.path(dir, "")) ?? "") == "not a list"
+        let _ = (try std.sys.Fs.remove_tree(dir)).is_ok()
+    }
+}

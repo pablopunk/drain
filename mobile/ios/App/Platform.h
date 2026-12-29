@@ -6,3 +6,6 @@ void DrainAttach(UIViewController *screen);
 
 /// A URL the app was opened with: the sign-in redirect, when one is awaited.
 void DrainOpenURL(NSURL *url);
+
+/// What a code in front of the camera says (`Scanner.m`).
+void DrainScanned(NSString *text);

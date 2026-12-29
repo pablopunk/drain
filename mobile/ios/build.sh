@@ -1,6 +1,9 @@
 #!/bin/sh
 # Builds drain's iOS proof of concept, and with `--run` installs and launches it in a simulator.
 #   mobile/ios/build.sh [--run] [--test] [--device] [--testflight]
+# DRAIN_IOS_SIM picks the simulator by UDID. From another machine, DRAIN_IOS_SRC is the folder the
+# repo is copied to and DRAIN_IOS_HOME (there) where the build keeps its things. DRAIN_IOS_FEED
+# (there too) is a folder of pictures of the desktop's codes for one of the tests to scan.
 # iOS builds need a Mac with Xcode. From another machine this copies the repo to $DRAIN_IOS_MAC
 # (user@host) and runs itself there. `--device` builds the library for a real iPhone too and leaves
 # the signing and installing to Xcode. `--test` drives the app's gestures in the simulator
@@ -15,9 +18,10 @@ repo=$(cd "$here/../.." && pwd)
 
 if [ "$(uname -s)" != Darwin ]; then
     mac=${DRAIN_IOS_MAC:?set DRAIN_IOS_MAC=user@host, a Mac with Xcode}
-    ssh "$mac" 'mkdir -p src/drain-ios/repo'
-    rsync -a --delete --exclude .git "$repo/" "$mac:src/drain-ios/repo/"
-    exec ssh "$mac" "DRAIN_IOS_CLIENT_ID='${DRAIN_IOS_CLIENT_ID:-}' sh src/drain-ios/repo/mobile/ios/build.sh $*"
+    src=${DRAIN_IOS_SRC:-src/drain-ios/repo}
+    ssh "$mac" "mkdir -p '$src'"
+    rsync -a --delete --exclude .git "$repo/" "$mac:$src/"
+    exec ssh "$mac" "DRAIN_IOS_CLIENT_ID='${DRAIN_IOS_CLIENT_ID:-}' DRAIN_IOS_HOME='${DRAIN_IOS_HOME:-}' DRAIN_IOS_SIM='${DRAIN_IOS_SIM:-}' DRAIN_IOS_FEED='${DRAIN_IOS_FEED:-}' sh '$src/mobile/ios/build.sh' $*"
 fi
 
 run= test= device= testflight=
@@ -107,22 +111,28 @@ app=$root/build/products/Debug-iphonesimulator/drain.app
 echo "$app"
 [ -z "$device" ] || echo "For the iPhone, open $xcode/drain.xcodeproj in Xcode."
 
+sim=${DRAIN_IOS_SIM:-}
 if [ -n "$run" ]; then
-    if ! xcrun simctl list devices booted | grep -q iPhone; then
-        xcrun simctl list devices | grep -q 'drain iPhone' ||
-            xcrun simctl create 'drain iPhone' 'iPhone 17 Pro' >/dev/null
-        xcrun simctl boot 'drain iPhone'
-        xcrun simctl bootstatus 'drain iPhone' >/dev/null
+    if [ -z "$sim" ]; then
+        if ! xcrun simctl list devices booted | grep -q iPhone; then
+            xcrun simctl list devices | grep -q 'drain iPhone' ||
+                xcrun simctl create 'drain iPhone' 'iPhone 17 Pro' >/dev/null
+            xcrun simctl boot 'drain iPhone'
+        fi
+        sim=$(xcrun simctl list devices booted | sed -n 's/.*iPhone.*(\([0-9A-F-]\{36\}\)) (Booted).*/\1/p' | head -1)
+    else
+        xcrun simctl boot "$sim" >/dev/null 2>&1 || true
     fi
-    xcrun simctl terminate booted com.pablopunk.drain >/dev/null 2>&1 || true
-    xcrun simctl install booted "$app"
+    xcrun simctl bootstatus "$sim" >/dev/null
+    xcrun simctl terminate "$sim" com.pablopunk.drain >/dev/null 2>&1 || true
+    xcrun simctl install "$sim" "$app"
     # Signed out, the simulator shows the made-up inbox, for development.
-    xcrun simctl launch booted com.pablopunk.drain --fake
+    xcrun simctl launch "$sim" com.pablopunk.drain --fake
 fi
 
 if [ -n "$test" ]; then
     mkdir -p "$root/shots"
-    TEST_RUNNER_SHOTS=$root/shots xcodebuild -quiet -project "$xcode/drain.xcodeproj" -scheme drain \
-        -destination "id=$(xcrun simctl list devices booted | sed -n 's/.*iPhone.*(\([0-9A-F-]\{36\}\)) (Booted).*/\1/p' | head -1)" \
+    TEST_RUNNER_SHOTS=$root/shots TEST_RUNNER_FEED=${DRAIN_IOS_FEED:-} xcodebuild -quiet -project "$xcode/drain.xcodeproj" -scheme drain \
+        -destination "id=$sim" \
         -derivedDataPath "$root/build/test" CODE_SIGN_IDENTITY=- DRAIN_URL_SCHEME="$url_scheme" test
 fi

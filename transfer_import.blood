@@ -1,0 +1,95 @@
+/// Saving what came over from the desktop, all of it or none: the sign-ins in the secret store,
+/// each with its own OAuth client, and the settings in their files.
+namespace drain.transfer
+
+/// The secret holding the OAuth client of the sign-in under `key`, for one that did not come from
+/// this device's own.
+pub fn client_account(key: str) -> str { "client-$key" }
+
+pub fn parse_client(text: str) -> Option<drain.oauth.App> {
+    let parsed = try std.json.decode<OAuth>(text)
+    let .Ok(c) = move parsed else { return .None }
+    if c.id.is_empty() { return .None }
+    .Some(drain.oauth.App { id: c.id.clone(), secret: c.secret.clone() })
+}
+
+pub enum Outcome {
+    /// The accounts added, and the ones already here, which stay as they were.
+    Saved { added: Vec<str>, kept: Vec<str> }
+    Failed(str)
+}
+
+/// What a write replaced, to put it back.
+priv struct Undo {
+    secrets: Vec<(str, Option<str>)> = []
+    files: Vec<(str, Option<str>)> = []
+}
+
+priv fn keep(mut u: Undo, os: std.os.Os, tool: str, account: str, value: str) -> bool needs { std.sys.Process } {
+    u.secrets.push((account.clone(), drain.secrets.read(os, tool, account)))
+    drain.secrets.write(os, tool, account, value)
+    // The store doesn't say whether it took it, so it is read back.
+    drain.secrets.read(os, tool, account) == .Some(value.clone())
+}
+
+priv fn save(mut u: Undo, path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let before: Option<str> = if std.sys.Fs.exists(path) ?? false { .Some(std.sys.Fs.read_text(path) ?? "") } else { .None }
+    u.files.push((path.clone(), move before))
+    (try drain.cache.save(path, text)).is_ok()
+}
+
+priv fn back(u: Undo, os: std.os.Os, tool: str) needs { std.sys.Fs, std.sys.Process } {
+    for (path, before) in u.files {
+        if before is .Some(text) { let _ = (try drain.cache.save(path, text)).is_ok() }
+        else { drain.cache.remove(path) }
+    }
+    for (account, before) in u.secrets {
+        if before is .Some(secret) { drain.secrets.write(os, tool, account, secret) }
+        else { drain.secrets.delete(os, tool, account) }
+    }
+}
+
+/// Saves `b` beside what is here. `expired` are accounts here whose sign-in no longer works, which
+/// the desktop's replaces. `home` and `config` are `drain.paths`'; `tool` is the tests'.
+pub fn import(b: Bundle, expired: Vec<str>, home: str, config: str, tool: str) -> Outcome needs { std.sys.Process, std.sys.Fs } {
+    if !valid(b) { return .Failed("That isn't a drain transfer") }
+    let os = std.os.target()
+    let list = drain.accounts.path(home, config)
+    let entries: Vec<drain.accounts.Entry> = []
+    if std.sys.Fs.exists(list) ?? false {
+        let .Some(found) = drain.accounts.decode(std.sys.Fs.read_text(list) ?? "") else { return .Failed("Couldn't read this iPhone's accounts") }
+        entries = found
+    }
+    let u = Undo {}
+    let added: Vec<str> = []
+    let kept: Vec<str> = []
+    let ok = true
+    for a in b.accounts {
+        let key = drain.accounts.key_for(entries, a.address)
+        let here = for e in entries { if e.address == a.address { break true } } else { false }
+        if here && !expired.contains(a.address) && drain.secrets.read(os, tool, key).is_some() {
+            kept.push(a.address.clone())
+            continue
+        }
+        let client = std.json.encode(b.clients[a.client].clone())
+        ok = keep(mut u, os, tool, key, a.token) && keep(mut u, os, tool, client_account(key), client)
+        if !ok { break }
+        if !here { entries.push(drain.accounts.Entry { address: a.address.clone(), key }) }
+        added.push(a.address.clone())
+    }
+    let config_home = if config.is_empty() { std.path.join(home, ".config") } else { config.clone() }
+    if ok && !b.key.is_empty() { ok = keep(mut u, os, tool, drain.keyring.OPENROUTER, b.key) }
+    // A desktop that never set up AI leaves this device's categories.
+    if ok && (b.ai || !b.categories.is_empty()) {
+        ok = save(mut u, drain.categories.path(config_home), drain.categories.render(settings(b)))
+    }
+    // The list goes last: until it is written, none of the accounts is used.
+    if ok { ok = save(mut u, list, drain.accounts.encode(entries)) }
+    if !ok {
+        back(u, os, tool)
+        return .Failed("Couldn't save: nothing was imported")
+    }
+    // A key file would be read ahead of the one just saved.
+    if !b.key.is_empty() { let _ = (try std.sys.Fs.remove(std.path.join(config_home, "drain/openrouter.key"))).is_ok() }
+    .Saved { added, kept }
+}

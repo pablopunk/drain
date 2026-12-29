@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "BloodViewController.h"
 #import "Platform.h"
+#import "Testing.h"
 
 @interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic) UIWindow *window;
@@ -27,6 +28,9 @@
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+#if TARGET_OS_SIMULATOR
+        DrainTestWipe();
+#endif
         return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class));
     }
 }

@@ -80,6 +80,8 @@ pub linear struct Client {
     priv registered: Vec<drain.accounts.Entry> = []
     /// Keep `key` whatever address signs in.
     priv keep_key: bool = false
+    /// A sign-in moved from the desktop refreshes with the client saved beside it (`transfer`).
+    priv own_client: bool = false
     /// Stands in for the keyring program in tests; empty everywhere else.
     priv keyring: str = ""
     priv message: Option<FullMessage> = .None
@@ -90,7 +92,7 @@ pub fn Client.new(home: str) -> Client needs { std.sys.Fs } {
     let path = drain.oauth.client_path(home)
     let file: Option<str> = if std.sys.Fs.exists(path) ?? false { .Some(std.sys.Fs.read_text(path) ?? "") } else { .None }
     let app = drain.browser.client(file)
-    Client { home: home.clone(), app, job: .None, redirect: drain.browser.Redirect.new() }
+    Client { home: home.clone(), app, job: .None, redirect: drain.browser.Redirect.new(), own_client: drain.browser.KEEPS_CLIENTS }
 }
 
 /// Which keyring entry to read.
@@ -104,8 +106,16 @@ pub fn Client.signing_in(mut c: Client, registered: Vec<drain.accounts.Entry>, k
     c.keep_key = keep_key
 }
 
+/// The refresh token and the client it was issued to, to move to a phone.
+pub fn Client.sign_in_of(c: Client) -> Option<(str, drain.oauth.App)> {
+    let .Some(app) = c.app else { return .None }
+    if c.refresh.is_empty() { return .None }
+    .Some((c.refresh.clone(), app.clone()))
+}
+
 /// Takes the tokens of `from`, a new sign-in to the same account, and loads again.
 pub fn Client.adopt(mut c: Client, from: Client) {
+    c.app = from.app.clone()
     c.refresh = from.refresh.clone()
     c.access = from.access.clone()
     c.expires = from.expires
@@ -373,6 +383,7 @@ priv fn forget(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
     c.access = ""
     // Nothing to remove on a machine with a keyring.
     let _ = (try std.sys.Fs.remove(drain.keyring.token_path(c.home, c.key))).is_ok()
+    if c.own_client { drain.secrets.delete(std.os.target(), c.keyring, drain.transfer.client_account(c.key)) }
     let started = try drain.secrets.clear(std.os.target(), c.keyring, c.key)
     let _ = run(mut c, .Clear, move started)
 }
@@ -481,6 +492,11 @@ priv fn finish(mut c: Client, stage: Stage, move done: drain.job.Done) needs { s
 // The saved sign-in
 
 priv fn begin_lookup(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
+    if c.own_client
+        && drain.secrets.read(std.os.target(), c.keyring, drain.transfer.client_account(c.key)) is .Some(saved)
+        && drain.transfer.parse_client(saved) is .Some(app) {
+        c.app = .Some(app)
+    }
     if c.app.is_none() {
         need_sign_in(mut c, no_client(c.home))
         return
@@ -515,6 +531,8 @@ priv fn signed_in(mut c: Client) {
 }
 
 priv fn save_token(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
+    // A sign-in made here is this device's client's.
+    if c.own_client { drain.secrets.delete(std.os.target(), c.keyring, drain.transfer.client_account(c.key)) }
     let started = try drain.secrets.store(std.os.target(), c.keyring, c.key, c.refresh)
     if run(mut c, .Store, move started) { return }
     match try drain.keyring.write_private(drain.keyring.token_path(c.home, c.key), c.refresh) {

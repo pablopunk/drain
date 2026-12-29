@@ -188,6 +188,9 @@ pub fn main() -> u8 {
         // Stop looking for favicons that never arrive after a minute.
         let favicons_until = std.sys.Clock.now() + 60_000_000_000
         let gmail = drain.accounts.Hub.new(home, roots.config)
+        // The picture of the code that is up, and which one and how large it is.
+        let code_image = ui.ImageId.none()
+        let code_shown: (u64, u64) = (0, 0)
         let html_job: Option<drain.job.Job> = .None
         let html_key = ""
         // The same without the images' revision: a change of this alone drops the picture.
@@ -232,6 +235,56 @@ pub fn main() -> u8 {
                 r.invalidate_all()
             }
             if r.window(ui.app.MAIN) is .Some(info) { resized(mut state, info.h) }
+            // The sign-ins go on screen only when confirmed, and are gathered only then.
+            if state.moving.wanted {
+                state.moving.wanted = false
+                let signed = gmail.signed_in()
+                let packed = if signed.is_empty() {
+                    drain.transfer.Packed.Refused("No account here is signed in")
+                } else {
+                    drain.transfer.pack(drain.transfer.bundle(signed, state.ai.config, net.vault.load() ?? ""))
+                }
+                match move packed {
+                    .Parts(parts) => {
+                        state.moving.codes = move_codes(parts)
+                        state.moving.stage = .Showing
+                        state.moving.since_ns = std.sys.Clock.now()
+                    }
+                    .Refused(why) => {
+                        stop_move(mut state)
+                        state.alert = why
+                    }
+                }
+                r.invalidate_all()
+            }
+            if state.moving.stage == .Showing && r.window(ui.app.MAIN) is .Some(info) {
+                if move_tick(mut state, info.focused, std.sys.Clock.now()) && !state.moving.codes.is_empty() {
+                    // Whole pixels to a module, as large as fits.
+                    let code = state.moving.codes[state.moving.at].clone()
+                    let across = code.side + 2 * drain.qr.QUIET
+                    let room = std.num.min(info.w - 40.0, info.h - 150.0) * info.scale
+                    let module = std.num.max(room.to_u64() / across, 2)
+                    if code_image.is_none() || code_shown != (state.moving.at, module) {
+                        code_shown = (state.moving.at, module)
+                        let old = code_image
+                        let _ = r.with_window(ui.app.MAIN) { mut w =>
+                            code_image = w.upload_image(drain.qr.pixels(code, module), across * module, across * module)
+                            if !old.is_none() { w.release_image(old) }
+                        }
+                        r.invalidate_all()
+                    }
+                    state.moving.image = code_image
+                    state.moving.side = (across * module).to_f32() / info.scale
+                } else {
+                    r.invalidate_all()
+                }
+            }
+            if state.moving.stage != .Showing && !code_image.is_none() {
+                let old = code_image
+                let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(old) }
+                code_image = ui.ImageId.none()
+                r.invalidate_all()
+            }
             // Plain text is shown the same way, as a page of its own.
             let plain = ""
             if state.reader_message is .Some(m) && m.html.is_empty() { plain = m.body.clone() }
@@ -504,7 +557,7 @@ pub fn main() -> u8 {
             // and a little less often while AI requests or its sign-in are.
             let working = !offline && (gmail.busy() || !state.requests.is_empty() || (!state.demo && state.save_error.is_empty() && sendable(state) > 0))
             let spinning = drain.anim.spinning(state)
-            r.set_idle_wait_ms(if creeping || state.anim.theme_at != 0 { 16 } else if !html_job.is_none() || !image_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() || state.update.checking || state.update.restart { 100 } else { 1000 })
+            r.set_idle_wait_ms(if creeping || state.anim.theme_at != 0 { 16 } else if state.moving.stage == .Showing { 50 } else if !html_job.is_none() || !image_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() || state.update.checking || state.update.restart { 100 } else { 1000 })
             let now = generation(home)
             if now != seen {
                 seen = now

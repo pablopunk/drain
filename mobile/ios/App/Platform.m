@@ -2,6 +2,8 @@
 // reader (WKWebView), remote images and the system's menus. Everything here runs on the main
 // thread, except the image fetches.
 #import "Platform.h"
+#import "Scanner.h"
+#import "Testing.h"
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <Network/Network.h>
 #import <QuickLook/QuickLook.h>
@@ -15,8 +17,8 @@
 #pragma clang diagnostic pop
 
 // `loop.blood`'s codes, both ways.
-enum { OutLog, OutReader, OutReaderHide, OutImages, OutSheet, OutPrompt, OutCloseBrowser, OutFrame, OutHaptic };
-enum { InAppearance = 1001, InForeground, InSheet, InReaderSwipe, InReport, InImages, InPrompt };
+enum { OutLog, OutReader, OutReaderHide, OutImages, OutSheet, OutPrompt, OutCloseBrowser, OutFrame, OutHaptic, OutScan, OutScanState, OutScanDone };
+enum { InAppearance = 1001, InForeground, InSheet, InReaderSwipe, InReport, InImages, InPrompt, InScanned = 1009 };
 
 static __weak UIViewController *screen;
 
@@ -128,6 +130,9 @@ static NSURLSession *session(void) {
         c.HTTPShouldSetCookies = NO;
         c.HTTPCookieStorage = nil;
         c.URLCache = nil;
+#if TARGET_OS_SIMULATOR
+        DrainTestNet(c);
+#endif
         kept = [NSURLSession sessionWithConfiguration:c delegate:[Http new] delegateQueue:NSOperationQueue.mainQueue];
     }
     return kept;
@@ -670,7 +675,10 @@ static void sheet(NSDictionary *ask) {
             tell(InSheet, [NSString stringWithFormat:@"%@\n%lu", ident, (unsigned long)i]);
         }]];
     }];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+        // What was scanned is forgotten.
+        if ([ident isEqualToString:@"transfer"]) tell(InSheet, @"transfer\n999");
+    }]];
     [top() presentViewController:menu animated:YES completion:nil];
 }
 
@@ -715,8 +723,14 @@ static void perform(int32_t code, NSString *data) {
             if (json) { reader.y = [json[@"y"] doubleValue]; reader.height = [json[@"h"] doubleValue]; [reader place]; }
             break;
         case OutHaptic: [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred]; break;
+        case OutScan: DrainScan(top()); break;
+        case OutScanState: if (json) DrainScanState(json); break;
+        case OutScanDone: DrainScanDone(); break;
     }
 }
+
+// Never logged: a code's words are the sign-ins.
+void DrainScanned(NSString *text) { tell(InScanned, text); }
 
 void drain_ios_call(int32_t code, const uint8_t *p, size_t n) {
     NSString *data = string(p, n);

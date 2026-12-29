@@ -27,6 +27,9 @@ pub fn scheme(client_id: str) -> str {
     "com.googleusercontent.apps.${client_id[0..client_id.len() - SUFFIX.len()]}"
 }
 
+/// Sign-ins moved from the desktop keep the desktop's client.
+pub const KEEPS_CLIENTS: bool = true
+
 pub struct Redirect {
     priv scheme: str = ""
     priv open: bool = false

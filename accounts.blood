@@ -621,6 +621,18 @@ priv fn take(mut h: Hub, i: u64, move ev: drain.mail.Event) {
     }
 }
 
+/// The sign-ins that work, to move to a phone.
+pub fn Hub.signed_in(h: Hub) -> Vec<drain.transfer.SignedIn> {
+    let out: Vec<drain.transfer.SignedIn> = []
+    for i in 0..h.slots.len() {
+        if h.slots[i].expired || h.slots[i].address.is_empty() { continue }
+        if h.slots[i].client.sign_in_of() is .Some((token, app)) {
+            out.push(drain.transfer.SignedIn { address: h.slots[i].address.clone(), token, app })
+        }
+    }
+    out
+}
+
 /// Whether there is anything to poll for.
 pub fn Hub.busy(h: Hub) -> bool {
     if !h.events.is_empty() || !h.leaving.is_empty() { return true }

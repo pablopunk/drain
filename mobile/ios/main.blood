@@ -99,6 +99,7 @@ pub fn open_app(snapshot: [u8]) -> u64 {
         let sample = Native.flag(std.bytes.of_str("--fake")) == 1
         let app = open_state(sample, mut net[0])
         app.autosign = Native.flag(std.bytes.of_str("--signin")) == 1
+        app.can_scan = true
         let hub = Vec.new_linear<drain.accounts.Hub>()
         hub.push_linear(drain.accounts.Hub.new(roots.home, roots.config))
         let host = Host { surface: ui.ios.Surface.new<drain.Msg>(4096, .Dark), app, hub, net }
@@ -163,6 +164,7 @@ priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, typed: str
     }
     h.app.scrolled = h.surface.window.scroll_of(list_id())
     h.app.s.list_h = std.f32.max(list_bottom(h.app) - list_top(h.app), 0.0)
+    take_over(mut h.app, mut h.hub, mut h.net)
     // More of a search comes as its end is reached.
     if h.app.s.search.active && !h.app.s.search.loading && !h.app.s.search.next_page.is_empty()
         && h.app.scrolled + h.app.s.list_h >= (h.app.s.search.mails.len().to_f32() - 2.0) * ROW_H {

@@ -1,0 +1,65 @@
+/// The desktop's codes: asked for, confirmed, and gone by themselves.
+namespace drain
+
+priv fn signed_in_state() -> State {
+    let s = State { inbox: drain.fake.inbox(), live: true, screen: .Inbox }
+    s.accounts = [Account { address: "ada@example.org" }]
+    s
+}
+
+priv fn move_key(mut s: State, msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, msg.clone(), mut cmds)
+}
+
+priv fn showing(mut s: State) {
+    s.moving.stage = .Showing
+    s.moving.since_ns = 1000
+    s.moving.codes = move_codes(["drain1.one", "drain1.two", "drain1.three"])
+}
+
+test "the command is offered to a signed-in account, and not in the sample inbox" {
+    let s = signed_in_state()
+    assert find(actions(s), .MoveToPhone).is_some()
+    s.demo = true
+    assert find(actions(s), .MoveToPhone).is_none()
+    move_key(mut s, .MoveToPhone)
+    assert s.moving.stage == .Off
+}
+
+test "nothing is gathered until it is confirmed, and no other key does anything" {
+    let s = signed_in_state()
+    move_key(mut s, .MoveToPhone)
+    assert s.moving.stage == .Asked && !s.moving.wanted
+    let before = s.inbox.len()
+    move_key(mut s, .Archive)
+    move_key(mut s, .Palette)
+    assert s.inbox.len() == before && !s.palette && s.moving.stage == .Asked
+    move_key(mut s, .ShowCodes)
+    assert s.moving.wanted
+    move_key(mut s, .Close)
+    assert s.moving.stage == .Off && !s.moving.wanted
+}
+
+test "the codes take turns, and go away on losing focus and after two minutes" {
+    let s = signed_in_state()
+    showing(mut s)
+    assert s.moving.codes.len() == 3
+    assert move_tick(mut s, true, 1000) && s.moving.at == 0
+    assert move_tick(mut s, true, 1000 + CODE_NS) && s.moving.at == 1
+    assert move_tick(mut s, true, 1000 + 3 * CODE_NS) && s.moving.at == 0
+    assert !move_tick(mut s, false, 1000 + 4 * CODE_NS)
+    assert s.moving.stage == .Off && s.moving.codes.is_empty()
+
+    showing(mut s)
+    assert move_tick(mut s, true, 1000 + MOVE_NS - 1)
+    assert !move_tick(mut s, true, 1000 + MOVE_NS)
+    assert s.moving.stage == .Off
+}
+
+test "signing out takes the codes down" {
+    let s = signed_in_state()
+    showing(mut s)
+    apply_event(mut s, .SignInNeeded { why: "Signed out" })
+    assert s.moving.stage == .Off
+}

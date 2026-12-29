@@ -1,0 +1,81 @@
+/// Taking over from the desktop: the platform's scanner reads its codes (`drain.transfer`), what
+/// they hold is named and asked about, and only then saved.
+namespace drain.mobile
+
+@derive(std.Json)
+struct Scanned {
+    got: u64
+    total: u64
+    note: str
+}
+
+priv fn start_scan(mut a: App) {
+    a.scan = drain.transfer.Collector.new()
+    a.moved = .None
+    a.out.push((OUT_SCAN, ""))
+}
+
+/// One code the camera saw.
+priv fn scanned(mut a: App, text: str) {
+    // Whatever is still in the queue once it is whole.
+    if a.moved.is_some() { return }
+    let note = ""
+    match move a.scan.take(text) {
+        .More => {}
+        .Ignored(why) => note = why
+        .Done(b) => {
+            a.out.push((OUT_SCAN_DONE, ""))
+            sheet(mut a, "transfer", summary(a, b), ["Import"])
+            a.moved = .Some(move b)
+            return
+        }
+    }
+    a.out.push((OUT_SCAN_STATE, std.json.encode(Scanned { got: a.scan.got, total: a.scan.total(), note })))
+}
+
+priv fn counted(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "$n $more" } }
+
+/// What would be saved, to be said before it is.
+priv fn summary(a: App, b: drain.transfer.Bundle) -> str {
+    let out = "From your computer:\n"
+    for new in b.accounts {
+        let here = for old in a.s.accounts { if old.address == new.address && !old.expired { break true } } else { false }
+        out.push("\n${new.address}${if here { " (already here)" } else { "" }}")
+    }
+    out.push("\n\n${counted(b.categories.len(), "AI category", "AI categories")}")
+    if !b.key.is_empty() { out.push(", OpenRouter key") }
+    out
+}
+
+/// Saves what was scanned once it is confirmed, and starts over with it, so it syncs at once.
+priv fn take_over(mut a: App, mut hubs: Vec<drain.accounts.Hub>, mut nets: Vec<drain.ai.Net>) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    if !a.importing { return }
+    a.importing = false
+    let .Some(b) = std.mem.replace(mut a.moved, .None) else { return }
+    let expired: Vec<str> = []
+    for old in a.s.accounts { if old.expired { expired.push(old.address.clone()) } }
+    let roots = drain.paths.roots()
+    match drain.transfer.import(b, expired, roots.home, roots.config, "") {
+        .Failed(why) => a.s.alert = why
+        .Saved { added, .. } => {
+            let hub = std.Vec.pop_linear(mut hubs) catch { NotFound => return }
+            hub.close()
+            hubs.push_linear(drain.accounts.Hub.new(roots.home, roots.config))
+            let net = std.Vec.pop_linear(mut nets) catch { NotFound => return }
+            drain.ai.Net.close(move net)
+            nets.push_linear(drain.ai.Net.system(roots.home))
+            let next = open_state(false, mut nets[0])
+            next.width = a.width
+            next.height = a.height
+            next.insets = a.insets
+            next.reduce_motion = a.reduce_motion
+            next.can_scan = a.can_scan
+            next.s.pal = a.s.pal
+            // What the web view shows is taken down by the next frame.
+            next.page = a.page.clone()
+            next.out = std.mem.take(mut a.out)
+            next.s.note = if added.is_empty() { "Already up to date" } else { "Imported ${counted(added.len(), "account", "accounts")}" }
+            a = move next
+        }
+    }
+}

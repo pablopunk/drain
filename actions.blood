@@ -247,8 +247,11 @@ priv fn sign_out() -> Action {
 /// Accounts have no keys of their own: the palette runs these.
 priv fn add_account() -> Action { entry(.AddAccount, [], ":", "add another account", 0, "-", "") }
 
+priv fn move_to_phone() -> Action { entry(.MoveToPhone, [], ":", "Move to iPhone", 0, "-", "") }
+
 priv fn account_entries(s: State, mut out: Vec<Action>) {
     if s.screen == .Inbox {
+        if !s.accounts.is_empty() { out.push(move_to_phone()) }
         out.push(if s.adding { entry(.CancelAdd, [], ":", "cancel adding account", 0, "-", "") } else { add_account() })
         for i in 0..s.accounts.len() {
             if s.accounts[i].expired && !s.adding { out.push(entry(.SignInAgain(i), [], ":", "Sign in again: ${s.accounts[i].address}", 0, "-", "")) }
@@ -327,7 +330,7 @@ pub fn catalog(live: bool) -> Vec<Listed> {
     add(mut out, move setup, "AI setup")
     if live {
         add(mut out, [entry(.SignIn, [plain(ui.KeyIn.Enter)], "enter", "sign in with Google", 1, "", ""), entry(.CancelSignIn, [plain(ui.KeyIn.Escape)], "esc", "cancel", 1, "", ""), entry(.Reload, [plain(ui.KeyIn.Enter)], "enter", "try again", 1, "", "")], "Sign-in")
-        add(mut out, [sign_out(), add_account()], "Account")
+        add(mut out, [sign_out(), add_account(), move_to_phone()], "Account")
     }
     add(mut out, [check_update(), quit(0), entry(.Help, upper('?'), "?", "help", 1, "", "")], "Anywhere")
     out
@@ -373,6 +376,12 @@ pub fn help_len(s: State) -> u64 {
 /// Everything that can be done right now, on whichever screen is up. `?` is always last.
 pub fn actions(s: State) -> Vec<Action> {
     let out: Vec<Action> = []
+    // Over everything, with no keys but its own.
+    if s.moving.stage != .Off {
+        if s.moving.stage == .Asked { out.push(entry(.ShowCodes, [plain(ui.KeyIn.Enter)], "enter", "show the codes", 1, "", "")) }
+        out.push(entry(.Close, [plain(ui.KeyIn.Escape)], "esc", "close", 1, "", ""))
+        return out
+    }
     if s.palette {
         out.push(entry(.Open, [plain(ui.KeyIn.Enter)], "enter", "run", 1, "", ""))
         out.push(entry(.Down, [plain(ui.KeyIn.Down), ctrl('n')], "↓", "next", 2, "", ""))

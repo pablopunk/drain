@@ -18,6 +18,9 @@ pub fn client(file: Option<str>) -> Option<drain.oauth.App> {
     drain.oauth.choose_client(file, drain.builtin.CLIENT_ID, drain.builtin.CLIENT_SECRET)
 }
 
+/// The desktop has one client, from its file or the build.
+pub const KEEPS_CLIENTS: bool = false
+
 /// Where Google's redirect comes back to.
 pub struct Redirect {
     loopback: drain.signin.Listener

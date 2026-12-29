@@ -10,6 +10,7 @@
     <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
     <key>CFBundleDisplayName</key><string>drain</string>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
+    <key>NSCameraUsageDescription</key><string>drain reads the codes on your computer's screen to move your accounts to this iPhone.</string>
     <key>CFBundleURLTypes</key>
     <array><dict><key>CFBundleURLSchemes</key><array><string>$(DRAIN_URL_SCHEME)</string></array></dict></array>
     <key>UILaunchScreen</key><dict/>

@@ -64,6 +64,10 @@ pub enum Msg {
     SignIn, CancelSignIn, SignOut, TrySample, LeaveSample, Reload, RefreshInbox, RetrySave
     /// Another Gmail account into the same inbox, and calling that off.
     AddAccount, CancelAdd
+    /// The desktop asking to show its sign-ins to a phone, and the yes.
+    MoveToPhone, ShowCodes
+    /// The phone reading them.
+    ScanDesktop
     /// The account at that place in `State.accounts`.
     SignInAgain(u64), SignOutOf(u64)
     // The mouse. Rows are positions in the list.
@@ -224,6 +228,8 @@ pub struct State {
     /// Signed out: the loop deletes the cache.
     pub cache_forget: bool = false
     pub update: drain.update.Update = drain.update.Update {}
+    /// The codes for a phone, while they are asked for or up.
+    pub moving: Move = Move {}
     /// What is moving on screen.
     pub anim: drain.anim.Anim = drain.anim.Anim {}
 }
@@ -769,6 +775,7 @@ priv fn leave_inbox(mut s: State, screen: Screen) {
     s.sync_failed = false
     s.partial = false
     s.ai.dismiss()
+    stop_move(mut s)
 }
 
 /// Signs out of the only account, or of every one left, to the sign-in screen.
@@ -853,7 +860,12 @@ priv fn in_palette(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.moving.stage != .Off { move_handle(mut s, msg, mut cmds); return }
     if on_text(mut s, msg) { return }
+    if msg == .MoveToPhone {
+        if s.live && !s.demo && s.screen == .Inbox && !s.accounts.is_empty() { s.moving.stage = .Asked }
+        return
+    }
     match msg {
         .LinkHover(i) => { s.link_hover = .Some(i); return }
         .LinkLeave(i) => { if s.link_hover == .Some(i) { s.link_hover = .None }; return }
@@ -1473,6 +1485,10 @@ priv fn cells(w: f32, pt: f32) -> u64 {
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     drain.anim.beat(mut v, s)
     let width = v.width()
+    if s.moving.stage != .Off {
+        move_screen(s, mut v)
+        return
+    }
     v.stack("window", ui.Box { h: .Fill }) { mut v =>
         draw_screen(s, mut v)
         if s.palette { palette(s, actions(s), mut v, width) }
