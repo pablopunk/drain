@@ -5,6 +5,9 @@
 
 /// The gap to the screen's sides, and the track's inside its buttons.
 static const CGFloat Side = 16, Rim = 2, Least = 72;
+/// The tabs before the categories', and how near the bar's end a held tab scrolls it.
+static const NSInteger Pinned = 2;
+static const CGFloat Edge = 56;
 
 @interface DrainTabs ()
 @property(nonatomic) UIView *track, *thumb;
@@ -14,6 +17,17 @@ static const CGFloat Side = 16, Rim = 2, Least = 72;
 /// The selected tab has to be brought into view: it, or how many there are, changed.
 @property(nonatomic) BOOL follow, moved;
 @property(nonatomic) CGFloat laid;
+/// The tab being held: its place, and the place it would be dropped at.
+@property(nonatomic) UIButton *held;
+@property(nonatomic) NSInteger from, to;
+/// The finger, from the bar's left edge, and how far right of it the tab's middle is.
+@property(nonatomic) CGFloat finger, grip;
+@property(nonatomic) CADisplayLink *edges;
+/// What Blood showed while a tab was held.
+@property(nonatomic) NSArray<NSString *> *later;
+@property(nonatomic) NSInteger laterSelected;
+@property(nonatomic) UIImpactFeedbackGenerator *lift;
+@property(nonatomic) UISelectionFeedbackGenerator *step;
 @end
 
 @implementation DrainTabs
@@ -37,6 +51,12 @@ static const CGFloat Side = 16, Rim = 2, Least = 72;
     [self addSubview:_track];
     [self addSubview:_thumb];
     _buttons = [NSMutableArray array];
+    // A finger that moves before the press is long enough scrolls the bar, as before.
+    UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(press:)];
+    press.minimumPressDuration = 0.35;
+    [self addGestureRecognizer:press];
+    _lift = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    _step = [UISelectionFeedbackGenerator new];
     [self registerForTraitChanges:@[ UITraitPreferredContentSizeCategory.class ]
                        withTarget:self action:@selector(resized)];
     return self;
@@ -63,9 +83,147 @@ static const CGFloat Side = 16, Rim = 2, Least = 72;
     button.titleLabel.font = [self font:on];
     [button setTitle:self.names[i] forState:UIControlStateNormal];
     button.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
+    button.tag = i;
+    button.accessibilityCustomActions = (NSInteger)i < Pinned ? nil : @[ [self action:@"Move up" for:i by:-1], [self action:@"Move down" for:i by:1] ];
+}
+
+- (UIAccessibilityCustomAction *)action:(NSString *)name for:(NSInteger)i by:(NSInteger)step {
+    __weak DrainTabs *me = self;
+    return [[UIAccessibilityCustomAction alloc] initWithName:name actionHandler:^BOOL(UIAccessibilityCustomAction *a) {
+        NSInteger to = i + step;
+        if (to < Pinned || to >= (NSInteger)me.buttons.count) return NO;
+        [me drop:i at:to];
+        return YES;
+    }];
+}
+
+/// The tabs as they are once the one at `from` is at `to`, shown at once so that nothing jumps
+/// while Blood hears of it.
+- (void)drop:(NSInteger)from at:(NSInteger)to {
+    NSMutableArray *names = [self.names mutableCopy];
+    UIButton *button = self.buttons[from];
+    NSString *name = names[from];
+    [self.buttons removeObjectAtIndex:from];
+    [self.buttons insertObject:button atIndex:to];
+    [names removeObjectAtIndex:from];
+    [names insertObject:name atIndex:to];
+    self.names = names;
+    if (self.selected == from) self.selected = to;
+    else if (from < self.selected && self.selected <= to) self.selected--;
+    else if (to <= self.selected && self.selected < from) self.selected++;
+    for (NSUInteger i = 0; i < self.buttons.count; i++) [self dress:i];
+    [self setNeedsLayout];
+    if (self.reordered) self.reordered(from, to);
+}
+
+- (void)press:(UILongPressGestureRecognizer *)press {
+    CGPoint at = [press locationInView:self];
+    self.finger = at.x - self.contentOffset.x;
+    switch (press.state) {
+        case UIGestureRecognizerStateBegan: {
+            for (NSInteger i = Pinned; i < (NSInteger)self.buttons.count; i++)
+                if (CGRectContainsPoint(self.buttons[i].frame, at)) self.held = self.buttons[i];
+            if (!self.held) return;
+            self.from = self.to = self.held.tag;
+            self.grip = self.held.center.x - at.x;
+            self.scrollEnabled = NO;
+            self.held.highlighted = NO;
+            // The held tab is a pill of its own over the rest; the selected one has the thumb.
+            if (self.from != self.selected) self.held.backgroundColor = self.thumb.backgroundColor;
+            self.held.layer.cornerRadius = self.held.bounds.size.height / 2;
+            [self bringSubviewToFront:self.thumb];
+            [self bringSubviewToFront:self.held];
+            [self.lift impactOccurred];
+            [self settle:^{ self.held.transform = CGAffineTransformMakeScale(1.08, 1.08); }];
+            self.edges = [CADisplayLink displayLinkWithTarget:self selector:@selector(edge:)];
+            [self.edges addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+            break;
+        }
+        case UIGestureRecognizerStateChanged:
+            if (self.held) [self carry];
+            break;
+        case UIGestureRecognizerStateEnded:
+            if (self.held) [self release:YES];
+            break;
+        default:
+            if (self.held) [self release:NO];
+    }
+}
+
+/// The held tab under the finger, and the others out of its way.
+- (void)carry {
+    CGFloat half = self.held.bounds.size.width / 2;
+    CGFloat x = self.contentOffset.x + self.finger + self.grip;
+    x = MAX(CGRectGetMaxX(self.buttons[Pinned - 1].frame) + half, x);
+    x = MIN(self.contentSize.width - Side - Rim - half, x);
+    self.held.center = CGPointMake(x, self.held.center.y);
+    if (self.from == self.selected) self.thumb.center = self.held.center;
+    NSArray<UIButton *> *order = [self order];
+    NSInteger to = self.to;
+    // A place is taken once the tab's edge passes its middle: a wide tab's middle never gets past
+    // a narrow one's at an end.
+    if (to + 1 < (NSInteger)order.count && x + half > order[to + 1].center.x) to++;
+    else if (to > Pinned && x - half < order[to - 1].center.x) to--;
+    if (to == self.to) return;
+    self.to = to;
+    [self.step selectionChanged];
+    [self setNeedsLayout];
+    [self settle:^{ [self layoutIfNeeded]; }];
+}
+
+- (void)edge:(CADisplayLink *)link {
+    CGFloat width = self.bounds.size.width, end = MAX(0, self.contentSize.width - width);
+    CGFloat speed = self.finger < Edge ? self.finger - Edge : MAX(0, self.finger - (width - Edge));
+    CGFloat at = MAX(0, MIN(end, self.contentOffset.x + speed * (link.targetTimestamp - link.timestamp) * 8));
+    if (at == self.contentOffset.x) return;
+    self.contentOffset = CGPointMake(at, 0);
+    [self carry];
+}
+
+- (NSArray<UIButton *> *)order {
+    if (!self.held) return self.buttons;
+    NSMutableArray<UIButton *> *order = [self.buttons mutableCopy];
+    [order removeObject:self.held];
+    [order insertObject:self.held atIndex:self.to];
+    return order;
+}
+
+- (void)release:(BOOL)dropped {
+    UIButton *button = self.held;
+    NSInteger from = self.from, to = dropped ? self.to : self.from;
+    [self.edges invalidate];
+    self.edges = nil;
+    self.held = nil;
+    self.scrollEnabled = YES;
+    button.backgroundColor = nil;
+    if (to != from) {
+        self.later = nil;
+        [self drop:from at:to];
+    } else if (self.later) {
+        [self show:self.later selected:self.laterSelected];
+        self.later = nil;
+    }
+    [self.lift impactOccurred];
+    [self setNeedsLayout];
+    [self settle:^{
+        button.transform = CGAffineTransformIdentity;
+        [self layoutIfNeeded];
+    }];
+}
+
+- (void)settle:(void (^)(void))change {
+    if (UIAccessibilityIsReduceMotionEnabled()) change();
+    else [UIView animateWithDuration:0.2 delay:0
+                             options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                          animations:change completion:nil];
 }
 
 - (void)show:(NSArray<NSString *> *)names selected:(NSInteger)selected {
+    if (self.held) {
+        self.later = names;
+        self.laterSelected = selected;
+        return;
+    }
     if ([names isEqualToArray:self.names] && selected == self.selected) return;
     BOOL other = selected != self.selected || names.count != self.names.count;
     self.moved = selected != self.selected && names.count == self.names.count;
@@ -139,10 +297,18 @@ static const CGFloat Side = 16, Rim = 2, Least = 72;
     CGFloat height = self.bounds.size.height, x = Side + Rim;
     NSArray<NSNumber *> *wide = [self widths];
     CGRect on = CGRectZero;
-    for (NSUInteger i = 0; i < self.buttons.count; i++) {
+    for (UIButton *button in [self order]) {
+        NSInteger i = [self.buttons indexOfObjectIdenticalTo:button];
         CGRect frame = CGRectMake(x, Rim, wide[i].doubleValue, height - 2 * Rim);
-        self.buttons[i].frame = frame;
-        if ((NSInteger)i == self.selected) on = frame;
+        // The held tab is where the finger has it.
+        if (button == self.held) {
+            if (i == self.selected) on = CGRectMake(button.center.x - frame.size.width / 2, Rim, frame.size.width, frame.size.height);
+        } else {
+            // Not `frame`, which a tab still shrinking back from being held can't take.
+            button.bounds = CGRectMake(0, 0, frame.size.width, frame.size.height);
+            button.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+            if (i == self.selected) on = frame;
+        }
         x += frame.size.width;
     }
     self.track.frame = CGRectMake(Side, 0, x + Rim - Side, height);
@@ -162,7 +328,7 @@ static const CGFloat Side = 16, Rim = 2, Least = 72;
     self.moved = NO;
 
     CGFloat end = MAX(0, size.width - self.bounds.size.width), at = self.contentOffset.x;
-    if (self.follow && !self.tracking) {
+    if (self.follow && !self.tracking && !self.held) {
         // The selected tab whole, with a part of its neighbours.
         CGFloat part = Side + 32;
         at = MIN(at, on.origin.x - part);
@@ -170,7 +336,7 @@ static const CGFloat Side = 16, Rim = 2, Least = 72;
         at = MAX(0, MIN(end, at));
         if (at != self.contentOffset.x) [self setContentOffset:CGPointMake(at, 0) animated:!first && !still];
         self.follow = NO;
-    } else if (at > end && !self.tracking && !self.decelerating) {
+    } else if (at > end && !self.tracking && !self.decelerating && !self.held) {
         self.contentOffset = CGPointMake(end, 0);
     }
 }

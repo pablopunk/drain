@@ -42,7 +42,7 @@ priv fn content_h(a: App) -> f32 {
 
 /// Which list is on screen: another tab or search starts afresh.
 priv fn list_key(s: drain.State) -> str {
-    if s.search.active { "search:${s.search.query}" } else { "inbox:${drain.tab_index(s)}" }
+    if s.search.active { "search:${s.search.query}" } else { "inbox:${s.tab}:${s.later_tab}" }
 }
 
 /// Sees what left and arrived since the last event, and moves the animation on. Returns whether

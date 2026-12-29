@@ -144,6 +144,14 @@ pub fn pump(mut n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) -> bool needs { st
                 if ai.on() { save_cache(n, ai) }
                 retry(mut n)
             }
+            .SaveOrder => {
+                // The sample inbox has no file.
+                if !ai.config_path.is_empty() {
+                    save_config(mut ai)
+                    // An older cache is known by the order it was read in: write it as it is now.
+                    if ai.config.enabled { save_cache(n, ai) }
+                }
+            }
             .Retry => retry(mut n)
         }
     }

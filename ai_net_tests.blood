@@ -447,3 +447,75 @@ test "only the first 100 mails are ever asked about, however long the inbox is" 
         assert n.in_flight() <= flying
     }
 }
+
+test "reordering keeps every answer and asks nothing" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-reorder")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let server = mock()?
+        defer std.sys.Net.close_quiet(move server)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        n.decisions_url = "http://127.0.0.1:${std.sys.Net.local_port(server)?}/api/v1/decisions"
+        n.key = "sk-or-v1-feedface"
+        let ai = Ai { connected: true }
+        ai.config_path = drain.categories.path(n.paths.config)
+        ai.set_config(two())
+        let box = inbox()
+        let receipts = ai.key_for(box.mails[0], 0)
+        let work = ai.key_for(box.mails[0], 1)
+        ai.cache.insert(receipts.clone(), 0.2)
+        ai.cache.insert(work.clone(), 0.9)
+        // A question that failed for good stays failed: only a change to it asks again.
+        n.failed.insert("kept")
+
+        let cmds = ui.Cmds.new<drain.Msg>()
+        let mails = inbox()
+        update(mut ai, mut mails, .Move(1, 0), mut cmds)
+        for _ in 0..20u64 { let _ = pump(mut n, mut ai, box) }
+
+        assert ai.config.categories[0].name == "Work" && ai.config.categories[1].name == "Receipts"
+        assert ai.key_for(box.mails[0], 0) == work && ai.key_for(box.mails[0], 1) == receipts
+        assert tags(ai, box.mails[0]) == ["Work"]
+        assert n.in_flight() == 0 && untouched(server)
+        assert n.failed.contains("kept")
+
+        // As the next run reads them.
+        let again = test_net(dir.path())
+        defer Net.close(move again)
+        let read = Ai { connected: true }
+        read.set_config(drain.categories.parse(std.sys.Fs.read_text(ai.config_path)?))
+        load_cache(again, mut read)
+        assert read.config.categories[0].name == "Work" && read.config.categories[1].name == "Receipts"
+        assert read.cache.len() == 2 && tags(read, box.mails[0]) == ["Work"]
+
+        // And the QR transfer carries the same order.
+        let bundle = drain.transfer.bundle([], read.config, "")
+        assert bundle.categories[0].name == "Work" && bundle.categories[1].name == "Receipts"
+    }
+}
+
+test "reordering first writes an older cache in today's form" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("drain-reorder-old")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let n = test_net(dir.path())
+        defer Net.close(move n)
+        let ai = Ai { connected: true }
+        ai.config_path = drain.categories.path(n.paths.config)
+        ai.set_config(two())
+        let old = "7:${ai.config.model}:${drain.categories.legacy_fingerprint(ai.config)}:155"
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "cache"))?
+        std.sys.Fs.write_atomic(n.paths.cache, std.bytes.of_str("{\"entries\":[{\"key\":\"$old\",\"category\":\"Work\",\"confidence\":0.9}]}"))?
+        load_cache(n, mut ai)
+        let box = inbox()
+        let cmds = ui.Cmds.new<drain.Msg>()
+        let mails = inbox()
+        update(mut ai, mut mails, .Move(0, 1), mut cmds)
+        let _ = pump(mut n, mut ai, box)
+        let read = Ai { connected: true }
+        read.set_config(drain.categories.parse(std.sys.Fs.read_text(ai.config_path)?))
+        load_cache(n, mut read)
+        assert tags(read, box.mails[0]) == ["Work"]
+    }
+}

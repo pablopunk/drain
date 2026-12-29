@@ -25,6 +25,9 @@ import com.google.android.material.chip.Chip;
 import com.google.android.material.progressindicator.CircularProgressIndicator;
 import com.google.android.material.snackbar.Snackbar;
 import com.google.android.material.tabs.TabLayout;
+import java.util.List;
+import java.util.ArrayList;
+import android.view.ViewGroup;
 import java.util.HashMap;
 import java.util.Map;
 import org.bloodlang.ui.BloodView;
@@ -62,6 +65,7 @@ final class ListScreen {
     private final Map<String, Integer> places = new HashMap<>();
     private int inset, content;
     private boolean choosing;
+    private Reorder order;
     private long pulled;
     private Runnable back;
 
@@ -335,6 +339,8 @@ final class ListScreen {
     // ---- the tabs ----
 
     private void tabs(JSONObject next) {
+        // Once the held tab is down, the next state dresses them again.
+        if (order != null && order.holding()) return;
         JSONArray names = next.optJSONArray("tabs");
         int count = names == null || next.optInt("selected") > 0 || next.optBoolean("searching") ? 0 : names.length();
         choosing = true;
@@ -359,6 +365,45 @@ final class ListScreen {
         choosing = false;
         tabs.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
         if (changed) tabs.post(this::fit);
+        movable(count);
+    }
+
+    /** The categories' tabs can be held and carried; All and Later, the first two, stay. */
+    private void movable(int count) {
+        order = null;
+        for (int i = 0; i < count; i++) Reorder.detach(tabs.getTabAt(i).view);
+        if (count < 3) return;
+        order = new Reorder((ViewGroup) tabs.getChildAt(0), tabs, false, 2, count - 2, this::moveTab,
+                () -> {
+                    // The line under the open tab wouldn't go along with it.
+                    tabs.setSelectedTabIndicatorColor(0x00ffffff);
+                },
+                () -> {
+                    tabs.setSelectedTabIndicatorColor(Kit.color(context, R.attr.colorPrimary));
+                    if (state != null) tabs(state);
+                });
+        for (int i = 2; i < count; i++) order.attach(tabs.getTabAt(i).view, null);
+    }
+
+    /** Shows the order at once, so nothing jumps, and tells Blood, which has the last word. */
+    private void moveTab(int from, int to) {
+        List<CharSequence> names = new ArrayList<>();
+        for (int i = 0; i < tabs.getTabCount(); i++) names.add(tabs.getTabAt(i).getText());
+        int chosen = tabs.getSelectedTabPosition();
+        names.add(to + 2, names.remove(from + 2));
+        if (chosen == from + 2) chosen = to + 2;
+        else if (from + 2 < chosen && chosen <= to + 2) chosen--;
+        else if (to + 2 <= chosen && chosen < from + 2) chosen++;
+        choosing = true;
+        for (int i = 0; i < names.size(); i++) tabs.getTabAt(i).setText(names.get(i));
+        tabs.selectTab(tabs.getTabAt(chosen));
+        choosing = false;
+        try {
+            if (state != null) state.put("tabs", new JSONArray(names)).put("tab", chosen);
+        } catch (org.json.JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        Platform.act("move_category", from + "\n" + to);
     }
 
     /**

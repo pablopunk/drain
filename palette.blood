@@ -69,6 +69,8 @@ priv fn title(a: Action) -> str {
             .Change => "Edit category"
             .Remove => "Delete category"
             .Save => "Save category"
+            .MoveDown => "Move category down"
+            .MoveUp => "Move category up"
             .NextField => "Next field"
             .Connect => "Connect OpenRouter"
             .Disconnect => "Disconnect AI"

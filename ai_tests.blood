@@ -429,3 +429,42 @@ test "no tabs while AI is off or without categories, and Tab changes nothing" {
     press(mut w, mut t, char('j'), ui.Mods {})
     assert t.tab == "" && t.inbox.visible().len() == 30
 }
+
+priv fn names(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in s.ai.config.categories { out.push(c.name.clone()) }
+    out
+}
+
+test "J and K, or Shift with the arrows, move a category and the cursor with it" {
+    let w = scene()
+    let s = sorted()
+    press(mut w, mut s, char('C'), ui.Mods { shift: true })
+    assert s.ai.screen == .List && s.ai.cursor == 0
+    press(mut w, mut s, char('J'), ui.Mods { shift: true })
+    assert names(s) == ["Work", "Receipts"] && s.ai.cursor == 1
+    assert s.ai.todo == [drain.ai.Todo.SaveOrder]
+    assert tag(s.ai, s.inbox.mails[1]) == .Some("Receipts")
+    press(mut w, mut s, char('K'), ui.Mods { shift: true })
+    assert names(s) == ["Receipts", "Work"] && s.ai.cursor == 0
+    press(mut w, mut s, ui.KeyIn.Down, ui.Mods { shift: true })
+    assert names(s) == ["Work", "Receipts"]
+    press(mut w, mut s, ui.KeyIn.Up, ui.Mods { shift: true })
+    assert names(s) == ["Receipts", "Work"]
+    // Past either end nothing moves, and the row that adds stays last.
+    press(mut w, mut s, char('K'), ui.Mods { shift: true })
+    press(mut w, mut s, char('j'), ui.Mods {})
+    press(mut w, mut s, char('J'), ui.Mods { shift: true })
+    assert names(s) == ["Receipts", "Work"] && s.ai.cursor == 1
+}
+
+test "the open tab stays on its category when the order changes" {
+    let w = scene()
+    let s = sorted()
+    press(mut w, mut s, char('4'), ui.Mods {})
+    assert s.tab == "Work" && tab_index(s) == 3
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Ai(.Move(1, 0)), mut cmds)
+    assert s.tab == "Work" && tab_index(s) == 2
+    assert names(s) == ["Work", "Receipts"]
+}

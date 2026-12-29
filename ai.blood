@@ -40,6 +40,11 @@ pub enum Msg {
     Name(str)
     Description(str)
     Save
+    /// Puts the category at the first number where the second one is.
+    Move(u64, u64)
+    /// The category under the cursor, one place along. The cursor goes with it.
+    MoveUp
+    MoveDown
     /// The footer's `tab`: the toolkit moves between the inputs on the key itself.
     NextField
 }
@@ -55,6 +60,8 @@ pub enum Todo {
     Disconnect
     /// Write `categories.toml`.
     Save
+    /// Write the categories in their new order. Nothing is asked about.
+    SaveOrder
     /// The user asked again after an error.
     Retry
 }
@@ -282,6 +289,9 @@ pub fn update(mut ai: Ai, mut inbox: drain.inbox.Inbox, move msg: Msg, mut cmds:
         .Change => change(mut ai, mut cmds)
         .Remove => remove(mut ai)
         .Save => save(mut ai)
+        .Move(from, to) => reorder(mut ai, from, to)
+        .MoveUp => { if ai.screen == .List && ai.cursor > 0 { reorder(mut ai, ai.cursor, ai.cursor - 1) } }
+        .MoveDown => { if ai.screen == .List { reorder(mut ai, ai.cursor, ai.cursor + 1) } }
         .NextField => {
             if ai.screen == .Edit {
                 ai.on_about = !ai.on_about
@@ -398,6 +408,35 @@ priv fn save(mut ai: Ai) {
     }
     ai.screen = .List
     changed(mut ai)
+}
+
+/// Moves the category at `from` to `to`. Its suffix moves with it and no hash changes, so every
+/// cached answer still counts.
+priv fn reorder(mut ai: Ai, from: u64, to: u64) {
+    let n = ai.config.categories.len()
+    // The row being typed in is known by its place.
+    if ai.screen == .Edit || from >= n || to >= n || from == to { return }
+    let at = from
+    while at != to {
+        let next = if to > at { at + 1 } else { at - 1 }
+        let category = ai.config.categories[at].clone()
+        ai.config.categories[at] = ai.config.categories[next].clone()
+        ai.config.categories[next] = category
+        if at < ai.suffixes.len() && next < ai.suffixes.len() {
+            let suffix = ai.suffixes[at].clone()
+            ai.suffixes[at] = ai.suffixes[next].clone()
+            ai.suffixes[next] = suffix
+        }
+        at = next
+    }
+    if ai.cursor == from {
+        ai.cursor = to
+    } else if from < ai.cursor && ai.cursor <= to {
+        ai.cursor -= 1
+    } else if to <= ai.cursor && ai.cursor < from {
+        ai.cursor += 1
+    }
+    ai.todo.push(.SaveOrder)
 }
 
 priv fn changed(mut ai: Ai) {

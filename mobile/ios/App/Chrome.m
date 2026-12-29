@@ -132,6 +132,10 @@ static DrainList *list;
     self.tabs.translatesAutoresizingMaskIntoConstraints = NO;
     self.tabs.hidden = YES;
     self.tabs.picked = ^(NSInteger i) { DrainActOn(@"tab", [NSString stringWithFormat:@"%ld", (long)i]); };
+    // The first two tabs are All and Later: a category's place is two less than its tab's.
+    self.tabs.reordered = ^(NSInteger from, NSInteger to) {
+        DrainActOn(@"move_category", [NSString stringWithFormat:@"%ld\n%ld", (long)from - 2, (long)to - 2]);
+    };
     __weak DrainList *me = self;
     self.tabs.grew = ^{ if (me.state) [me bars:me.state]; };
     [root addSubview:self.tabs];

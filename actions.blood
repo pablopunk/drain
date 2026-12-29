@@ -165,6 +165,8 @@ priv fn category_actions(x: Categories, mut out: Vec<Action>) {
                     Action { presses: 2, ..ai(.Remove, [ch('d')], "dd", "delete", 1, "dd", "delete the category") }
                 }
                 out.push(remove)
+                out.push(ai(.MoveDown, [shifted(ui.KeyIn.Char { ch: 'J' }), ch('J'), shifted(ui.KeyIn.Down)], "J K", "move", 1, "J K shift+↓↑", "move the category down, up"))
+                out.push(ai(.MoveUp, [shifted(ui.KeyIn.Char { ch: 'K' }), ch('K'), shifted(ui.KeyIn.Up)], "K", "move up", 0, "-", ""))
             }
             // The same numbers as the tabs, where 1 is All and 2 Later.
             for i in 0..x.numbered {
@@ -178,7 +180,8 @@ priv fn category_actions(x: Categories, mut out: Vec<Action>) {
                 out.push(ai(.Pick, [ch('c')], "c", "connect", 2, "", ""))
             }
             let back: Vec<Chord> = if x.on { [plain(ui.KeyIn.Escape), ch('c')] } else { move esc }
-            out.push(ai(.Back, move back, "esc", "back", 1, "esc", "back"))
+            // On a category the footer's room goes to what changes it; Escape goes back everywhere.
+            out.push(ai(.Back, move back, "esc", "back", if x.on_category { 4 } else { 1 }, "esc", "back"))
         }
     }
 }

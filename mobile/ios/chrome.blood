@@ -9,7 +9,7 @@ struct Line {
     detail: str = ""
     /// The `IN_ACTION` it sends.
     act: str
-    /// `add`, `on`, `off` (a switch) or nothing.
+    /// `add`, `on`, `off` (a switch), `move` (a category, which can be dragged) or nothing.
     kind: str = ""
 }
 
@@ -115,7 +115,7 @@ priv fn groups(a: App) -> Vec<Group> {
     let ai: Vec<Line> = [Line { label: "OpenRouter", detail: state.clone(), act: "openrouter" }]
     for i in 0..s.ai.config.categories.len() {
         let c = s.ai.config.categories[i].clone()
-        ai.push(Line { label: c.name.clone(), detail: c.description.clone(), act: "category\n$i" })
+        ai.push(Line { label: c.name.clone(), detail: c.description.clone(), kind: "move", act: "category\n$i" })
     }
     if s.ai.on() { ai.push(Line { label: "Add category", act: "add_category", kind: "add" }) }
     [
@@ -253,6 +253,8 @@ priv fn act(mut a: App, text: str, mut cmds: ui.Cmds<drain.Msg>) {
         "add_account" => .AddAccount
         "openrouter" => if a.s.ai.on() { .Ai(.Disconnect) } else { .Ai(.Pick) }
         "category" => .Ai(.ChangeAt(n))
+        // The category's place, then the place it was dropped at.
+        "move_category" => .Ai(.Move(n, std.num.parse_u64(if lines.len() > 2 { lines[2].clone() } else { "" }) ?? n))
         "add_category" => .Ai(.Add)
         "motion" => .ToggleMotion
         "colors" => .OpenHtml

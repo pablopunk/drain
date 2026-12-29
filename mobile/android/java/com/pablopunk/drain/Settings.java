@@ -3,6 +3,7 @@ package com.pablopunk.drain;
 import android.content.Context;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -19,6 +20,9 @@ final class Settings {
     private final Context context;
     private final LinearLayout lines;
     private String shown = "";
+    /** The categories' rows being dragged, and what came meanwhile. */
+    private Reorder order;
+    private JSONArray later;
 
     Settings(Context context, Runnable back) {
         this.context = context;
@@ -39,6 +43,10 @@ final class Settings {
     }
 
     void show(JSONArray groups) {
+        if (order != null && order.holding()) {
+            later = groups;
+            return;
+        }
         String now = groups.toString();
         if (now.equals(shown)) return;
         shown = now;
@@ -50,7 +58,12 @@ final class Settings {
             title.setPadding(Kit.dp(context, 16), Kit.dp(context, 20), Kit.dp(context, 16), Kit.dp(context, 4));
             lines.addView(title);
             JSONArray all = group.optJSONArray("lines");
-            for (int i = 0; all != null && i < all.length(); i++) lines.addView(line(all.optJSONObject(i)));
+            int first = -1, movable = 0;
+            for (int i = 0; all != null && i < all.length(); i++) {
+                if (all.optJSONObject(i).optString("kind").equals("move") && movable++ == 0) first = lines.getChildCount();
+                lines.addView(line(all.optJSONObject(i)));
+            }
+            if (movable > 0) movable(first, movable);
             String note = group.optString("note");
             if (!note.isEmpty()) {
                 TextView foot = Kit.text(context, R.style.TextAppearance_Material3_BodySmall, R.attr.colorError);
@@ -58,6 +71,25 @@ final class Settings {
                 foot.setPadding(Kit.dp(context, 16), Kit.dp(context, 4), Kit.dp(context, 16), Kit.dp(context, 4));
                 lines.addView(foot);
             }
+        }
+    }
+
+    /** Lets the `count` rows from `first`, which are categories, be put in another order. */
+    private void movable(int first, int count) {
+        order = new Reorder(lines, scroll, true, first, count, (from, to) -> {
+            View row = lines.getChildAt(first + from);
+            lines.removeViewAt(first + from);
+            lines.addView(row, first + to);
+            later = null;
+            Platform.act("move_category", from + "\n" + to);
+        }, () -> {}, () -> {
+            JSONArray waiting = later;
+            later = null;
+            if (waiting != null) show(waiting);
+        });
+        for (int i = 0; i < count; i++) {
+            LinearLayout row = (LinearLayout) lines.getChildAt(first + i);
+            order.attach(row, row.getChildAt(row.getChildCount() - 1));
         }
     }
 
@@ -90,6 +122,12 @@ final class Settings {
             row.setOnClickListener(v -> toggle.toggle());
         } else {
             row.setOnClickListener(v -> Platform.act(act));
+        }
+        if (kind.equals("move")) {
+            ImageView handle = new ImageView(context);
+            handle.setImageResource(com.pablopunk.drain.R.drawable.ic_drag);
+            handle.setScaleType(ImageView.ScaleType.CENTER);
+            row.addView(handle, Kit.dp(context, 48), Kit.dp(context, 48));
         }
         return row;
     }
