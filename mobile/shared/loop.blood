@@ -28,6 +28,8 @@ const OUT_CHROME: i32 = 12
 const OUT_SCROLL_BY: i32 = 13
 /// iOS: the swipe strips' places (`chrome.blood`).
 const OUT_STRIPS: i32 = 14
+/// Fetch the favicons the cache lacks: its folder, then a site per line (`favicons.blood`).
+const OUT_FAVICONS: i32 = 15
 
 // What the platform tells the screen, as event kinds above the surface's.
 const IN_APPEARANCE: u32 = 1001
@@ -43,6 +45,8 @@ const IN_SCANNED: u32 = 1009
 const IN_SCROLL: u32 = 1010
 /// A control of UIKit's was used: `name` and an argument, a line each.
 const IN_ACTION: u32 = 1011
+/// A site's favicon, or word that it has none, is in the cache.
+const IN_FAVICONS: u32 = 1013
 
 const REFRESH_NS: u64 = 120_000_000_000
 const TOAST_NS: u64 = 6_000_000_000
@@ -156,6 +160,11 @@ struct App {
     /// The platform has a scanner for the desktop's codes, the parts read, the whole once it is
     /// there, and the yes to saving it.
     can_scan: bool = false
+    /// Senders' favicons: the sites still awaited, the mails they were last gathered from, and
+    /// whether to look in the cache.
+    icon_sites: Vec<str> = []
+    icon_mails: u64 = 0
+    icon_look: bool = false
     scan: drain.transfer.Collector = drain.transfer.Collector.new()
     moved: Option<drain.transfer.Bundle> = .None
     importing: bool = false
@@ -311,6 +320,11 @@ priv fn native(mut a: App, kind: u32, text: str) {
         a.s.pal = colors(a, text == "light")
     } else if kind == IN_FOREGROUND {
         if drain.refresh_inbox(mut a.s) { a.log("foreground sync") }
+        // What couldn't be fetched without a network is asked for again.
+        a.icon_sites = []
+        a.icon_mails = 0
+    } else if kind == IN_FAVICONS {
+        a.icon_look = true
     } else if kind == IN_SHEET && lines.len() >= 2 {
         picked(mut a, lines[0].clone(), std.num.parse_u64(lines[1]) ?? 0)
     } else if kind == IN_READER_SWIPE {

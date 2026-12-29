@@ -38,4 +38,19 @@ replace("- (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction {
 replace("    _link.paused = YES;\n    [_link addToRunLoop",
         "    _link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);\n"
         "    _link.paused = YES;\n    [_link addToRunLoop")
+# Images, which `ui.ios` leaves out though its renderer draws them: senders' favicons.
+replace('    if (nm) NSLog(@"Blood iOS: image uploads unavailable");\n', "")
+replace("uint64_t blood_ui_toggle_fullscreen(uint64_t h)",
+        "uint64_t blood_ui_image(uint64_t h, uint64_t image, const uint8_t *rgba, uint64_t len, uint64_t w, uint64_t tall) {\n"
+        "    BloodSurface *s = surface(h);\n"
+        "    if (!s || !s.renderer || image > UINT32_MAX || w > UINT32_MAX || tall > UINT32_MAX) return 0;\n"
+        "    return ui_metal_upload_image(s.renderer, (uint32_t)image, rgba, len, (uint32_t)w, (uint32_t)tall);\n"
+        "}\n\n"
+        "uint64_t blood_ui_image_release(uint64_t h, uint64_t image) {\n"
+        "    BloodSurface *s = surface(h);\n"
+        "    if (!s || !s.renderer || image > UINT32_MAX) return 0;\n"
+        "    ui_metal_release_image(s.renderer, (uint32_t)image);\n"
+        "    return 1;\n"
+        "}\n\n"
+        "uint64_t blood_ui_toggle_fullscreen(uint64_t h)")
 open(path, "w").write(source)

@@ -62,3 +62,32 @@ test "shrink averages blocks down to the limit" {
     let small = shrink(image.Image { w: 2, h: 2, pixels: [] }, 8)
     assert small.w == 2
 }
+
+/// A square of one color, see-through but for a middle block `inner` pixels wide.
+priv fn glyph(side: u64, inner: u64, level: u8) -> image.Image {
+    let px: Vec<u8> = []
+    let edge = (side - inner) / 2
+    for y in 0..side {
+        for x in 0..side {
+            let inside = x >= edge && x < side - edge && y >= edge && y < side - edge
+            for _ in 0..3u64 { px.push(if inside { level } else { 0 }) }
+            px.push(if inside { 255 } else { 0 })
+        }
+    }
+    image.Image { w: side.to_u32(), h: side.to_u32(), pixels: px }
+}
+
+test "a phone's tile is sixty pixels with rounded corners" {
+    let t = tile(glyph(16, 16, 100))
+    assert t.w == 60 && t.h == 60 && t.pixels.len() == 14400
+    assert t.pixels[3] == 0
+    assert t.pixels[(30 * 60) * 4 + 3] == 255
+    assert t.pixels[(30 * 60 + 30) * 4] == 100
+}
+
+test "a dark or light glyph gets a backing, a mostly solid icon none" {
+    let beside = (30 * 60 + 5) * 4
+    assert tile(glyph(60, 30, 0)).pixels[beside] == 255
+    assert tile(glyph(60, 30, 255)).pixels[beside] == 38
+    assert tile(glyph(60, 52, 255)).pixels[(30 * 60 + 1) * 4 + 3] == 0
+}

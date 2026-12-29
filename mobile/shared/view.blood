@@ -254,7 +254,7 @@ priv fn news_row(a: App, line: str, mut v: ui.View<drain.Msg>) {
     v.on_click(drain.Msg.News)
 }
 
-/// Letter tiles stand for the favicons, which this surface can't draw.
+/// The color behind a sender's letter, shown until their site's favicon is here.
 priv fn tile_color(address: str) -> ui.Color {
     let colors: [u32; 7] = [0x9fd8c0, 0x7fb3ff, 0xf2c94c, 0xc9b6f2, 0xffb38a, 0xe6c27a, 0xf4b6b0]
     let sum: u64 = 0
@@ -288,6 +288,12 @@ priv fn chips(s: drain.State, m: drain.inbox.Mail, z: f32, mut v: ui.View<drain.
     used
 }
 
+priv fn favicon(s: drain.State, m: drain.inbox.Mail) -> Option<ui.ImageId> {
+    let .Some(site) = drain.favicon.site(m.address) else { return .None }
+    if s.favicons.get_view(site) is .Some(id) { return .Some(id.to_owned()) }
+    .None
+}
+
 priv fn mark(s: drain.State, m: drain.inbox.Mail, picking: bool, mut v: ui.View<drain.Msg>) {
     let p = s.pal
     v.col("mark", ui.Box { w: .Fixed(30.0), h: .Fill, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
@@ -296,6 +302,8 @@ priv fn mark(s: drain.State, m: drain.inbox.Mail, picking: bool, mut v: ui.View<
             v.col("box", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: box }) { mut v =>
                 if m.selected { v.text("check", "✓", bold(mut v, p.bg, 13.0)) }
             }
+        } else if favicon(s, m) is .Some(id) {
+            v.image("favicon", ui.Size { w: 20.0, h: 20.0 }, id)
         } else {
             let tile = v.style(ui.Style { bg: .Some(tile_color(m.address)), radius: 6.0 })
             v.col("tile", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: tile }) { mut v =>

@@ -18,8 +18,8 @@
 #pragma clang diagnostic pop
 
 // `loop.blood`'s codes, both ways.
-enum { OutLog, OutReader, OutReaderHide, OutImages, OutSheet, OutPrompt, OutCloseBrowser, OutFrame, OutHaptic, OutScan, OutScanState, OutScanDone, OutChrome, OutScrollBy };
-enum { InAppearance = 1001, InForeground, InSheet, InReaderSwipe, InReport, InImages, InPrompt, InScanned = 1009 };
+enum { OutLog, OutReader, OutReaderHide, OutImages, OutSheet, OutPrompt, OutCloseBrowser, OutFrame, OutHaptic, OutScan, OutScanState, OutScanDone, OutChrome, OutScrollBy, OutStrips, OutFavicons };
+enum { InAppearance = 1001, InForeground, InSheet, InReaderSwipe, InReport, InImages, InPrompt, InScanned = 1009, InFavicons = 1013 };
 
 static __weak UIViewController *screen;
 
@@ -703,6 +703,133 @@ static void prompt(NSDictionary *ask) {
     });
 }
 
+// ---- senders' favicons ----
+
+// Fetched as the desktop's `FETCH_SCRIPT` does (favicon.blood): straight from each site, so only
+// its name leaves the phone, https all the way, no cookie, at most 1 MiB and 8 seconds a file. The
+// touch icon first, a PNG, then `favicon.ico`; an empty `.none` marks a site with neither.
+
+static const NSUInteger IconMost = 1 << 20, IconsAtOnce = 4;
+
+@interface DrainIcon : NSObject
+@property(nonatomic) NSMutableData *data;
+@property(nonatomic, copy) void (^done)(NSData *, NSError *);
+@property(nonatomic) BOOL over;
+@end
+@implementation DrainIcon
+@end
+
+@interface DrainIcons : NSObject <NSURLSessionDataDelegate>
+@property(nonatomic) NSMutableDictionary<NSNumber *, DrainIcon *> *under;
+@end
+@implementation DrainIcons
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))done {
+    done([request.URL.scheme.lowercaseString isEqualToString:@"https"] ? request : nil);
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    DrainIcon *icon = self.under[@(task.taskIdentifier)];
+    [icon.data appendData:data];
+    if (icon.data.length > IconMost) { icon.over = YES; [task cancel]; }
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    DrainIcon *icon = self.under[@(task.taskIdentifier)];
+    [self.under removeObjectForKey:@(task.taskIdentifier)];
+    NSInteger status = ((NSHTTPURLResponse *)task.response).statusCode;
+    BOOL good = !error && !icon.over && status >= 200 && status < 300;
+    if (icon.done) icon.done(good ? icon.data : nil, icon.over ? nil : error);
+}
+@end
+
+static DrainIcons *icons;
+
+/// A file from a site; `lost` says it failed for want of a network, which says nothing of the site.
+static void iconGet(NSString *address, void (^done)(NSData *, BOOL lost)) {
+    static NSURLSession *kept;
+    if (!kept) {
+        NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        c.HTTPShouldSetCookies = NO;
+        c.HTTPCookieStorage = nil;
+        c.URLCache = nil;
+        c.URLCredentialStorage = nil;
+        c.timeoutIntervalForResource = 8;
+        // Says nothing of the phone.
+        c.HTTPAdditionalHeaders = @{ @"User-Agent" : @"curl/8", @"Accept" : @"*/*", @"Accept-Language" : @"*" };
+#if TARGET_OS_SIMULATOR
+        DrainTestNet(c);
+#endif
+        icons = [DrainIcons new];
+        icons.under = [NSMutableDictionary dictionary];
+        kept = [NSURLSession sessionWithConfiguration:c delegate:icons delegateQueue:NSOperationQueue.mainQueue];
+    }
+    NSURL *url = [NSURL URLWithString:address];
+    if (!url) { done(nil, NO); return; }
+    NSURLSessionDataTask *task = [kept dataTaskWithURL:url];
+    DrainIcon *icon = [DrainIcon new];
+    icon.data = [NSMutableData data];
+    icon.done = ^(NSData *data, NSError *error) {
+        NSInteger code = error.code;
+        done(data, code == NSURLErrorNotConnectedToInternet || code == NSURLErrorNetworkConnectionLost
+            || code == NSURLErrorCannotFindHost || code == NSURLErrorDNSLookupFailed
+            || code == NSURLErrorCannotConnectToHost || code == NSURLErrorDataNotAllowed
+            || code == NSURLErrorInternationalRoamingOff);
+    };
+    icons.under[@(task.taskIdentifier)] = icon;
+    [task resume];
+}
+
+static NSMutableArray<NSString *> *iconQueue;
+static NSMutableSet<NSString *> *iconSites;
+static NSUInteger iconsUnder;
+static NSString *iconDir;
+
+static void iconNext(void);
+
+/// Atomically, so half a file is never read.
+static void iconDone(NSString *site, NSString *kind, NSData *data) {
+    if (kind) [data writeToFile:[iconDir stringByAppendingPathComponent:[site stringByAppendingString:kind]] atomically:YES];
+    [iconSites removeObject:site];
+    iconsUnder--;
+    tell(InFavicons, site);
+    iconNext();
+}
+
+static void iconNext(void) {
+    while (iconsUnder < IconsAtOnce && iconQueue.count) {
+        NSString *site = iconQueue.firstObject;
+        [iconQueue removeObjectAtIndex:0];
+        iconsUnder++;
+        NSString *at = [iconDir stringByAppendingPathComponent:site];
+        NSFileManager *files = NSFileManager.defaultManager;
+        if ([files fileExistsAtPath:[at stringByAppendingString:@".png"]] || [files fileExistsAtPath:[at stringByAppendingString:@".ico"]]
+            || [files fileExistsAtPath:[at stringByAppendingString:@".none"]]) {
+            iconDone(site, nil, nil);
+            continue;
+        }
+        iconGet([NSString stringWithFormat:@"https://%@/apple-touch-icon.png", site], ^(NSData *png, BOOL lost) {
+            if (png.length > 4 && memcmp((const char *)png.bytes + 1, "PNG", 3) == 0) { iconDone(site, @".png", png); return; }
+            iconGet([NSString stringWithFormat:@"https://%@/favicon.ico", site], ^(NSData *ico, BOOL gone) {
+                if (ico) iconDone(site, @".ico", ico);
+                else iconDone(site, lost || gone ? nil : @".none", NSData.data);
+            });
+        });
+    }
+}
+
+/// The cache's folder, then a site per line. Each is told of once its file is there.
+static void favicons(NSString *text) {
+    NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
+    if (!iconQueue) { iconQueue = [NSMutableArray array]; iconSites = [NSMutableSet set]; }
+    iconDir = lines.firstObject;
+    [NSFileManager.defaultManager createDirectoryAtPath:iconDir withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *site in [lines subarrayWithRange:NSMakeRange(1, lines.count - 1)]) {
+        if ([iconSites containsObject:site]) continue;
+        [iconSites addObject:site];
+        [iconQueue addObject:site];
+    }
+    iconNext();
+}
+
 // ---- what Blood calls ----
 
 static void perform(int32_t code, NSString *data) {
@@ -724,6 +851,7 @@ static void perform(int32_t code, NSString *data) {
         case OutScanDone: DrainScanDone(); break;
         case OutChrome: if (json) DrainShow(json); break;
         case OutScrollBy: DrainScrollBy(data.doubleValue); break;
+        case OutFavicons: favicons(data); break;
     }
 }
 
@@ -733,7 +861,7 @@ void DrainScanned(NSString *text) { tell(InScanned, text); }
 void drain_ios_call(int32_t code, const uint8_t *p, size_t n) {
     NSString *data = string(p, n);
     // With the frame they belong to, not after it.
-    if (code == 14) {
+    if (code == OutStrips) {
         DrainStrips(surfaceView(), data);
         return;
     }

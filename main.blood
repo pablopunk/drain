@@ -46,16 +46,6 @@ priv fn favicon_dir(home: str) -> str needs { std.sys.Env } {
     std.path.join(base, "drain/favicons")
 }
 
-/// The sites in the inbox worth a favicon, each once.
-priv fn favicon_sites(b: drain.inbox.Inbox) -> Vec<str> {
-    let out: Vec<str> = []
-    for m in b.mails {
-        let .Some(site) = drain.favicon.site(m.address) else { continue }
-        if drain.favicon.fetchable(site) && !out.contains(site) { out.push(site) }
-    }
-    out
-}
-
 /// Starts fetching the icons the cache lacks and returns at once: the shell puts each `curl` in
 /// the background, and the window picks up the files as they land.
 priv fn fetch_favicons(dir: str, sites: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
@@ -70,21 +60,6 @@ priv fn fetch_favicons(dir: str, sites: Vec<str>) needs { std.sys.Process, std.s
     for site in sites { std.sys.arg(mut cmd, site) }
     // A failure here only means monograms instead of favicons.
     let _ = (try std.sys.Process.run(cmd)).ok()
-}
-
-/// Reads a cached favicon for `site`, if one has arrived. `.Some(None)` means the site has none
-/// and the monogram stays; `.None` means nothing has arrived yet.
-priv fn cached_favicon(dir: str, site: str) -> Option<Option<image.Image>> needs { std.sys.Fs } {
-    for ext in ["png", "ico"] {
-        let path = std.path.join(dir, "$site.$ext")
-        if std.sys.Fs.exists(path) ?? false {
-            let bytes = std.sys.Fs.read(path) ?? []
-            let .Some(img) = drain.favicon.decode(bytes) else { return .Some(.None) }
-            return .Some(.Some(drain.favicon.shrink(move img, 64)))
-        }
-    }
-    if std.sys.Fs.exists(std.path.join(dir, "$site.none")) ?? false { return .Some(.None) }
-    .None
 }
 
 /// `drain --fake`, or `DRAIN_FAKE=1`: the made-up inbox, with no account and no network but the
@@ -123,7 +98,7 @@ priv fn flush(mut s: State, mut provider: drain.accounts.Hub, path: str, mut ent
 /// The favicons the inbox needs, after starting to fetch the missing ones.
 priv fn want_favicons(dir: str, b: drain.inbox.Inbox, have: Map<str, ui.ImageId>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
     let waiting: Vec<str> = []
-    for site in favicon_sites(b) { if !have.contains(site) { waiting.push(site.clone()) } }
+    for site in drain.favicon.sites(b.mails.view_of()) { if !have.contains(site) { waiting.push(site.clone()) } }
     fetch_favicons(dir, waiting)
     waiting
 }
@@ -184,7 +159,7 @@ pub fn main() -> u8 {
         let icons_up = false
         let favicons = favicon_dir(home)
         let waiting: Vec<str> = if offline { [] } else { want_favicons(favicons, state.inbox, state.favicons) }
-        let asked = favicon_sites(state.inbox)
+        let asked = drain.favicon.sites(state.inbox.mails.view_of())
         // Stop looking for favicons that never arrive after a minute.
         let favicons_until = std.sys.Clock.now() + 60_000_000_000
         let gmail = drain.accounts.Hub.new(home, roots.config)
@@ -448,7 +423,7 @@ pub fn main() -> u8 {
                 }
                 // The list changed: senders not seen until now need their icons.
                 if state.cache_stale && !state.demo {
-                    let sites = favicon_sites(state.inbox)
+                    let sites = drain.favicon.sites(state.inbox.mails.view_of())
                     let unseen = false
                     for site in sites { if !asked.contains(site) { unseen = true } }
                     if unseen {
@@ -522,7 +497,7 @@ pub fn main() -> u8 {
                 let still: Vec<str> = []
                 let added = false
                 for site in waiting {
-                    match cached_favicon(favicons, site) {
+                    match drain.favicon.cached(favicons, site) {
                         .None => still.push(site.clone())
                         .Some(found) => {
                             if found is .Some(img) {

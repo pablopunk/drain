@@ -219,6 +219,7 @@ priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, typed: str
         core(mut h.app, .SearchMore)
     }
     if step(mut h.app, mut h.hub[0], mut h.net[0]) || ev.kind == ui.engine.EV_SCROLL { h.surface.window.invalidate() }
+    if favicons(mut h.app, handle) { h.surface.window.invalidate() }
     show_page(mut h.app)
     let shown_now = chrome(h.app)
     if shown_now != h.app.chrome {
@@ -236,7 +237,7 @@ priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, typed: str
     let editing = h.app.s.search.active && h.app.s.search.editing && h.surface.window.focused() == drain.search_field()
     let flags = h.surface.requests(if editing { 512 } else { 0 }, false)
     // A frame is owed for what this event changed.
-    if ev.kind != ui.engine.EV_TICK || working(h.app, h.hub[0], h.net[0]) { flags = flags | ui.ios.REQ_WANTS_FRAME }
+    if ev.kind != ui.engine.EV_TICK || h.app.icon_look || working(h.app, h.hub[0], h.net[0]) { flags = flags | ui.ios.REQ_WANTS_FRAME }
     if wants_drag(h.app) { flags = flags | ui.ios.REQ_DRAGGING }
     flags
 }
