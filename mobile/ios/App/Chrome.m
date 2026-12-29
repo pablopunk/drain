@@ -1,7 +1,8 @@
-// The list screen's frame: the navigation bar and its large title, search, tabs, the selection's
+// The list screen's frame: the navigation bar, search, tabs, the selection's
 // toolbar, the undo toast, and moving between the screens.
 #import "Chrome.h"
 #import "Scroll.h"
+#import "Tabs.h"
 
 UIColor *DrainAccent(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
@@ -43,7 +44,9 @@ static UIBarButtonItem *button(NSString *symbol, NSString *label, void (^used)(v
 @property(nonatomic) DrainScroll *scroll;
 @property(nonatomic) UISearchController *search;
 @property(nonatomic) DrainSettings *settings;
-@property(nonatomic) UISegmentedControl *tabs;
+@property(nonatomic) DrainTabs *tabs;
+@property(nonatomic) NSLayoutConstraint *tabsTall;
+@property(nonatomic) UILabel *name;
 @property(nonatomic) UIView *welcome;
 @property(nonatomic) UILabel *said;
 @property(nonatomic) UIButton *signIn, *scan, *cancel;
@@ -73,21 +76,23 @@ static DrainList *list;
     _places = [NSMutableDictionary dictionary];
     _nav = [[UINavigationController alloc] initWithRootViewController:screen];
     _nav.delegate = self;
-    _nav.navigationBar.prefersLargeTitles = YES;
     _nav.view.tintColor = DrainAccent();
     screen.definesPresentationContext = YES;
 
     UINavigationItem *item = screen.navigationItem;
+    // The screen keeps its name, for VoiceOver and the way back, and shows none.
     item.title = @"drain";
-    item.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
+    _name = [UILabel new];
+    _name.accessibilityLabel = @"drain";
+    _name.isAccessibilityElement = YES;
+    _name.accessibilityTraits = UIAccessibilityTraitHeader;
+    item.titleView = _name;
     UINavigationBarAppearance *clear = [UINavigationBarAppearance new];
     [clear configureWithTransparentBackground];
-    clear.largeTitleTextAttributes = @{NSForegroundColorAttributeName : DrainAccent()};
-    clear.titleTextAttributes = clear.largeTitleTextAttributes;
+    clear.titleTextAttributes = @{NSForegroundColorAttributeName : DrainAccent()};
     UINavigationBarAppearance *filled = [UINavigationBarAppearance new];
     [filled configureWithDefaultBackground];
-    filled.largeTitleTextAttributes = clear.largeTitleTextAttributes;
-    filled.titleTextAttributes = clear.largeTitleTextAttributes;
+    filled.titleTextAttributes = clear.titleTextAttributes;
     item.scrollEdgeAppearance = clear;
     item.standardAppearance = filled;
 
@@ -123,12 +128,20 @@ static DrainList *list;
     UIView *root = self.screen.view;
     UILayoutGuide *safe = root.safeAreaLayoutGuide;
 
-    self.tabs = [UISegmentedControl new];
+    self.tabs = [DrainTabs new];
     self.tabs.translatesAutoresizingMaskIntoConstraints = NO;
-    self.tabs.apportionsSegmentWidthsByContent = YES;
     self.tabs.hidden = YES;
-    [self.tabs addTarget:self action:@selector(tabbed) forControlEvents:UIControlEventValueChanged];
+    self.tabs.picked = ^(NSInteger i) { DrainActOn(@"tab", [NSString stringWithFormat:@"%ld", (long)i]); };
+    __weak DrainList *me = self;
+    self.tabs.grew = ^{ if (me.state) [me bars:me.state]; };
     [root addSubview:self.tabs];
+    // Rows going under the tabs fade as they do under the bar.
+    if (@available(iOS 26.0, *)) {
+        UIScrollEdgeElementContainerInteraction *edge = [UIScrollEdgeElementContainerInteraction new];
+        edge.scrollView = self.scroll;
+        edge.edge = UIRectEdgeTop;
+        [self.tabs addInteraction:edge];
+    }
 
     UIButtonConfiguration *look = UIButtonConfiguration.grayButtonConfiguration;
     if (@available(iOS 26.0, *)) look = UIButtonConfiguration.glassButtonConfiguration;
@@ -159,11 +172,14 @@ static DrainList *list;
     self.toast.hidden = YES;
 
     self.tabsFoot = [self.tabs.bottomAnchor constraintEqualToAnchor:safe.topAnchor];
+    self.tabsTall = [self.tabs.heightAnchor constraintEqualToConstant:self.tabs.height];
     [NSLayoutConstraint activateConstraints:@[
         // Both under the bar, in the room `additionalSafeAreaInsets` keeps for them.
         self.tabsFoot,
-        [self.tabs.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
-        [self.tabs.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        self.tabsTall,
+        // Side to side, so that more of them run off the screen's edge.
+        [self.tabs.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [self.tabs.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [self.news.bottomAnchor constraintEqualToAnchor:safe.topAnchor constant:-4],
         [self.news.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
         [self.news.widthAnchor constraintLessThanOrEqualToAnchor:root.widthAnchor constant:-32],
@@ -319,8 +335,6 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
 
 // ---- the bars ----
 
-- (void)tabbed { DrainActOn(@"tab", [NSString stringWithFormat:@"%ld", (long)self.tabs.selectedSegmentIndex]); }
-
 - (void)willPresentSearchController:(UISearchController *)search { DrainAct(@"search_open"); }
 - (void)willDismissSearchController:(UISearchController *)search { DrainAct(@"search_close"); }
 - (void)searchBar:(UISearchBar *)bar textDidChange:(NSString *)text { if (self.search.active) DrainActOn(@"search_input", text); }
@@ -334,6 +348,7 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
     NSInteger picked = [state[@"selected"] integerValue];
     BOOL searching = [state[@"searching"] boolValue];
     item.title = picked ? [NSString stringWithFormat:@"%ld selected", (long)picked] : @"drain";
+    item.titleView = picked ? nil : self.name;
     item.backButtonTitle = state[@"back"];
 
     NSString *mode = picked ? (searching ? @"picked-search" : @"picked") : @"plain";
@@ -375,12 +390,8 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
 
     NSArray<NSString *> *names = state[@"tabs"];
     if (picked || searching) names = @[];
-    if (names.count != self.tabs.numberOfSegments) {
-        [self.tabs removeAllSegments];
-        for (NSUInteger i = 0; i < names.count; i++) [self.tabs insertSegmentWithTitle:names[i] atIndex:i animated:NO];
-    }
-    for (NSUInteger i = 0; i < names.count; i++) [self.tabs setTitle:names[i] forSegmentAtIndex:i];
-    if (names.count) self.tabs.selectedSegmentIndex = [state[@"tab"] integerValue];
+    // Hidden while picking or searching, they stay as they were, scrolled where they were.
+    if (names.count) [self.tabs show:names selected:[state[@"tab"] integerValue]];
     self.tabs.hidden = !names.count;
     NSString *news = state[@"news"];
     if ([news isEqualToString:@"syncing…"] && self.scroll.refreshControl.refreshing) news = @"";
@@ -390,7 +401,8 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
     self.news.hidden = !news.length;
     CGFloat under = news.length ? 44 : 0;
     self.tabsFoot.constant = -under - 6;
-    UIEdgeInsets room = UIEdgeInsetsMake(under + (names.count ? 44 : 0), 0, 0, 0);
+    self.tabsTall.constant = self.tabs.height;
+    UIEdgeInsets room = UIEdgeInsetsMake(under + (names.count ? self.tabs.height + 12 : 0), 0, 0, 0);
     if (!UIEdgeInsetsEqualToEdgeInsets(self.screen.additionalSafeAreaInsets, room)) self.screen.additionalSafeAreaInsets = room;
 
     if (!searching && self.search.active) self.search.active = NO;

@@ -49,6 +49,70 @@
         writeToFile:[dir stringByAppendingPathComponent:[name stringByAppendingString:@".png"]] atomically:YES];
 }
 
+- (XCUIElement *)tab:(NSString *)name {
+    return [app.scrollViews.buttons matchingPredicate:[NSPredicate predicateWithFormat:@"label BEGINSWITH %@", name]].firstMatch;
+}
+- (void)relaunch:(NSArray<NSString *> *)more {
+    app.launchArguments = [@[ @"--fake" ] arrayByAddingObjectsFromArray:more];
+    [app launch];
+    [self waitFor:@"Ada Moreno"];
+}
+/// The bar's screenshots, at the usual text size and a large one.
+- (void)tabs:(NSString *)flag name:(NSString *)name {
+    [self relaunch:@[ flag, @"-UIPreferredContentSizeCategoryName", @"UICTContentSizeCategoryAccessibilityL" ]];
+    XCTAssert([[self tab:@"All"] waitForExistenceWithTimeout:5]);
+    [self shot:[name stringByAppendingString:@"-large"]];
+    [self relaunch:@[ flag ]];
+    XCTAssert([[self tab:@"All"] waitForExistenceWithTimeout:5]);
+    [self shot:name];
+}
+
+- (void)testTwoTabsShareTheWidth {
+    [self drag:@"Parcelbox" to:@"GitHub" x:360 x:40 hold:2.5];
+    XCTAssert([[self tab:@"Later"] waitForExistenceWithTimeout:5]);
+    CGRect all = [self tab:@"All"].frame, later = [self tab:@"Later"].frame;
+    XCTAssertEqualWithAccuracy(all.size.width, later.size.width, 1);
+    XCTAssertEqualWithAccuracy(CGRectGetMaxX(later), app.frame.size.width - 18, 2);
+    [self shot:@"22-tabs-2"];
+}
+
+- (void)testFiveTabs { [self tabs:@"--tabs5" name:@"23-tabs-5"]; }
+
+- (void)testTwelveTabsScroll {
+    [self tabs:@"--tabs12" name:@"24-tabs-12"];
+    CGFloat width = app.frame.size.width;
+    // The long name is whole, at its own width, and another tab is cut by the screen's edge.
+    XCTAssert([self tab:@"Receipts and invoices"].frame.size.width > 150);
+    BOOL peeks = NO;
+    for (XCUIElement *b in app.scrollViews.buttons.allElementsBoundByIndex)
+        if (CGRectGetMinX(b.frame) < width - 20 && CGRectGetMaxX(b.frame) > width + 10) peeks = YES;
+    XCTAssert(peeks, @"nothing shows there is more");
+    CGFloat y = CGRectGetMidY([self tab:@"All"].frame);
+    // A drag along the bar scrolls it, and neither archives nor moves the list.
+    CGFloat ada = [self row:@"Ada Moreno"];
+    for (int i = 0; i < 4; i++)
+        [[self x:360 y:y] pressForDuration:0.01 thenDragToCoordinate:[self x:40 y:y]
+                              withVelocity:XCUIGestureVelocityFast thenHoldForDuration:0];
+    [NSThread sleepForTimeInterval:1.5];
+    XCUIElement *last = [self tab:@"Security alerts"];
+    XCTAssert(CGRectGetMaxX(last.frame) <= width, @"the end is not reached");
+    XCTAssertEqualWithAccuracy([self row:@"Ada Moreno"], ada, 1);
+    [self shot:@"25-tabs-end"];
+    [last tap];
+    XCTAssert([[self tab:@"Security alerts"] waitForExistenceWithTimeout:5]);
+    [NSThread sleepForTimeInterval:1];
+    XCTAssert([self tab:@"Security alerts"].isSelected);
+    // Where the bar is stays when the counts change.
+    CGFloat x = CGRectGetMinX([self tab:@"Security alerts"].frame);
+    XCUIElement *row = [self labelled:@"Ada Moreno"];
+    if (row.exists) {
+        [self drag:@"Ada Moreno" to:@"Ada Moreno" x:40 x:360 hold:2];
+        [NSThread sleepForTimeInterval:1];
+        XCTAssertEqualWithAccuracy(CGRectGetMinX([self tab:@"Security alerts"].frame), x, 2);
+    }
+    [self shot:@"26-tabs-selected"];
+}
+
 - (void)testSwipeRightArchives {
     [self shot:@"01-inbox"];
     [self drag:@"Parcelbox" to:@"Parcelbox" x:40 x:360 hold:2.5];
@@ -74,7 +138,7 @@
     [self drag:@"Parcelbox" to:@"GitHub" x:360 x:40 hold:2.5];
     [self waitFor:@"Later"];
     [self shot:@"04-later"];
-    [[app.segmentedControls.buttons elementBoundByIndex:1] tap];
+    [[self tab:@"Later"] tap];
     [self waitFor:@"Parcelbox"];
     [self shot:@"05-later-tab"];
 }
@@ -117,6 +181,31 @@
     [self waitFor:@"1 of"];
     [[app.navigationBars.buttons elementBoundByIndex:0] tap];
     [self gone:@"1 of"];
+}
+
+// What the mail is about goes up with it, and the toolbar stays.
+- (void)testReaderHeaderScrolls {
+    [self tapLabel:@"Ada Moreno"];
+    [self waitFor:@"1 of"];
+    XCUIElement *from = [self waitFor:@"Ada Moreno · "];
+    XCUIElement *page = app.webViews.firstMatch;
+    XCTAssert([page waitForExistenceWithTimeout:8], @"no web view");
+    [NSThread sleepForTimeInterval:2];
+    CGFloat before = from.frame.origin.y;
+    [[self x:200 y:650] pressForDuration:0.01 thenDragToCoordinate:[self x:200 y:250]
+                            withVelocity:XCUIGestureVelocityFast thenHoldForDuration:0];
+    [NSThread sleepForTimeInterval:2];
+    XCTAssert(!from.exists || !from.hittable || from.frame.origin.y < before - 200, @"the header stayed");
+    XCTAssert(app.toolbars.buttons[@"archive"].exists);
+    [self shot:@"27-reader-scrolled"];
+    for (int i = 0; i < 4; i++) [page swipeDown];
+    [NSThread sleepForTimeInterval:2];
+    XCTAssertEqualWithAccuracy(from.frame.origin.y, before, 2);
+    // Swiped right, it is archived.
+    [page swipeRight];
+    [self waitFor:@"rchived"];
+    [NSThread sleepForTimeInterval:2];
+    [self shot:@"28-reader-archived"];
 }
 
 - (void)testSearch {

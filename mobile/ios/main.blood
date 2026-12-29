@@ -8,6 +8,8 @@ struct Host {
     app: App
     hub: Vec<drain.accounts.Hub>
     net: Vec<drain.ai.Net>
+    /// The strips as last said (`strips`).
+    strips: str = ""
 }
 
 /// `App/Platform.m`.
@@ -86,6 +88,38 @@ fn close_host(move h: Host) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
     std.Vec.drain_with(move net) { move one => drain.ai.Net.close(move one) }
 }
 
+/// The made-up inbox many times over, for measuring a long list.
+priv fn sample_many(mut a: App) {
+    let many: Vec<drain.inbox.Mail> = []
+    for k in 0u64..20u64 {
+        for at in 0..a.s.inbox.mails.len() {
+            let m = a.s.inbox.mails[at].clone()
+            m.id = k * 1000 + at + 1
+            many.push(m)
+        }
+    }
+    a.s.inbox = drain.inbox.Inbox.new(move many)
+}
+
+/// Made-up categories for the made-up inbox, every answer already known so that nothing is
+/// asked of OpenRouter: what the tab bar is tried with.
+priv fn sample_tabs(mut a: App, n: u64) {
+    let names = ["Receipts and invoices", "Travel", "Work", "Newsletters", "Family and school",
+        "Shipping updates", "Finance", "Events", "Social", "Security alerts"]
+    for i in 0..std.num.min(n, names.len()) {
+        a.s.ai.config.categories.push(drain.categories.Category { id: "k${i + 1}", name: names[i].clone() })
+        a.s.ai.suffixes.push("#k${i + 1}")
+    }
+    a.s.ai.config.enabled = true
+    a.s.ai.connected = true
+    for i in 0..a.s.ai.config.categories.len() {
+        for at in 0..a.s.inbox.mails.len() {
+            let key = a.s.ai.key_for(a.s.inbox.mails[at], i)
+            a.s.ai.cache.insert(key, if at % (i + 2) == 0 { 1.0 } else { 0.0 })
+        }
+    }
+}
+
 // Exports: the `BloodViewController` contract, all on the main thread.
 
 @export("blood_ios_open")
@@ -102,6 +136,13 @@ pub fn open_app(snapshot: [u8]) -> u64 {
         app.s.pal = colors(app, false)
         app.autosign = Native.flag(std.bytes.of_str("--signin")) == 1
         app.can_scan = true
+        if sample {
+            if Native.flag(std.bytes.of_str("--many")) == 1 { sample_many(mut app) }
+            let flagged: u64 = 0
+            if Native.flag(std.bytes.of_str("--tabs5")) == 1 { flagged = 5 }
+            if Native.flag(std.bytes.of_str("--tabs12")) == 1 { flagged = 12 }
+            if flagged > 0 { sample_tabs(mut app, flagged - 2) }
+        }
         let hub = Vec.new_linear<drain.accounts.Hub>()
         hub.push_linear(drain.accounts.Hub.new(roots.home, roots.config))
         let host = Host { surface: ui.ios.Surface.new<drain.Msg>(4096, .Dark), app, hub, net }
@@ -184,7 +225,14 @@ priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, typed: str
         h.app.chrome = shown_now.clone()
         h.app.out.push((OUT_CHROME, shown_now))
     }
-    if ev.kind == ui.engine.EV_TICK { h.surface.frame(h.app, handle) }
+    if ev.kind == ui.engine.EV_TICK {
+        h.surface.frame(h.app, handle)
+        let now = strips(h.app)
+        if now != h.strips {
+            h.strips = now.clone()
+            h.app.out.push((OUT_STRIPS, now))
+        }
+    }
     let editing = h.app.s.search.active && h.app.s.search.editing && h.surface.window.focused() == drain.search_field()
     let flags = h.surface.requests(if editing { 512 } else { 0 }, false)
     // A frame is owed for what this event changed.

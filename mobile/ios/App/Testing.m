@@ -2,6 +2,7 @@
 
 #if TARGET_OS_SIMULATOR
 #import <Security/Security.h>
+#import <WebKit/WebKit.h>
 
 void DrainTestWipe(void) {
     if (![NSProcessInfo.processInfo.arguments containsObject:@"--wipe"]) return;
@@ -63,5 +64,66 @@ static NSString *log_path(void) { return NSProcessInfo.processInfo.environment[@
 
 void DrainTestNet(NSURLSessionConfiguration *configuration) {
     if (log_path()) configuration.protocolClasses = @[ DrainStub.class ];
+}
+
+@interface DrainProbe : NSObject
+@property(nonatomic) NSString *path;
+@property(nonatomic) NSMutableString *lines;
+@property(nonatomic) CFTimeInterval woke, busy;
+@property(nonatomic) NSUInteger frames;
+@end
+
+static UIView *find(UIView *in, Class kind) {
+    if ([in isKindOfClass:kind]) return in;
+    for (UIView *view in in.subviews) {
+        UIView *found = find(view, kind);
+        if (found) return found;
+    }
+    return nil;
+}
+
+@implementation DrainProbe
+
+- (void)frame:(CADisplayLink *)link {
+    UIScrollView *list = nil;
+    WKWebView *page = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            list = list ?: (UIScrollView *)find(window, NSClassFromString(@"DrainScroll"));
+            page = page ?: (WKWebView *)find(window, WKWebView.class);
+        }
+    }
+    CFTimeInterval now = CACurrentMediaTime();
+    CFTimeInterval busy = self.busy + (self.woke ? now - self.woke : 0);
+    self.busy = 0;
+    if (self.woke) self.woke = now;
+    [self.lines appendFormat:@"%.4f %.1f %.1f %.2f %.4f %d\n", link.timestamp, list.contentOffset.y,
+        page ? page.scrollView.contentOffset.y : 0, busy * 1000,
+        page ? page.scrollView.decelerationRate : list.decelerationRate, UIAccessibilityIsReduceMotionEnabled()];
+    if (++self.frames % 30 == 0) [self.lines writeToFile:self.path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+@end
+
+void DrainTestProbe(void) {
+    NSString *path = NSProcessInfo.processInfo.environment[@"DRAIN_PROBE"];
+    if (!path) return;
+    static DrainProbe *probe;
+    probe = [DrainProbe new];
+    probe.path = path;
+    probe.lines = [NSMutableString string];
+    CFRunLoopObserverRef work = CFRunLoopObserverCreateWithHandler(NULL, kCFRunLoopAfterWaiting | kCFRunLoopBeforeWaiting,
+        true, 0, ^(CFRunLoopObserverRef observer, CFRunLoopActivity activity) {
+        if (activity == kCFRunLoopAfterWaiting) probe.woke = CACurrentMediaTime();
+        else if (probe.woke) {
+            probe.busy += CACurrentMediaTime() - probe.woke;
+            probe.woke = 0;
+        }
+    });
+    CFRunLoopAddObserver(CFRunLoopGetMain(), work, kCFRunLoopCommonModes);
+    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:probe selector:@selector(frame:)];
+    link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
+    [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 #endif

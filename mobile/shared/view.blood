@@ -270,7 +270,7 @@ priv fn initial(m: drain.inbox.Mail) -> str {
     else if name.byte(0) < 128 { name[0..1].clone() } else { first }
 }
 
-priv fn chips(s: drain.State, m: drain.inbox.Mail, mut v: ui.View<drain.Msg>) -> f32 {
+priv fn chips(s: drain.State, m: drain.inbox.Mail, z: f32, mut v: ui.View<drain.Msg>) -> f32 {
     let found = drain.labels.of(s.labels, m.labels)
     let used: f32 = 0.0
     for k in 0..std.num.min(found.len(), 2) {
@@ -279,9 +279,9 @@ priv fn chips(s: drain.State, m: drain.inbox.Mail, mut v: ui.View<drain.Msg>) ->
         let fg = if l.bg.is_empty() { s.pal.text } else { drain.theme.hex(drain.labels.readable(l.bg, l.fg)) ?? s.pal.text }
         let st = v.style(ui.Style { bg: .Some(bg), radius: 4.0 })
         let name = drain.fit(l.name, 12)
-        let width = name.len().to_f32() * 6.4 + 10.0
-        v.row_ix(k, ui.Box { w: .Fixed(width), h: .Fixed(16.0), align: .Center, justify: .Center, style: st }) { mut v =>
-            v.text("name", name, mono(mut v, fg, 10.5))
+        let width = (name.len().to_f32() * 6.4 + 10.0) * z
+        v.row_ix(k, ui.Box { w: .Fixed(width), h: .Fixed(16.0 * z), align: .Center, justify: .Center, style: st }) { mut v =>
+            v.text("name", name, mono(mut v, fg, 10.5 * z))
         }
         used += width + 5.0
     }
@@ -327,7 +327,7 @@ priv fn row_content(a: App, m: drain.inbox.Mail, picking: bool, whose: str, mut 
             v.text("subject", cut(m.subject, room, 14.0 * k), style(mut v, strong, 14.0 * k, face))
         }
         v.row("under", ui.Box { h: .Fixed(17.0 * k), align: .Center, gap: 5.0 }) { mut v =>
-            let used = chips(s, m, mut v)
+            let used = chips(s, m, k, mut v)
             let preview = if whose.is_empty() { m.preview.clone() } else { "$whose · ${m.preview}" }
             let line = if a.native { cut(preview, room - used, 12.4 * k) } else { cut_mono(preview, room - used, 11.5) }
             v.text("preview", line, small(a, mut v, p.muted, 11.5))
@@ -336,10 +336,10 @@ priv fn row_content(a: App, m: drain.inbox.Mail, picking: bool, whose: str, mut 
 }
 
 /// The strip a swiped row uncovers, with its label against the screen's edge.
-priv fn behind(w: f32, justify: ui.Justify, label: str, badge: u64, p: drain.theme.Palette, mut v: ui.View<drain.Msg>) {
+priv fn behind(w: f32, justify: ui.Justify, words: bool, label: str, badge: u64, p: drain.theme.Palette, mut v: ui.View<drain.Msg>) {
     let st = v.style(ui.Style { clip_children: true })
     v.row("behind", ui.Box { w: .Fixed(w), h: .Fill, align: .Center, justify, style: st }) { mut v =>
-        if w >= 100.0 {
+        if words && w >= 100.0 {
             v.row("label", ui.Box { w: .Fixed(120.0), align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
                 v.text("label", label, bold(mut v, white(), 13.0))
                 if badge > 1 {
@@ -377,6 +377,8 @@ priv fn row(a: App, at: u64, i: u64, picking: bool, whose: str, mut v: ui.View<d
     // at its full width, slides off it: `justify: .End` lets it leave to the left.
     let swiped = off != 0.0 || shut > 0.0
     let right = off > 0.0 || off == 0.0 && a.swipe is .Some(w) && w.dx > 0.0
+    // On iPhone UIKit draws the strip's symbol and count (`App/Strips.m`).
+    let words = !a.native
     // Archive is green and Later blue, deeper once letting go would act.
     let color: u32 = if right { if armed { 0x28a745 } else { 0x35503a } } else { if armed { 0x0a7aff } else { 0x36446f } }
     let born = a.born.contains(m.id)
@@ -389,7 +391,7 @@ priv fn row(a: App, at: u64, i: u64, picking: bool, whose: str, mut v: ui.View<d
     let tall = row_h(a)
     let line: f32 = if a.native { 0.5 } else { 1.0 }
     v.row_ix(at, ui.Box { h: .Fixed(tall * (1.0 - shut)), justify, style: outer }) { mut v =>
-        if off > 0.0 { behind(off, .Start, label, badge, p, mut v) }
+        if off > 0.0 { behind(off, .Start, words, label, badge, p, mut v) }
         v.col("front", ui.Box { w: .Fixed(a.width), h: .Fixed(tall), style: front }) { mut v =>
             v.row("cells", ui.Box { h: .Fixed(tall - line), pad: ui.Insets { left: 16.0, top: 0.0, right: 14.0, bottom: 0.0, specified: true } }) { mut v =>
                 row_content(a, m, picking, whose, mut v)
@@ -404,7 +406,7 @@ priv fn row(a: App, at: u64, i: u64, picking: bool, whose: str, mut v: ui.View<d
                 rule(s, "rule", mut v)
             }
         }
-        if off < 0.0 { behind(-off, .End, label, badge, p, mut v) }
+        if off < 0.0 { behind(-off, .End, words, label, badge, p, mut v) }
     }
     v.on_click(if s.search.active { drain.Msg.SearchAt(i) } else { drain.Msg.OpenAt(i) })
 }
@@ -575,7 +577,7 @@ priv fn reader(a: App, m: drain.inbox.Mail, mut v: ui.View<drain.Msg>) {
     v.row("meta", ui.Box { h: .Fixed(META_H), align: .Center, gap: 6.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
         v.text("from", cut(m.from, room * 0.55, 13.0), bold(mut v, p.text, 13.0))
         v.text("when", "· ${m.when}", mono(mut v, p.muted, 12.0))
-        let _ = chips(s, m, mut v)
+        let _ = chips(s, m, 1.0, mut v)
     }
     v.on_click(drain.Msg.Details)
     if s.details {

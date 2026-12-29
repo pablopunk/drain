@@ -21,6 +21,14 @@ struct Group {
 }
 
 @derive(std.Json)
+struct Chip {
+    name: str
+    /// Gmail's colours, empty for a label without.
+    bg: str
+    fg: str
+}
+
+@derive(std.Json)
 struct Reading {
     mail: str = ""
     place: str = ""
@@ -28,6 +36,7 @@ struct Reading {
     from: str = ""
     when: str = ""
     unread: bool = false
+    labels: Vec<Chip> = []
     details: Vec<str> = []
     images: str = ""
     files: Vec<str> = []
@@ -65,6 +74,11 @@ priv fn reading_of(a: App, m: drain.inbox.Mail) -> Reading {
     let place = if s.search.active { "${s.search.cursor + 1} of ${s.search.mails.len()}" }
         else { "${s.inbox.position(s.inbox.cursor) + 1} of ${s.inbox.visible().len()}" }
     let out = Reading { mail: "${m.id}", place, subject: m.subject.clone(), from: m.from.clone(), when: m.when.clone(), unread: m.unread }
+    for i in drain.labels.of(s.labels, m.labels) {
+        let l = s.labels[i].clone()
+        let fg = if l.bg.is_empty() { "" } else { drain.labels.readable(l.bg, l.fg) }
+        out.labels.push(Chip { name: l.name.clone(), bg: l.bg.clone(), fg })
+    }
     if s.details {
         let (to, address) = if s.reader_message is .Some(full) { (full.to.clone(), full.from.clone()) } else { ("", m.address.clone()) }
         out.details = ["from $address", "to $to"]
@@ -119,7 +133,7 @@ priv fn chrome(a: App) -> str {
         let here = drain.left(s)
         let counts = drain.ai.counts(s.ai, s.inbox)
         for i in 0..drain.tab_count(s) {
-            let name = if i == 0 { "All" } else if i == 1 { "Later" } else { drain.fit(s.ai.config.categories[i - 2].name, 10) }
+            let name = if i == 0 { "All" } else if i == 1 { "Later" } else { drain.fit(s.ai.config.categories[i - 2].name, 40) }
             let n = if i == 0 { here } else if i == 1 { s.inbox.len() - here } else { counts[i - 2] }
             tabs.push("$name $n")
         }
@@ -153,6 +167,29 @@ priv fn chrome(a: App) -> str {
     if open is .Some(m) { out.reading = reading_of(a, m) }
     if screen == "settings" { out.groups = groups(a) }
     std.json.encode(out)
+}
+
+/// Where the swiped rows' strips are on screen, a line each: top, height, how far uncovered
+/// (negative from the right), armed, the count to show there, and the symbol.
+priv fn strips(a: App) -> str {
+    let s = a.s
+    let out: str = ""
+    let .Some(w) = a.swipe else { return out }
+    let tall = row_h(a)
+    let armed = std.f32.abs(w.dx) >= a.width * COMMIT_SHARE || w.release is .Some(r) && r.to != 0.0
+    let top = a.origin
+    for at in 0..w.k.len() {
+        let off = w.dx * w.k[at]
+        let shut: f32 = if w.has(at) { w.closed } else { 0.0 }
+        let height = tall * (1.0 - shut)
+        if off != 0.0 && top + height > 0.0 && top < a.height {
+            let symbol = if off > 0.0 { "archivebox.fill" } else if !s.search.active && s.later_tab { "arrow.uturn.backward" } else { "clock.fill" }
+            let n: u64 = if at == w.cur && w.count() > 1 { w.count() } else { 0 }
+            out.push("$top $height $off ${if armed { 1u64 } else { 0u64 }} $n $symbol\n")
+        }
+        top += height
+    }
+    out
 }
 
 /// A control of UIKit's was used.

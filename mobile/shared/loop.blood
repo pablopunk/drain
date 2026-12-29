@@ -26,6 +26,8 @@ const OUT_SCAN_DONE: i32 = 11
 const OUT_CHROME: i32 = 12
 /// Scroll the list by so many points, for a swipe held near an end.
 const OUT_SCROLL_BY: i32 = 13
+/// iOS: the swipe strips' places (`chrome.blood`).
+const OUT_STRIPS: i32 = 14
 
 // What the platform tells the screen, as event kinds above the surface's.
 const IN_APPEARANCE: u32 = 1001

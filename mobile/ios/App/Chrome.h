@@ -1,6 +1,8 @@
 // What UIKit draws around Blood's list, and what those files share.
 #import <UIKit/UIKit.h>
 
+@class WKWebView;
+
 /// `loop.blood`'s events for the list's place and a control's use.
 enum { DrainInScroll = 1010, DrainInAction = 1011 };
 
@@ -17,6 +19,8 @@ void DrainHost(UIView *surface);
 /// What Blood says the bars and screens show (`chrome.blood`).
 void DrainShow(NSDictionary *state);
 void DrainScrollBy(double points);
+/// What lies on the swiped rows' strips, on Blood's surface.
+void DrainStrips(UIView *surface, NSString *strips);
 void DrainHaptic(NSString *kind);
 /// A control was used.
 void DrainAct(NSString *name);
@@ -26,6 +30,9 @@ UIColor *DrainAccent(void);
 /// The open mail's screen. Its body is where the web view goes.
 @interface DrainReader : UIViewController
 @property(nonatomic, readonly) UIView *body;
+/// Takes the mail's header into the page's scroll view, and gives it up before the page goes.
+- (void)adopt:(WKWebView *)page;
+- (void)reclaim;
 - (void)show:(NSDictionary *)mail;
 @end
 DrainReader *DrainReaderScreen(void);

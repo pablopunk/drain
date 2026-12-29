@@ -393,6 +393,7 @@ static WKContentWorld *world(void) {
         di_report([value UTF8String], wanted, sizeof wanted);
         tell(InReport, [NSString stringWithFormat:@"%@\n%s", mail, wanted]);
         [self fit:view];
+        [DrainReaderScreen() adopt:view];
         view.hidden = NO;
     }];
 }
@@ -477,6 +478,7 @@ static void rules(void (^ready)(WKContentRuleList *)) {
 
 static void hideReader(void) {
     reader.generation++;
+    [DrainReaderScreen() reclaim];
     [reader.view removeFromSuperview];
     reader.view = nil;
 }
@@ -730,6 +732,11 @@ void DrainScanned(NSString *text) { tell(InScanned, text); }
 
 void drain_ios_call(int32_t code, const uint8_t *p, size_t n) {
     NSString *data = string(p, n);
+    // With the frame they belong to, not after it.
+    if (code == 14) {
+        DrainStrips(surfaceView(), data);
+        return;
+    }
     // Once Blood's event is over: what follows may lay the screen out again.
     dispatch_async(dispatch_get_main_queue(), ^{ perform(code, data); });
 }

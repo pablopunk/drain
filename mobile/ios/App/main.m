@@ -31,6 +31,7 @@ int main(int argc, char **argv) {
     @autoreleasepool {
 #if TARGET_OS_SIMULATOR
         DrainTestWipe();
+        DrainTestProbe();
 #endif
         return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class));
     }
