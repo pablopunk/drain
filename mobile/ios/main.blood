@@ -221,10 +221,14 @@ priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, typed: str
     if step(mut h.app, mut h.hub[0], mut h.net[0]) || ev.kind == ui.engine.EV_SCROLL { h.surface.window.invalidate() }
     if favicons(mut h.app, handle) { h.surface.window.invalidate() }
     show_page(mut h.app)
-    let shown_now = chrome(h.app)
-    if shown_now != h.app.chrome {
-        h.app.chrome = shown_now.clone()
-        h.app.out.push((OUT_CHROME, shown_now))
+    // Scrolling changes nothing they show, and a tick follows: not worked out twice a frame,
+    // which with tabs means a look at every mail.
+    if ev.kind != IN_SCROLL {
+        let shown_now = chrome(h.app)
+        if shown_now != h.app.chrome {
+            h.app.chrome = shown_now.clone()
+            h.app.out.push((OUT_CHROME, shown_now))
+        }
     }
     if ev.kind == ui.engine.EV_TICK {
         h.surface.frame(h.app, handle)

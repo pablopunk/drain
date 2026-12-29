@@ -59,6 +59,16 @@
     [NSThread sleepForTimeInterval:3];
 }
 
+// The tabs' counts are worked out from every mail, so they are there too.
+- (void)testFlickingWithTabs {
+    [self launch:@[ @"--many", @"--tabs12" ] probe:@"probe-tabs.txt"];
+    for (int i = 0; i < 6; i++) {
+        [self play:@[ [self flickAt:0] ]];
+        [NSThread sleepForTimeInterval:1.2];
+    }
+    [NSThread sleepForTimeInterval:3];
+}
+
 - (void)testCatchingAMovingList {
     [self launch:@[ @"--many" ] probe:@"probe-catch.txt"];
     XCPointerEventPath *finger = [[XCPointerEventPath alloc] initForTouchAtPoint:CGPointMake(200, 400) offset:0];
