@@ -714,7 +714,7 @@ priv fn settings(a: App, mut v: ui.View<drain.Msg>) {
             }
         }
         item(s, a, "add", "+ add account", "", true, .AddAccount, mut v)
-        if a.can_scan { item(s, a, "scan", "Scan from desktop", "", true, .ScanDesktop, mut v) }
+        if a.can_scan { item(s, a, "scan", "Scan from another device", "", true, .ScanDevice, mut v) }
         section(s, "ai", "AI CATEGORIES", mut v)
         let state = if s.ai.screen == .Waiting { "waiting…" } else if s.ai.on() { "connected" } else { "off" }
         item(s, a, "openrouter", "OpenRouter", state, false, if s.ai.on() { drain.Msg.Ai(.Disconnect) } else { drain.Msg.Ai(.Pick) }, mut v)
@@ -755,9 +755,9 @@ priv fn welcome(a: App, mut v: ui.View<drain.Msg>) {
                 v.on_click(drain.Msg.SignIn)
                 if a.can_scan {
                     v.row("scan", ui.Box { w: .Fixed(240.0), h: .Fixed(48.0), align: .Center, justify: .Center, style: quiet }) { mut v =>
-                        v.text("label", "Scan from desktop", bold(mut v, p.text, 15.0))
+                        v.text("label", "Scan from another device", bold(mut v, p.text, 15.0))
                     }
-                    v.on_click(drain.Msg.ScanDesktop)
+                    v.on_click(drain.Msg.ScanDevice)
                 }
             }
             .SigningIn => {

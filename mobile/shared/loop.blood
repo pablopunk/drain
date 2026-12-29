@@ -30,6 +30,9 @@ const OUT_SCROLL_BY: i32 = 13
 const OUT_STRIPS: i32 = 14
 /// Fetch the favicons the cache lacks: its folder, then a site per line (`favicons.blood`).
 const OUT_FAVICONS: i32 = 15
+/// Show one of this phone's codes (`Shown`), for another device to scan, and take them down.
+const OUT_CODES: i32 = 16
+const OUT_CODES_DONE: i32 = 17
 
 // What the platform tells the screen, as event kinds above the surface's.
 const IN_APPEARANCE: u32 = 1001
@@ -161,7 +164,7 @@ struct App {
     /// Press "Sign in with Google" once the screen is up, for a launch nothing can tap.
     autosign: bool = false
     out: Vec<(i32, str)> = []
-    /// The platform has a scanner for the desktop's codes, the parts read, the whole once it is
+    /// The platform has a scanner for the other device's codes, the parts read, the whole once it is
     /// there, and the yes to saving it.
     can_scan: bool = false
     /// The app's icon, for an empty inbox, was decoded and uploaded, or can't be.
@@ -172,6 +175,8 @@ struct App {
     icon_mails: u64 = 0
     icon_look: bool = false
     away: bool = false
+    /// Which of this phone's codes the platform has up.
+    code_up: Option<u64> = .None
     scan: drain.transfer.Collector = drain.transfer.Collector.new()
     moved: Option<drain.transfer.Bundle> = .None
     importing: bool = false
@@ -220,7 +225,7 @@ priv fn tapped(mut a: App, move msg: drain.Msg, mut cmds: ui.Cmds<drain.Msg>) {
     match msg {
         .OpenAt(i) if selected_count(a.s) > 0 => toggle(mut a, i)
         .SearchAt(i) if selected_count(a.s) > 0 => toggle(mut a, i)
-        .ScanDesktop => start_scan(mut a)
+        .ScanDevice => start_scan(mut a)
         .OpenAt(i) => {
             if i < a.s.inbox.mails.len() { a.lit = a.s.inbox.mails[i].id }
             core(mut a, .OpenAt(i))
@@ -278,6 +283,12 @@ impl ui.App<drain.Msg> for App {
 priv fn picked(mut a: App, id: str, choice: u64) {
     if id == "more" {
         core(mut a, if choice == 0 { drain.Msg.SelectSender } else if choice == 1 { drain.Msg.SelectAll } else { drain.Msg.Close })
+    } else if id == "move" {
+        // Asked here rather than by the desktop's screen, so nothing is held while the menu is up.
+        if choice == 0 {
+            core(mut a, .MoveToPhone)
+            core(mut a, .ShowCodes)
+        }
     } else if id == "transfer" {
         if choice == 0 { a.importing = true } else { a.moved = .None }
     } else if id.starts_with("signout:") {
@@ -323,6 +334,7 @@ priv fn native(mut a: App, kind: u32, text: str) {
         a.s.pal = colors(a, text == "light")
     } else if kind == IN_BACKGROUND {
         a.away = true
+        drain.stop_move(mut a.s)
     } else if kind == IN_FOREGROUND || kind == IN_ONLINE {
         if kind == IN_FOREGROUND {
             a.away = false
@@ -513,12 +525,13 @@ priv fn step(mut a: App, mut hub: drain.accounts.Hub, mut net: drain.ai.Net) -> 
         changed = true
     }
     if drain.read_tick(mut a.s, !a.away, now) { changed = true }
+    show_codes(mut a, now)
     if shift(mut a) { changed = true }
     changed
 }
 
 /// Whether there is work under way that should be watched closely.
 priv fn working(a: App, hub: drain.accounts.Hub, net: drain.ai.Net) -> bool {
-    a.press.is_some() || a.swipe.is_some() || net.busy() || shifting(a) || a.s.opening.since.is_some()
+    a.press.is_some() || a.swipe.is_some() || net.busy() || shifting(a) || a.s.opening.since.is_some() || a.s.moving.stage == .Showing
         || (a.s.live && (hub.busy() || !a.s.requests.is_empty() || (a.s.save_error.is_empty() && !a.s.accounts.is_empty() && drain.sendable(a.s) > 0)))
 }

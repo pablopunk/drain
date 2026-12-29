@@ -94,7 +94,7 @@
 
     app.launchEnvironment = @{ @"DRAIN_SCAN_DENIED" : @"1" };
     [self launch:@[ @"--wipe" ]];
-    [[self waitFor:@"Scan from desktop"] tap];
+    [[self waitFor:@"Scan from another device"] tap];
     XCTAssert([app.buttons[@"Close"] waitForExistenceWithTimeout:8], @"%@", look);
     [self shot:@"6-scanner"];
     app.launchEnvironment = @{};

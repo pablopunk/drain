@@ -47,19 +47,19 @@ final class Sheets {
         sheet.show();
     }
 
-    /** One of Blood's `Sheet`s; what a transfer would save is a question of its own. */
+    /** One of Blood's `Sheet`s; moving accounts, either way, is asked in a dialog. */
     static void ask(Context context, JSONObject ask) {
         String id = ask.optString("id"), title = ask.optString("title");
         JSONArray all = ask.optJSONArray("options");
         String[] options = new String[all == null ? 0 : all.length()];
         for (int i = 0; i < options.length; i++) options[i] = all.optString(i);
-        if (!id.equals("transfer")) {
+        if (!id.equals("transfer") && !id.equals("move")) {
             menu(context, title, options, i -> Platform.tell(Platform.IN_SHEET, id + "\n" + i));
             return;
         }
         new MaterialAlertDialogBuilder(context).setMessage(title)
-                .setPositiveButton("Import", (d, w) -> Platform.tell(Platform.IN_SHEET, id + "\n0"))
-                // What was scanned is forgotten.
+                .setPositiveButton(options[0], (d, w) -> Platform.tell(Platform.IN_SHEET, id + "\n0"))
+                // What was scanned is forgotten, and no codes are shown.
                 .setNegativeButton("Cancel", (d, w) -> Platform.tell(Platform.IN_SHEET, id + "\n999"))
                 .setOnCancelListener(d -> Platform.tell(Platform.IN_SHEET, id + "\n999"))
                 .show();

@@ -88,7 +88,7 @@ fn move_screen(s: State, mut v: ui.View<Msg>) {
             if !s.moving.image.is_none() {
                 v.image("code", ui.Size { w: s.moving.side, h: s.moving.side }, s.moving.image)
             }
-            v.text("how", "On your other device: drain, Scan from desktop", text)
+            v.text("how", "On your other device: drain, Scan from another device", text)
             v.text("count", "code ${s.moving.at + 1} of ${s.moving.codes.len()}", muted)
             action_button(s, acts, mut v, "cancel", .Close, chip, muted)
         }

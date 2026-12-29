@@ -128,3 +128,57 @@ test "an import that can't be saved whole leaves nothing behind" {
         let _ = (try std.sys.Fs.remove_tree(dir)).is_ok()
     }
 }
+
+/// What a phone would show for an account signed in on it: its own client, saved nowhere beside the
+/// account, and, as an iOS client, with no secret.
+priv fn shown_by_phone(tool: str, address: str, key: str) -> Vec<str> needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let c = Client {
+        home: "/nonexistent", app: .Some(drain.oauth.App { id: "ios-builtin-client", secret: "" }), job: .None,
+        redirect: drain.browser.Redirect.new(), api: "http://127.0.0.1:1", keyring: tool.clone(), key: key.clone(), own_client: true
+    }
+    c.send(.Start)
+    let until = std.sys.Clock.now() + 20_000_000_000
+    while c.sign_in_of().is_none() && std.sys.Clock.now() < until {
+        let _ = c.poll()
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    let hub = drain.accounts.Hub.new("/nonexistent", "/nonexistent")
+    hub.attach(address, move c)
+    let signed = hub.signed_in()
+    hub.close()
+    let config = drain.categories.Config { enabled: true }
+    config.categories.push(drain.categories.Category { id: "k1", name: "Invoices" })
+    match move drain.transfer.pack(drain.transfer.bundle(signed, config, "")) {
+        .Parts(parts) => parts
+        .Refused(_) => []
+    }
+}
+
+test "a phone's codes carry its own client, with no secret, and the next phone refreshes with it" {
+    provide { std.sys.Host } {
+        let giver = scratch()
+        let from = store_in(giver)?
+        drain.secrets.write(std.os.target(), from, "gmail-ada@example.org", "1//phone-ada")
+        let parts = shown_by_phone(from, "ada@example.org", "gmail-ada@example.org")
+        assert !parts.is_empty()
+        let seen = drain.transfer.Collector.new()
+        let dir = scratch()
+        let tool = store_in(dir)?
+        let saved = false
+        for part in parts {
+            if move seen.take(part) is .Done(b) {
+                assert drain.transfer.import(b, [], dir, "", tool) is .Saved { added, .. } && added.len() == 1
+                saved = true
+            }
+        }
+        assert saved
+        assert secret(dir, "gmail-ada@example.org") == "1//phone-ada"
+        assert secret(dir, "client-gmail-ada@example.org").contains("ios-builtin-client")
+        // The receiving phone's own client is another one, and is not used.
+        let request = refresh_of(tool, "gmail-ada@example.org")?
+        assert request.contains("client_id=ios-builtin-client") && !request.contains("client_secret")
+        assert request.contains("refresh_token=1%2F%2Fphone-ada")
+        let _ = (try std.sys.Fs.remove_tree(giver)).is_ok()
+        let _ = (try std.sys.Fs.remove_tree(dir)).is_ok()
+    }
+}

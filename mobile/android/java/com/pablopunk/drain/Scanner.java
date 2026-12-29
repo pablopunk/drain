@@ -89,7 +89,7 @@ final class Scanner {
         view.addView(preview);
 
         title = label(R.style.TextAppearance_Material3_TitleMedium);
-        title.setText("Point at the codes on your computer");
+        title.setText("Point at the codes on your other device");
         count = label(R.style.TextAppearance_Material3_BodyLarge);
         note = label(R.style.TextAppearance_Material3_BodyMedium);
         note.setTextColor(0xffffb74d);
@@ -131,7 +131,7 @@ final class Scanner {
 
     void denied() {
         title.setText("drain can't use the camera");
-        count.setText("Allow it in Settings to scan your computer's codes.");
+        count.setText("Allow it in Settings to scan the codes on your other device.");
         settings.setVisibility(View.VISIBLE);
     }
 

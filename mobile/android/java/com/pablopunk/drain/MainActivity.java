@@ -38,6 +38,7 @@ public final class MainActivity extends AppCompatActivity {
     private Reader reader;
     private Settings settings;
     private Scanner scanner;
+    private Codes codes;
     private JSONObject state;
     /** The screen the user went back from, until Blood has closed it. */
     private String leaving = "";
@@ -143,6 +144,7 @@ public final class MainActivity extends AppCompatActivity {
         settings.view.setPadding(0, top, 0, 0);
         settings.scroll.setPadding(0, 0, 0, bottom);
         if (scanner != null) scanner.view.setPadding(0, top, 0, bottom);
+        if (codes != null) codes.view.setPadding(0, top, 0, bottom);
     }
 
     private void appearance() {
@@ -164,6 +166,11 @@ public final class MainActivity extends AppCompatActivity {
             getTheme().applyStyle(R.style.Theme_Drain, true);
             root.setBackgroundColor(getColor(R.color.bg));
             build();
+            // In the new theme's colors.
+            if (codes != null) {
+                codes = new Codes(this, this::closeCodes, codes);
+                root.addView(codes.view);
+            }
             pad();
             root.requestApplyInsets();
             if (state != null) show(state);
@@ -203,6 +210,8 @@ public final class MainActivity extends AppCompatActivity {
     @Override protected void onPause() {
         super.onPause();
         resumed = false;
+        // Not left for whoever picks the phone up, nor for the app switcher.
+        closeCodes();
         Platform.tell(Platform.IN_BACKGROUND, "");
     }
 
@@ -251,6 +260,12 @@ public final class MainActivity extends AppCompatActivity {
                 break;
             case Platform.OUT_HAPTIC:
                 haptic(data);
+                break;
+            case Platform.OUT_CODES:
+                if (json != null) codes(json);
+                break;
+            case Platform.OUT_CODES_DONE:
+                closeCodes();
                 break;
             case Platform.OUT_SCAN:
                 scan(true);
@@ -336,6 +351,7 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private android.view.View overlay() {
+        if (codes != null) return codes.view;
         if (scanner != null) return scanner.view;
         for (android.view.View over : new android.view.View[] {reader.view, settings.view})
             if (over.getVisibility() == android.view.View.VISIBLE) return over;
@@ -349,6 +365,10 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void goBack() {
+        if (codes != null) {
+            closeCodes();
+            return;
+        }
         if (scanner != null) {
             closeScanner();
             return;
@@ -364,6 +384,34 @@ public final class MainActivity extends AppCompatActivity {
         } else if (state.optBoolean("searching")) {
             Platform.act("search_close");
         }
+    }
+
+    // ---- this phone's codes ----
+
+    private void codes(JSONObject code) {
+        // Never over an app that is no longer in front.
+        if (!resumed) {
+            Platform.act("codes_close");
+            return;
+        }
+        if (codes == null) {
+            codes = new Codes(this, this::closeCodes);
+            codes.view.setPadding(0, top, 0, bottom);
+            root.addView(codes.view);
+            codes.hold(getWindow(), !Testing.flag("unsecured"));
+            armed();
+        }
+        codes.show(code);
+    }
+
+    private void closeCodes() {
+        if (codes == null) return;
+        codes.release(getWindow());
+        root.removeView(codes.view);
+        codes = null;
+        armed();
+        Platform.act("codes_close");
+        Log.i(Platform.TAG, "codes down");
     }
 
     // ---- the scanner ----

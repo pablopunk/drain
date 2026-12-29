@@ -110,7 +110,9 @@ priv fn groups(a: App) -> Vec<Group> {
         }
     }
     who.push(Line { label: "Add account", act: "add_account", kind: "add" })
-    if a.can_scan { who.push(Line { label: "Scan from desktop", act: "scan", kind: "add" }) }
+    let signed = for one in s.accounts { if !one.expired { break true } } else { false }
+    if signed && !s.demo { who.push(Line { label: "Connect another device...", act: "connect", kind: "add" }) }
+    if a.can_scan { who.push(Line { label: "Scan from another device", act: "scan", kind: "add" }) }
     let state = if s.ai.screen == .Waiting { "waiting…" } else if s.ai.on() { "connected" } else { "off" }
     let ai: Vec<Line> = [Line { label: "OpenRouter", detail: state.clone(), act: "openrouter" }]
     for i in 0..s.ai.config.categories.len() {
@@ -225,8 +227,15 @@ priv fn act(mut a: App, text: str, mut cmds: ui.Cmds<drain.Msg>) {
         if a.s.help { core(mut a, .Help) }
         return
     }
+    if name == "connect" { connect(mut a); return }
+    // Cancel, or the platform took the codes down itself.
+    if name == "codes_close" {
+        a.code_up = .None
+        drain.stop_move(mut a.s)
+        return
+    }
     let msg: drain.Msg = match name {
-        "scan" => .ScanDesktop
+        "scan" => .ScanDevice
         "signin_google" => .SignIn
         "cancel_signin" => .CancelSignIn
         "settings" => .Help

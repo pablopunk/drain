@@ -10,7 +10,8 @@ import java.nio.charset.StandardCharsets;
  * For driving a debug build with made-up data, by `am start` extras: `--ez fake true` shows the
  * sample inbox, `--ez signin true` presses "Sign in with Google", `--ez stub true` answers every
  * request itself, `--es scanfeed DIR` (in the app's files) shows the scanner those pictures of
- * codes instead of the camera, and `--ez scandenied true` acts as a refused camera. A release
+ * codes instead of the camera, `--ez scandenied true` acts as a refused camera, and
+ * `--ez unsecured true` lets the screen with this phone's codes be captured. A release
  * build has `release/`'s Testing, which does none of it.
  */
 final class Testing {

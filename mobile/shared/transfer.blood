@@ -1,6 +1,60 @@
-/// Taking over from the desktop: the platform's scanner reads its codes (`drain.transfer`), what
-/// they hold is named and asked about, and only then saved.
+/// Both sides of moving accounts between devices. Taking over: the platform's scanner reads the
+/// other one's codes (`drain.transfer`), what they hold is named and asked about, and only then
+/// saved. Giving: this phone shows the codes the desktop would, by the desktop's rules (`move.blood`).
 namespace drain.mobile
+
+/// One code as the platform draws it: `dark` has a `1` or a `0` for each module, row after row.
+@derive(std.Json)
+struct Shown {
+    at: u64
+    total: u64
+    side: u64
+    dark: str
+}
+
+priv fn connect(mut a: App) {
+    if !a.s.live || a.s.demo || a.s.accounts.is_empty() { return }
+    sheet(mut a, "move", "Anyone who sees these codes gets your mail.", ["Show codes"])
+}
+
+/// Gathers the sign-ins once the showing of them is confirmed, and only then.
+priv fn give(mut a: App, hub: drain.accounts.Hub, net: drain.ai.Net) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if !a.s.moving.wanted { return }
+    a.s.moving.wanted = false
+    let signed = hub.signed_in()
+    let packed = if signed.is_empty() {
+        drain.transfer.Packed.Refused("No account here is signed in")
+    } else {
+        drain.transfer.pack(drain.transfer.bundle(signed, a.s.ai.config, net.vault.load() ?? ""))
+    }
+    match move packed {
+        .Parts(parts) => {
+            a.s.moving.codes = drain.move_codes(parts)
+            a.s.moving.stage = .Showing
+            a.s.moving.since_ns = std.sys.Clock.now()
+        }
+        .Refused(why) => {
+            drain.stop_move(mut a.s)
+            a.s.note = why
+        }
+    }
+}
+
+/// Hands the platform the code that is due, and tells it when they are over.
+priv fn show_codes(mut a: App, now: u64) {
+    if drain.move_tick(mut a.s, !a.away, now) && !a.s.moving.codes.is_empty() {
+        let at = a.s.moving.at
+        if a.code_up == .Some(at) { return }
+        a.code_up = .Some(at)
+        let code = a.s.moving.codes[at].clone()
+        let dark: str = ""
+        for i in 0..code.dark.len() { dark.push(if code.dark[i] { "1" } else { "0" }) }
+        a.out.push((OUT_CODES, std.json.encode(Shown { at, total: a.s.moving.codes.len(), side: code.side, dark })))
+    } else if a.code_up.is_some() {
+        a.code_up = .None
+        a.out.push((OUT_CODES_DONE, ""))
+    }
+}
 
 @derive(std.Json)
 struct Scanned {
@@ -37,7 +91,7 @@ priv fn counted(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } els
 
 /// What would be saved, to be said before it is.
 priv fn summary(a: App, b: drain.transfer.Bundle) -> str {
-    let out = "From your computer:\n"
+    let out = "From your other device:\n"
     for new in b.accounts {
         let here = for old in a.s.accounts { if old.address == new.address && !old.expired { break true } } else { false }
         out.push("\n${new.address}${if here { " (already here)" } else { "" }}")

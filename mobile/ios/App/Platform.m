@@ -18,7 +18,7 @@
 #pragma clang diagnostic pop
 
 // `loop.blood`'s codes, both ways.
-enum { OutLog, OutReader, OutReaderHide, OutImages, OutSheet, OutPrompt, OutCloseBrowser, OutFrame, OutHaptic, OutScan, OutScanState, OutScanDone, OutChrome, OutScrollBy, OutStrips, OutFavicons };
+enum { OutLog, OutReader, OutReaderHide, OutImages, OutSheet, OutPrompt, OutCloseBrowser, OutFrame, OutHaptic, OutScan, OutScanState, OutScanDone, OutChrome, OutScrollBy, OutStrips, OutFavicons, OutCodes, OutCodesDone };
 enum { InAppearance = 1001, InForeground, InSheet, InReaderSwipe, InReport, InImages, InPrompt, InScanned = 1009, InFavicons = 1013, InOnline = 1015 };
 
 static __weak UIViewController *screen;
@@ -700,9 +700,11 @@ static void images(NSString *mail, NSArray<NSString *> *urls) {
 
 static void sheet(NSDictionary *ask) {
     NSString *ident = ask[@"id"], *title = ask[@"title"];
+    // Moving accounts, either way.
+    BOOL moving = [ident isEqualToString:@"transfer"] || [ident isEqualToString:@"move"];
     UIAlertController *menu = [UIAlertController alertControllerWithTitle:nil message:title.length ? title : nil
-        // What a transfer would save is a question of its own, not a menu.
-        preferredStyle:[ident isEqualToString:@"transfer"] ? UIAlertControllerStyleAlert : UIAlertControllerStyleActionSheet];
+        // What a transfer would save, or show, is a question of its own, not a menu.
+        preferredStyle:moving ? UIAlertControllerStyleAlert : UIAlertControllerStyleActionSheet];
     [ask[@"options"] enumerateObjectsUsingBlock:^(NSString *option, NSUInteger i, BOOL *stop) {
         BOOL gone = [option isEqualToString:@"Sign out"] || [option isEqualToString:@"Remove"] || [option hasPrefix:@"Disconnect"];
         [menu addAction:[UIAlertAction actionWithTitle:option style:gone ? UIAlertActionStyleDestructive : UIAlertActionStyleDefault
@@ -873,6 +875,8 @@ static void perform(int32_t code, NSString *data) {
         case OutScan: DrainScan(top()); break;
         case OutScanState: if (json) DrainScanState(json); break;
         case OutScanDone: DrainScanDone(); break;
+        case OutCodes: if (json) DrainCodes(top(), json); break;
+        case OutCodesDone: DrainCodesDone(); break;
         case OutChrome: if (json) DrainShow(json); break;
         case OutScrollBy: DrainScrollBy(data.doubleValue); break;
         case OutFavicons: favicons(data); break;

@@ -297,7 +297,7 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
         self.said.numberOfLines = 0;
         for (UILabel *label in @[ name, self.said ]) label.textAlignment = NSTextAlignmentCenter;
         self.signIn = welcomeButton(UIButtonConfiguration.filledButtonConfiguration, @"Sign in with Google", @"signin_google");
-        self.scan = welcomeButton(UIButtonConfiguration.grayButtonConfiguration, @"Scan from desktop", @"scan");
+        self.scan = welcomeButton(UIButtonConfiguration.grayButtonConfiguration, @"Scan from another device", @"scan");
         self.cancel = welcomeButton(UIButtonConfiguration.grayButtonConfiguration, @"Cancel", @"cancel_signin");
         self.forget = welcomeButton(UIButtonConfiguration.grayButtonConfiguration, @"Remove", @"forget");
         self.again = welcomeButton(UIButtonConfiguration.filledButtonConfiguration, @"Try again", @"retry");

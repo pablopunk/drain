@@ -194,7 +194,7 @@ final class ListScreen {
         signIn.setText("Sign in with Google");
         signIn.setOnClickListener(v -> Platform.act("signin_google"));
         scan = new MaterialButton(context, null, R.attr.materialButtonOutlinedStyle);
-        scan.setText("Scan from desktop");
+        scan.setText("Scan from another device");
         scan.setOnClickListener(v -> Platform.act("scan"));
         cancel = new MaterialButton(context, null, R.attr.materialButtonOutlinedStyle);
         cancel.setText("Cancel");

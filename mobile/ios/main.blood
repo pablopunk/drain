@@ -213,6 +213,7 @@ priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, typed: str
     h.app.scrolled = h.app.vis_top - h.app.origin
     h.app.s.list_h = std.f32.max(list_bottom(h.app) - list_top(h.app), 0.0)
     take_over(mut h.app, mut h.hub, mut h.net)
+    give(mut h.app, h.hub[0], h.net[0])
     // More of a search comes as its end is reached.
     if h.app.s.search.active && !h.app.s.search.loading && !h.app.s.search.next_page.is_empty()
         && h.app.scrolled + h.app.s.list_h >= (h.app.s.search.mails.len().to_f32() - 2.0) * row_h(h.app) {

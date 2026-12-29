@@ -38,7 +38,7 @@ static UILabel *label(CGFloat size, UIFontWeight weight) {
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
 
     _title = label(17, UIFontWeightSemibold);
-    _title.text = @"Point at the codes on your computer";
+    _title.text = @"Point at the codes on your other device";
     _count = label(15, UIFontWeightRegular);
     _note = label(13, UIFontWeightRegular);
     _note.textColor = UIColor.systemOrangeColor;
@@ -96,7 +96,7 @@ static UILabel *label(CGFloat size, UIFontWeight weight) {
 
 - (void)denied {
     _title.text = @"drain can't use the camera";
-    _count.text = @"Allow it in Settings to scan your computer's codes.";
+    _count.text = @"Allow it in Settings to scan the codes on your other device.";
     _settings.hidden = NO;
 }
 
@@ -212,4 +212,167 @@ void DrainScanDone(void) {
     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
     [scanner dismissViewControllerAnimated:NO completion:nil];
     scanner = nil;
+}
+
+// ---- this phone's codes ----
+
+// What is shown is the sign-ins: nothing here is kept or logged, and it goes the moment the app is
+// no longer in front, so the app switcher's picture never has it.
+
+@interface Codes : UIViewController
+- (void)show:(NSDictionary *)code;
+@end
+
+static __weak Codes *codes;
+
+@implementation Codes {
+    UIImageView *_picture;
+    UILabel *_count;
+    UIView *_room;
+    NSLayoutConstraint *_side;
+    NSUInteger _modules;
+    UIScreen *_lit;
+    CGFloat _brightness;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.view.tintColor = DrainAccent();
+
+    UILabel *title = label(17, UIFontWeightSemibold), *how = label(15, UIFontWeightRegular);
+    title.textColor = how.textColor = UIColor.labelColor;
+    title.text = @"Connect another device";
+    how.text = @"On your other device: drain, Scan from another device";
+    _count = label(13, UIFontWeightRegular);
+    _count.textColor = UIColor.secondaryLabelColor;
+
+    _room = [UIView new];
+    _picture = [UIImageView new];
+    // Modules stay squares.
+    _picture.layer.magnificationFilter = kCAFilterNearest;
+    _picture.layer.minificationFilter = kCAFilterNearest;
+    _picture.isAccessibilityElement = YES;
+    _picture.accessibilityIdentifier = @"code";
+    _picture.translatesAutoresizingMaskIntoConstraints = NO;
+    [_room addSubview:_picture];
+
+    __weak Codes *weak = self;
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    [cancel setTitle:@"Cancel" forState:UIControlStateNormal];
+    cancel.titleLabel.font = [UIFont systemFontOfSize:17];
+    [cancel addAction:[UIAction actionWithHandler:^(UIAction *a) { [weak close]; }] forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[ title, _room, how, _count, cancel ]];
+    all.axis = UILayoutConstraintAxisVertical;
+    all.spacing = 12;
+    all.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:all];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    _side = [_picture.widthAnchor constraintEqualToConstant:0];
+    [NSLayoutConstraint activateConstraints:@[
+        [all.topAnchor constraintEqualToAnchor:safe.topAnchor constant:16],
+        [all.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8],
+        [all.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [all.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [_picture.centerXAnchor constraintEqualToAnchor:_room.centerXAnchor],
+        [_picture.centerYAnchor constraintEqualToAnchor:_room.centerYAnchor],
+        [_picture.heightAnchor constraintEqualToAnchor:_picture.widthAnchor],
+        _side,
+    ]];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(close)
+                                               name:UIApplicationWillResignActiveNotification object:nil];
+}
+
+/// As large as fits, a whole number of pixels to a module.
+- (void)size {
+    if (!_modules) return;
+    CGFloat scale = self.traitCollection.displayScale ?: 3;
+    CGFloat room = MIN(_room.bounds.size.width, _room.bounds.size.height);
+    CGFloat side = floor(room * scale / _modules) * _modules / scale;
+    if (_side.constant != side) _side.constant = side;
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self.view layoutIfNeeded];
+    [self size];
+}
+
+/// Black on white in either theme, with the quiet margin a scanner needs.
+- (void)show:(NSDictionary *)code {
+    [self loadViewIfNeeded];
+    NSUInteger side = [code[@"side"] unsignedIntegerValue], quiet = 4;
+    NSString *dark = code[@"dark"];
+    if (!side || dark.length != side * side) return;
+    _modules = side + 2 * quiet;
+    NSMutableData *pixels = [NSMutableData dataWithLength:_modules * _modules];
+    uint8_t *p = pixels.mutableBytes;
+    memset(p, 255, pixels.length);
+    for (NSUInteger i = 0; i < side * side; i++)
+        if ([dark characterAtIndex:i] == '1') p[(i / side + quiet) * _modules + i % side + quiet] = 0;
+    CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+    CGDataProviderRef data = CGDataProviderCreateWithCFData((__bridge CFDataRef)pixels);
+    CGImageRef image = CGImageCreate(_modules, _modules, 8, 8, _modules, gray, (CGBitmapInfo)kCGImageAlphaNone, data, NULL, false,
+        kCGRenderingIntentDefault);
+    _picture.image = [UIImage imageWithCGImage:image];
+    CGImageRelease(image);
+    CGDataProviderRelease(data);
+    CGColorSpaceRelease(gray);
+    _count.text = [NSString stringWithFormat:@"code %lu of %lu", [code[@"at"] unsignedLongValue] + 1, [code[@"total"] unsignedLongValue]];
+    [self size];
+}
+
+/// Awake and bright while the codes are up.
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    _lit = self.view.window.windowScene.screen;
+    _brightness = _lit.brightness;
+    _lit.brightness = 1;
+}
+
+- (void)restore {
+    UIApplication.sharedApplication.idleTimerDisabled = NO;
+    if (_lit) _lit.brightness = _brightness;
+    _lit = nil;
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self restore];
+}
+
+/// Cancel, or the app leaving the front: down at once, and Blood forgets them.
+- (void)close {
+    _picture.image = nil;
+    [self restore];
+    [self dismissViewControllerAnimated:NO completion:nil];
+    codes = nil;
+    DrainAct(@"codes_close");
+}
+
+@end
+
+void DrainCodes(UIViewController *over, NSDictionary *code) {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        DrainAct(@"codes_close");
+        return;
+    }
+    Codes *up = codes;
+    if (!up) {
+        up = [Codes new];
+        up.modalPresentationStyle = UIModalPresentationFullScreen;
+        codes = up;
+        [up show:code];
+        [over presentViewController:up animated:YES completion:nil];
+    } else {
+        [up show:code];
+    }
+}
+
+void DrainCodesDone(void) {
+    Codes *up = codes;
+    codes = nil;
+    [up dismissViewControllerAnimated:YES completion:nil];
 }
