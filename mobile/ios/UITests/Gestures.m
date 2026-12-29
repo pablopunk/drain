@@ -236,6 +236,20 @@
     [self shot:@"11-search"];
 }
 
+/// Everything set aside: the desktop's inbox zero, in the middle of the list.
+- (void)testInboxZero {
+    [self relaunch:@[ @"--tabs5" ]];
+    [[self labelled:@"Parcelbox"] pressForDuration:1.0];
+    [self waitFor:@"1 selected"];
+    [app.buttons[@"Select all"].firstMatch tap];
+    [app.buttons[@"later"].firstMatch tap];
+    XCUIElement *title = [self waitFor:@"Inbox zero"];
+    [self waitFor:@"Nothing left to drain"];
+    XCTAssertEqualWithAccuracy(CGRectGetMidY(title.frame), app.frame.size.height / 2, 140);
+    [NSThread sleepForTimeInterval:6]; // the toast leaves
+    [self shot:@"20-inbox-zero"];
+}
+
 /// A row's menu is right over or under the row, and not at the screen's foot.
 - (void)testASettingsMenuPointsAtItsRow {
     app.launchArguments = @[ @"--fake", @"--tabs5" ];

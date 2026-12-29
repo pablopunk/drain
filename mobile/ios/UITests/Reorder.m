@@ -69,12 +69,15 @@
 
 - (void)testHoldingATabLeavesTheSelectedOneReadable {
     [self launch:@"--tabs5"];
-    XCTAssert([self readable:[self tab:@"All"]]);
+    // One beside the held tab, so that both are on screen.
+    [[self tab:@"Travel"] tap];
+    [NSThread sleepForTimeInterval:1];
+    XCTAssert([self readable:[self tab:@"Travel"]]);
     [[self tab:@"Work"] pressForDuration:1];
     [NSThread sleepForTimeInterval:1];
     [self shot:@"44-reorder-held"];
-    XCTAssert([self tab:@"All"].isSelected);
-    XCTAssert([self readable:[self tab:@"All"]], @"the pill covers the selected tab's name");
+    XCTAssert([self tab:@"Travel"].isSelected);
+    XCTAssert([self readable:[self tab:@"Travel"]], @"the pill covers the selected tab's name");
 }
 
 - (void)testDragATab {

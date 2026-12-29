@@ -431,7 +431,33 @@ priv fn rows(a: App, mut v: ui.View<drain.Msg>) {
 
 priv fn empty_line(s: drain.State) -> str {
     if s.search.active { if s.search.query.is_empty() { "from: has:attachment older_than:30d" } else if s.search.loading { "searching…" } else { "nothing found" } }
-    else if s.syncing { "" } else if s.sync_failed { "couldn't sync" } else if drain.drained(s) { "inbox zero" } else { "nothing here" }
+    else if s.syncing { "" } else if s.sync_failed { "couldn't sync" } else { "nothing here" }
+}
+
+/// The least height of the inbox-zero screen.
+const ZERO_H: f32 = 220.0
+
+/// Nothing left to do, as opposed to not known yet: the first load of an account says nothing.
+priv fn emptied(s: drain.State) -> bool {
+    if s.search.active || s.sync_failed || !drain.drained(s) { return false }
+    if !s.syncing || !s.inbox.is_empty() { return true }
+    for a in s.accounts { if !a.loaded { return false } }
+    !s.accounts.is_empty()
+}
+
+/// Inbox zero, as the desktop shows it.
+priv fn zero(a: App, mut v: ui.View<drain.Msg>) {
+    let s = a.s
+    let p = s.pal
+    let size = if a.native { 22.0 * a.scale } else { 22.0 }
+    v.col("empty", ui.Box { h: .Fixed(content_h(a)), align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        if !s.icon_large.is_none() {
+            v.image("icon", ui.Size { w: 96.0, h: 96.0 }, s.icon_large)
+            v.spacer("icon-gap", .Fixed(1.0), .Fixed(6.0))
+        }
+        v.text("zero", if s.more { "Drained" } else { "Inbox zero" }, bold(mut v, p.accent, size))
+        v.text("hint", if s.more { "Pull for more" } else { "Nothing left to drain" }, small(a, mut v, p.muted, 14.0))
+    }
 }
 
 priv fn list_body(a: App, mut v: ui.View<drain.Msg>) {
@@ -442,6 +468,10 @@ priv fn list_body(a: App, mut v: ui.View<drain.Msg>) {
     let names = drain.account_names(s)
     let n = list.len()
     if n == 0 {
+        if emptied(s) {
+            zero(a, mut v)
+            return
+        }
         let line = if s.search.active && s.search.query.is_empty() && !a.native { "" } else { empty_line(s) }
         v.row("empty", ui.Box { h: .Fixed(160.0), align: .Center, justify: .Center }) { mut v =>
             v.text("line", line, small(a, mut v, p.muted, 14.0))

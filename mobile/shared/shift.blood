@@ -33,7 +33,7 @@ priv fn closing(a: App, at: u64, mut v: ui.View<drain.Msg>) {
 /// The list's height, for the scroll view.
 priv fn content_h(a: App) -> f32 {
     let n = shown(a.s).len()
-    if n == 0 { return 160.0 }
+    if n == 0 { return if emptied(a.s) { std.f32.max(a.s.list_h, ZERO_H) } else { 160.0 } }
     let rows = n.to_f32()
     for g in a.gaps { rows += g.rows.to_f32() * (1.0 - shifted(a)) }
     for _ in a.born { rows -= 1.0 - shifted(a) }

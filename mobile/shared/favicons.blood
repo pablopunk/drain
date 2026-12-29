@@ -22,6 +22,13 @@ priv fn mails_mark(s: drain.State) -> u64 {
 /// Asks for the icons of new senders, and uploads those that have arrived. Returns whether there
 /// is a new one to draw.
 fn favicons(mut a: App, handle: u64) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !a.logo_tried {
+        a.logo_tried = true
+        if drain.favicon.decode(ICON_PNG) is .Some(img) {
+            let id = ui.WindowHost.image(handle, 0, img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+            if id != 0 { a.s.icon_large = ui.ImageId { raw: id.to_u32() } }
+        }
+    }
     let listed = mails_mark(a.s)
     if listed != a.icon_mails {
         a.icon_mails = listed

@@ -164,6 +164,8 @@ struct App {
     /// The platform has a scanner for the desktop's codes, the parts read, the whole once it is
     /// there, and the yes to saving it.
     can_scan: bool = false
+    /// The app's icon, for an empty inbox, was decoded and uploaded, or can't be.
+    logo_tried: bool = false
     /// Senders' favicons: the sites still awaited, the mails they were last gathered from, and
     /// whether to look in the cache.
     icon_sites: Vec<str> = []

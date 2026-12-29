@@ -69,7 +69,7 @@ static NSArray<NSString *> *codes(void) { return @[
     [self waitFor:@"3 AI categories, OpenRouter key"];
     [self shot:@"22-confirm"];
     [app.buttons[@"Import"] tap];
-    [self waitFor:@"inbox zero"];
+    [self waitFor:@"Inbox zero"];
     [self shot:@"23-imported"];
     // Each account was refreshed with the desktop's client, not this app's.
     NSString *asked = [NSString stringWithContentsOfFile:requests encoding:NSUTF8StringEncoding error:nil];
@@ -145,7 +145,7 @@ static NSArray<NSString *> *codes(void) { return @[
     [[self labelled:@"Scan from desktop"] tap];
     [self waitFor:@"From your computer"];
     [app.buttons[@"Import"] tap];
-    [self waitFor:@"inbox zero"];
+    [self waitFor:@"Inbox zero"];
     [self settings];
     [self waitFor:@"refused by Google"];
     [self waitFor:@"Sign in again"];
@@ -174,7 +174,7 @@ static NSArray<NSString *> *codes(void) { return @[
     [self waitFor:@"Couldn't load the inbox"];
     [NSFileManager.defaultManager removeItemAtPath:down error:nil];
     [app.buttons[@"Try again"] tap];
-    [self waitFor:@"inbox zero"];
+    [self waitFor:@"Inbox zero"];
 
     // With the list up, a sync that fails is only mentioned.
     [NSData.data writeToFile:down atomically:YES];
@@ -186,7 +186,7 @@ static NSArray<NSString *> *codes(void) { return @[
     [NSFileManager.defaultManager removeItemAtPath:down error:nil];
     [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
     [app activate];
-    [self waitFor:@"inbox zero"];
+    [self waitFor:@"Inbox zero"];
     XCTAssert([[self labelled:@"couldn't sync"] waitForNonExistenceWithTimeout:8]);
 }
 
