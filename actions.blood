@@ -29,6 +29,8 @@ pub struct Action {
     pub long: str = ""
     /// How many presses it takes.
     pub presses: u64 = 1
+    /// Words the palette also finds it by, never shown.
+    pub also: str = ""
 }
 
 /// The key and the word, as written on a control.
@@ -247,7 +249,11 @@ priv fn sign_out() -> Action {
 /// Accounts have no keys of their own: the palette runs these.
 priv fn add_account() -> Action { entry(.AddAccount, [], ":", "add another account", 0, "-", "") }
 
-priv fn move_to_phone() -> Action { entry(.MoveToPhone, [], ":", "Move to iPhone", 0, "-", "") }
+priv fn move_to_phone() -> Action {
+    let a = entry(.MoveToPhone, [], ":", "Connect another device...", 0, "-", "")
+    a.also = "qr code scan connect device phone iphone android tablet ipad mobile move transfer pair link sync"
+    a
+}
 
 priv fn account_entries(s: State, mut out: Vec<Action>) {
     if s.screen == .Inbox {

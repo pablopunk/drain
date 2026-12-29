@@ -146,7 +146,7 @@ pub enum Packed {
 }
 
 pub fn pack(b: Bundle) -> Packed {
-    if !valid(b) { return .Refused("Something here can't be moved to a phone") }
+    if !valid(b) { return .Refused("Something here can't be moved to another device") }
     let json = std.json.encode(b)
     if json.len() > MAX_BYTES { return .Refused("Too much to move by QR code: shorten the category descriptions") }
     let sha = digest(std.bytes.of_str(json))

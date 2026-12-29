@@ -57,6 +57,41 @@ test "the codes take turns, and go away on losing focus and after two minutes" {
     assert s.moving.stage == .Off
 }
 
+priv fn has(lines: Vec<Command>, msg: Msg) -> bool {
+    for c in lines { if c.msg == msg { return true } }
+    false
+}
+
+priv fn found(mut s: State, query: str) -> Vec<Command> {
+    s.query = query.clone()
+    commands(s)
+}
+
+test "the palette finds it by its name and by the words people would try" {
+    let s = signed_in_state()
+    for query in ["connect another", "qr", "QR code", "scan", "connect", "device", "phone", "iphone", "android",
+        "tablet", "ipad", "mobile", "move", "transfer", "pair", "link", "sync", "scan phone"] {
+        assert has(found(mut s, query), .MoveToPhone)
+    }
+    assert !has(found(mut s, "archive"), .MoveToPhone) && !has(found(mut s, "roid"), .MoveToPhone)
+    // Where it can't be run it is still found.
+    s.demo = true
+    let lines = found(mut s, "qr")
+    assert lines.len() == 1 && lines[0].msg == .MoveToPhone && !lines[0].can
+}
+
+test "a line that shows what was typed comes before one found by its hidden words" {
+    let s = signed_in_state()
+    let lines = found(mut s, "sync")
+    assert lines.len() > 1 && lines[0].msg != .MoveToPhone && lines[0].title.contains("sync")
+}
+
+test "it is called connecting another device" {
+    let s = signed_in_state()
+    let line = found(mut s, "qr")
+    assert line[0].title == "Connect another device..."
+}
+
 test "signing out takes the codes down" {
     let s = signed_in_state()
     showing(mut s)

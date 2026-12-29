@@ -1,4 +1,4 @@
-/// Moving to an iPhone, the desktop's side: a warning to confirm, then the codes (`transfer`).
+/// Connecting another device, the desktop's side: a warning to confirm, then the codes (`transfer`).
 /// The codes are the sign-ins, so they stay only in memory and go away by themselves.
 namespace drain
 
@@ -77,7 +77,7 @@ fn move_screen(s: State, mut v: ui.View<Msg>) {
     let acts = actions(s)
     bind(acts, mut v)
     v.col("move", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0, style: root }) { mut v =>
-        v.text("title", "Move to iPhone", accent)
+        v.text("title", "Connect another device...", accent)
         if s.moving.stage == .Asked {
             v.text("warning", "Anyone who sees these codes gets your mail.", text)
             v.row("buttons", ui.Box { w: .Hug, gap: 18.0 }) { mut v =>
@@ -88,7 +88,7 @@ fn move_screen(s: State, mut v: ui.View<Msg>) {
             if !s.moving.image.is_none() {
                 v.image("code", ui.Size { w: s.moving.side, h: s.moving.side }, s.moving.image)
             }
-            v.text("how", "On your iPhone: drain, Scan from desktop", text)
+            v.text("how", "On your other device: drain, Scan from desktop", text)
             v.text("count", "code ${s.moving.at + 1} of ${s.moving.codes.len()}", muted)
             action_button(s, acts, mut v, "cancel", .Close, chip, muted)
         }

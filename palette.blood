@@ -115,19 +115,35 @@ pub fn keys_text(a: Action) -> str {
     out
 }
 
-priv fn matches(c: Command, query: str) -> bool {
-    let hay = std.text.ascii_lower_str("${c.title} ${c.keys} ${c.place}")
-    let wanted = std.text.ascii_lower_str(query)
-    for word in wanted.split(" ") {
-        if !word.is_empty() && !hay.contains(word) { return false }
-    }
-    true
+/// How a line answers what was typed.
+@derive(Copy, Eq)
+priv enum Match {
+    No
+    /// Every word is in what the line shows.
+    Shown
+    /// Some word only begins one of the line's other words.
+    Also
 }
 
-/// The palette's lines for what has been typed: what can be run now first, then the rest.
+priv fn matches(c: Command, also: str, query: str) -> Match {
+    let hay = std.text.ascii_lower_str("${c.title} ${c.keys} ${c.place}")
+    let hidden = " $also"
+    let wanted = std.text.ascii_lower_str(query)
+    let found = Match.Shown
+    for word in wanted.split(" ") {
+        if word.is_empty() || hay.contains(word) { continue }
+        if !hidden.contains(" $word") { return .No }
+        found = .Also
+    }
+    found
+}
+
+/// The palette's lines for what has been typed: the lines that show those words, then the ones
+/// found by their hidden words, and in each what can be run now first.
 pub fn commands(s: State) -> Vec<Command> {
     let here = context(s)
     let now: Vec<Command> = []
+    let also: Vec<Command> = []
     let here_name = place(s)
     for a in here {
         // With several accounts, each has its own "Sign out of".
@@ -135,15 +151,26 @@ pub fn commands(s: State) -> Vec<Command> {
         // Lines that name an account have the whole width for it.
         let named = a.msg is .SignOutOf(_) | .SignInAgain(_)
         let c = Command { msg: a.msg.clone(), title: title(a), keys: if named { "" } else { keys_text(a) }, place: if named { "" } else { here_name.clone() }, can: true }
-        if matches(c, s.query) { now.push(c) }
+        match matches(c, a.also, s.query) {
+            .Shown => now.push(c)
+            .Also => also.push(c)
+            .No => {}
+        }
     }
+    let later: Vec<Command> = []
     let seen: Vec<Msg> = []
     for l in catalog(s.live) {
         if l.action.msg == .Palette || find(here, l.action.msg).is_some() || seen.contains(l.action.msg) { continue }
         seen.push(l.action.msg.clone())
         let c = Command { msg: l.action.msg.clone(), title: title(l.action), keys: keys_text(l.action), place: l.place.clone(), can: false }
-        if matches(c, s.query) { now.push(c) }
+        match matches(c, l.action.also, s.query) {
+            .Shown => now.push(c)
+            .Also => later.push(c)
+            .No => {}
+        }
     }
+    for c in also { now.push(c.clone()) }
+    for c in later { now.push(c.clone()) }
     now
 }
 
