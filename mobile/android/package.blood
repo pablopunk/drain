@@ -1,6 +1,6 @@
 Package {
     name: "drain"
-    version: "0.0.5"
+    version: "0.0.7"
     entry: "drain.mobile"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
@@ -16,7 +16,7 @@ Package {
             "blood_android_register_view",
             "JNI_OnLoad",
             "drain_jni_init",
-            "drain_jni_call",
+            "drain_android_*",
         ]
         common: Link {
             c_sources: [

@@ -1,0 +1,27 @@
+/// A job on Android is a request the app carries out itself: see `http.blood` and `secrets.blood`,
+/// and the desktop's `job.blood`.
+namespace drain.job
+
+pub linear struct Job {
+    priv id: str
+}
+
+/// What a finished one left behind.
+pub struct Done {
+    /// The exit status, in `curl`'s codes for an HTTP request.
+    pub code: u8
+    pub out: str = ""
+}
+
+pub fn native(id: str) -> Job { Job { id: id.clone() } }
+
+pub fn Job.poll(mut j: Job) -> Option<Done> needs { std.sys.Process } {
+    let r = drain.android.ask("poll", [j.id.clone()])
+    if r.code < 0 { return .None }
+    .Some(Done { code: r.code.to_u8(), out: r.out.clone() })
+}
+
+pub fn Job.kill(move j: Job) needs { std.sys.Process } {
+    let Job { id } = move j
+    let _ = drain.android.ask("drop", [id])
+}

@@ -112,6 +112,8 @@ struct App {
     reduce_motion: bool = false
     /// UIKit scrolls the list and draws everything around it (iOS).
     native: bool = false
+    /// Android, which is `native` too but keeps drain's own colors and highlights in Java.
+    android: bool = false
     /// Where the list's first row is, and the part of the screen the bars leave it, in points.
     origin: f32 = 0.0
     vis_top: f32 = 0.0

@@ -71,6 +71,7 @@ priv fn take_over(mut a: App, mut hubs: Vec<drain.accounts.Hub>, mut nets: Vec<d
             next.reduce_motion = a.reduce_motion
             next.can_scan = a.can_scan
             next.native = a.native
+            next.android = a.android
             next.origin = a.origin
             next.vis_top = a.vis_top
             next.vis_bottom = a.vis_bottom

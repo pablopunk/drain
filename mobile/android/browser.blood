@@ -1,0 +1,62 @@
+/// The browser seam on Android: Custom Tabs for addresses, the system's viewer for files, and
+/// Google's sign-in in a Custom Tab whose redirect comes back on a loopback port, as the
+/// desktop's does. That takes a desktop OAuth client (`google-client.json` in the app's files, or
+/// one built in).
+namespace drain.browser
+
+pub fn open(target: str) -> bool needs { std.sys.Process } {
+    drain.android.ask("open", [target.clone()]).code == 0
+}
+
+pub fn open_with(opener: str, target: str) -> bool needs { std.sys.Process } {
+    let _ = opener
+    open(target)
+}
+
+pub fn client(file: Option<str>) -> Option<drain.oauth.App> {
+    drain.oauth.choose_client(file, drain.builtin.CLIENT_ID, drain.builtin.CLIENT_SECRET)
+}
+
+/// Sign-ins moved from the desktop keep the desktop's client.
+pub const KEEPS_CLIENTS: bool = true
+
+pub struct Redirect {
+    loopback: drain.signin.Listener
+}
+
+pub fn Redirect.new() -> Redirect { Redirect { loopback: drain.signin.Listener.new() } }
+
+pub fn Redirect.active(r: Redirect) -> bool { r.loopback.active() }
+
+pub fn Redirect.open(mut r: Redirect, app: drain.oauth.App) -> Option<str> needs { std.sys.Net } {
+    let _ = app
+    let .Some(port) = r.loopback.open() else { return .None }
+    .Some(drain.oauth.redirect_uri(port))
+}
+
+pub fn Redirect.show(mut r: Redirect, url: str) -> bool needs { std.sys.Process } {
+    let _ = r
+    drain.android.ask("auth", [url.clone()]).code == 0
+}
+
+pub fn Redirect.take(mut r: Redirect, state: str) -> Option<drain.oauth.Callback> needs { std.sys.Net, std.sys.Clock } {
+    loop {
+        match move r.loopback.request() {
+            .None => return .None
+            .Some(request) => {
+                let q = request
+                let found = drain.oauth.parse_callback(q.head, state)
+                q.answer(drain.oauth.page(found is .Code(_)))
+                if !(found is .Other) { return .Some(found) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn Redirect.stop(mut r: Redirect) needs { std.sys.Net } { r.loopback.stop() }
+
+pub fn Redirect.close(move r: Redirect) needs { std.sys.Net } {
+    let Redirect { loopback } = move r
+    loopback.close()
+}

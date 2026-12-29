@@ -1,18 +1,8 @@
-/// drain on Android, a proof of concept: a `ui.android.Surface` inside Java's `BloodView`. The
-/// screens and the loop are `mobile/shared`; the mail is drain's own modules, copied into the build
-/// by `build.sh` as they are. The web view, menus and remote images are not done here yet.
-/// The programs they run (`curl`, `secret-tool`, `xdg-open`) are Java's: see `jni/shim.c`.
+/// drain on Android: a `ui.android.Surface` inside Java's `BloodView`, which draws only the mail
+/// rows. The screens are `mobile/shared`, what Java draws around them is told by `chrome.blood`
+/// (iOS's, as it is), the mail is drain's own modules, copied into the build by `build.sh`, and
+/// the seams (HTTP, secrets, browser, jobs) are the files beside this one.
 namespace drain.mobile
-
-/// Codes the app sends to `MainActivity.fromBlood` are `loop.blood`'s; it takes `OUT_LOG` only.
-priv extern service Java {
-    fn init(vm: u64) = "drain_jni_init";
-    fn call(code: i32, data: [u8]) = "drain_jni_call";
-}
-
-priv extern service Bridge {
-    fn register(vm: u64) -> i32 = "blood_android_register_view";
-}
 
 struct Host {
     surface: ui.android.Surface<drain.Msg>
@@ -20,6 +10,81 @@ struct Host {
     hub: Vec<drain.accounts.Hub>
     net: Vec<drain.ai.Net>
 }
+
+/// `jni/drain_jni.c`, which calls `Platform.java`.
+pub shareable extern service Native {
+    fn init(vm: u64) = "drain_jni_init";
+    fn request(op: [u8], args: [u8]) -> u64 = "drain_android_request";
+    fn poll(id: u64) -> i32 = "drain_android_poll";
+    fn len(id: u64) -> u64 = "drain_android_len";
+    fn take(id: u64, mut out: [u8]) = "drain_android_take";
+    fn drop_job(id: u64) = "drain_android_drop";
+    fn call(code: i32, data: [u8]) = "drain_android_call";
+    fn flag(name: [u8]) -> i32 = "drain_android_flag";
+}
+
+priv fn reply(code: i32, out: str) -> std.sys.Output {
+    let status: std.sys.Exit = if code < 0 { .Unknown } else { .Code { code: code.to_u8() } }
+    std.sys.Output { status, stdout: out.clone(), stderr: "" }
+}
+
+/// Carries out what the seams ask (`drain.android.ask`). Nothing is spawned: the only programs the
+/// desktop's code still names are a `chmod` of what it writes, which the app's container makes
+/// needless.
+layer AndroidProcess: std.sys.Process needs { Native } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if !cmd.program.starts_with("drain-android:") { return reply(127, "") }
+        let op = cmd.program[14..]
+        if op == "poll" || op == "drop" {
+            let id = std.num.parse_u64(cmd.args[0]) ?? 0
+            if op == "drop" {
+                Native.drop_job(id)
+                return reply(0, "")
+            }
+            let code = Native.poll(id)
+            if code < 0 { return reply(code, "") }
+            let got: Vec<u8> = []
+            for _ in 0..Native.len(id) { got.push(0) }
+            Native.take(id, mut got)
+            return reply(code, std.text.from_utf8_slice(got.view_of()) ?? "")
+        }
+        // Arguments travel apart by a byte no address or token holds.
+        let args: str = ""
+        for i in 0..cmd.args.len() {
+            if i > 0 { args.push("\u{1f}") }
+            args.push(cmd.args[i])
+        }
+        let id = Native.request(std.bytes.of_str(op.clone()), std.bytes.of_str(args))
+        // These answer at once; the others give the id to poll.
+        if op == "open" || op == "auth" {
+            let code = Native.poll(id)
+            let got: Vec<u8> = []
+            for _ in 0..Native.len(id) { got.push(0) }
+            Native.take(id, mut got)
+            Native.drop_job(id)
+            return reply(code, std.text.from_utf8_slice(got.view_of()) ?? "")
+        }
+        reply(0, "$id")
+    }
+
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+        let _ = pid
+        let _ = sig
+    }
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) { let _ = code }
+}
+
+priv extern service Bridge {
+    fn register(vm: u64) -> i32 = "blood_android_register_view";
+}
+
+/// What `BloodView.postEvent` sends: `a` is `loop.blood`'s event.
+const EV_POSTED: u32 = 265
+
+// The screens' hooks
 
 priv fn platform_cancel(mut w: ui.Scene<drain.Msg>) { ui.android.cancel(mut w) }
 priv fn platform_route(mut w: ui.Scene<drain.Msg>, mut a: App, ev: ui.engine.HostEvent) { ui.android.route(mut w, mut a, ev) }
@@ -33,36 +98,47 @@ fn close_host(move h: Host) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
 // Exports: the `AndroidApp.h` contract. BloodView calls them all on its own render thread.
 
 @export("JNI_OnLoad")
-pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge, Java } {
+pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge, Native } {
     let _ = reserved
-    Java.init(vm)
+    Native.init(vm)
     Bridge.register(vm)
 }
 
 @export("blood_android_open")
 pub fn open_app(snapshot: [u8]) -> u64 {
     let _ = snapshot
-    provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live } {
+    provide { Native } {
+    provide { AndroidProcess, std.sys.Net.Live, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live } {
         let roots = drain.paths.roots()
         let net = Vec.new_linear<drain.ai.Net>()
         net.push_linear(drain.ai.Net.system(roots.home))
-        let app = open_state(false, mut net[0])
+        let sample = Native.flag(std.bytes.of_str("--fake")) == 1
+        let app = open_state(sample, mut net[0])
+        app.native = true
+        app.android = true
+        app.s.pal = colors(app, false)
+        app.autosign = Native.flag(std.bytes.of_str("--signin")) == 1
+        app.can_scan = true
         let hub = Vec.new_linear<drain.accounts.Hub>()
         hub.push_linear(drain.accounts.Hub.new(roots.home, roots.config))
-        match std.hot.try_box_new(Host { surface: ui.android.Surface.new<drain.Msg>(4096, .Dark), app, hub, net }) {
+        let host = Host { surface: ui.android.Surface.new<drain.Msg>(4096, .Dark), app, hub, net }
+        match std.hot.try_box_new(move host) {
             .Ok(handle) => handle
             .Err(back) => { close_host(move back); 0 }
         }
+    }
     }
 }
 
 @export("blood_android_close")
 pub fn close_app(handle: u64) -> bool {
-    provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.SystemFs } {
+    provide { Native } {
+    provide { AndroidProcess, std.sys.Net.Live, std.sys.SystemFs } {
         match move std.hot.try_box_into_inner<Host>(handle) {
             .Some(host) => { close_host(move host); true }
             .None => false
         }
+    }
     }
 }
 
@@ -75,45 +151,63 @@ pub fn snapshot_app(handle: u64, mut out: [u8]) -> u64 {
 
 @export("blood_android_event")
 pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 {
-    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
-    provide { std.sys.SystemProcess, std.sys.Net.Live, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live, ui.WindowHost, Java } {
+    let posted = kind == EV_POSTED
+    let ev = ui.engine.HostEvent { kind: if posted { a.to_u32() } else { kind }, mods, a, b, t_ns: now_ns }
+    let typed = std.text.from_utf8_slice(text) ?? ""
+    provide { Native } {
+    provide { AndroidProcess, std.sys.Net.Live, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live, ui.WindowHost } {
         std.hot.with_box_mut<Host, u32>(handle) { mut h =>
             h.app.reduce_motion = reduce_motion
-            let flags = handle_one(mut h, handle, ev, text)
-            for (code, data) in std.mem.take(mut h.app.out) { Java.call(code, std.bytes.of_str(data)) }
+            let flags = handle_one(mut h, handle, ev, typed)
+            for (code, data) in std.mem.take(mut h.app.out) { Native.call(code, std.bytes.of_str(data)) }
             flags
         }
     }
+    }
 }
 
-priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, text: [u8]) -> u32 needs { ui.WindowHost, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, typed: str) -> u32 needs { ui.WindowHost, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, Native } {
     let searching = h.app.s.search.active && h.app.s.search.editing
-    if ev.kind == ui.android.EV_EDGES {
-        if ui.android.Edges.decode(text) is .Some(edges) {
-            let e = edges.combined()
-            h.app.insets = Insets { left: e.left, top: e.top, right: e.right, bottom: e.bottom }
-            h.surface.inner.window.invalidate()
-        }
+    h.app.now = ev.t_ns
+    if ev.kind == IN_ACTION {
+        let cmds = ui.Cmds.new<drain.Msg>()
+        act(mut h.app, typed, mut cmds)
+        h.surface.inner.window.invalidate()
+    } else if ev.kind >= 1000 {
+        native(mut h.app, ev.kind, typed)
+        h.surface.inner.window.invalidate()
     } else if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
         // The keyboard's field holds the whole text, and the search field is the only one.
-        if searching { core(mut h.app, .SearchInput(std.text.from_utf8_slice(text) ?? "")) }
+        if searching { core(mut h.app, .SearchInput(typed.clone())) }
         h.surface.inner.window.invalidate()
     } else if ev.kind == ui.engine.EV_KEY && ev.a == 13 && searching {
         core(mut h.app, .SearchSubmit)
         h.surface.inner.window.input(mut h.app, .Focus { id: ui.Id.none() })
         h.surface.inner.window.invalidate()
-    } else {
+    } else if ev.kind != ui.android.EV_EDGES {
+        // Java keeps the rows clear of the system's bars.
         route(mut h.app, mut h.surface.inner.window, ev)
     }
-    h.app.scrolled = h.surface.inner.window.scroll_of(list_id())
+    h.app.scrolled = h.app.vis_top - h.app.origin
     h.app.s.list_h = std.f32.max(list_bottom(h.app) - list_top(h.app), 0.0)
+    take_over(mut h.app, mut h.hub, mut h.net)
+    // More of a search comes as its end is reached.
+    if h.app.s.search.active && !h.app.s.search.loading && !h.app.s.search.next_page.is_empty()
+        && h.app.scrolled + h.app.s.list_h >= (h.app.s.search.mails.len().to_f32() - 2.0) * row_h(h.app) {
+        core(mut h.app, .SearchMore)
+    }
     if step(mut h.app, mut h.hub[0], mut h.net[0]) || ev.kind == ui.engine.EV_SCROLL { h.surface.inner.window.invalidate() }
+    show_page(mut h.app)
+    let shown_now = chrome(h.app)
+    if shown_now != h.app.chrome {
+        h.app.chrome = shown_now.clone()
+        h.app.out.push((OUT_CHROME, shown_now))
+    }
     if ev.kind == ui.engine.EV_TICK { h.surface.frame(h.app, handle) }
     let editing = h.app.s.search.active && h.app.s.search.editing && h.surface.inner.window.focused() == drain.search_field()
     let flags = h.surface.requests(if editing { 512 } else { 0 }, false)
+    // A frame is owed for what this event changed.
     if ev.kind != ui.engine.EV_TICK || working(h.app, h.hub[0], h.net[0]) { flags = flags | ui.android.REQ_WANTS_FRAME }
     if wants_drag(h.app) { flags = flags | ui.android.REQ_DRAGGING }
-    // Back closes what is open; on the list, Android takes it and leaves the app.
-    if reading(h.app.s) || h.app.s.help || h.app.s.search.active || selected_count(h.app.s) > 0 { flags = flags | ui.android.REQ_BACK }
     flags
 }

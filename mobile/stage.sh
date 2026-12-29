@@ -17,5 +17,7 @@ for f in "$repo"/*.blood; do
 done
 cp "$here/$platform"/*.blood "$pkg/"
 cp "$here"/shared/*.blood "$pkg/shared/"
+# What the bars and screens around the list show is the same on both phones.
+[ "$platform" = ios ] || cp "$here/ios/chrome.blood" "$pkg/"
 # The lock pins the same Blood packages as the desktop's.
 cp "$repo/package.lock" "$pkg/"

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="accent">#ff5965</color>
+    <color name="on_accent">#141414</color>
+    <color name="accent_soft">#5c1a22</color>
+    <color name="on_accent_soft">#ffdadc</color>
+    <color name="bg">#141414</color>
+    <color name="surface_low">#1a1a1a</color>
+    <color name="surface">#1f1f1f</color>
+    <color name="surface_high">#2a2a2a</color>
+    <color name="text">#e8e6e3</color>
+    <color name="muted">#9d9a96</color>
+    <color name="outline">#8a8784</color>
+    <color name="outline_soft">#3a3936</color>
+    <color name="inverse">#e8e6e3</color>
+    <color name="on_inverse">#1f1f1f</color>
+    <color name="accent_inverse">#b3202f</color>
+    <bool name="light">false</bool>
+</resources>

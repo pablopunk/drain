@@ -46,7 +46,7 @@ priv fn palette(light: bool) -> drain.theme.Palette {
 /// The mockups' colors, or iOS's system ones where UIKit draws the bars around the list.
 priv fn colors(a: App, light: bool) -> drain.theme.Palette {
     let p = palette(light)
-    if !a.native { return p }
+    if !a.native || a.android { return p }
     p.bg = ui.Color.from_rgb(if light { 0xffffff } else { 0x000000 }, 1.0)
     p.surface = ui.Color.from_rgb(if light { 0xf2f2f7 } else { 0x1c1c1e }, 1.0)
     p.text = ui.Color.from_rgb(if light { 0x000000 } else { 0xffffff }, 1.0)
@@ -360,7 +360,7 @@ priv fn row(a: App, at: u64, i: u64, picking: bool, whose: str, mut v: ui.View<d
     let m = mail_at(s, i)
     let bg = if m.selected { ui.Color.over_srgb(p.bg, p.accent, 0.14) } else { p.bg }
     // On iPhone the highlight waits, as the system's does, so that a flick doesn't flash a row.
-    let lit = if a.native { highlight(a, at, m.id) } else { 0.0 }
+    let lit = if a.native && !a.android { highlight(a, at, m.id) } else { 0.0 }
     if lit > 0.0 { bg = ui.Color.over_srgb(bg, p.text, 0.14 * lit) }
     let st = v.style(ui.Style { bg: .Some(bg), pressed_bg: .Some(if a.native { bg } else { ui.Color.over_srgb(p.bg, p.text, 0.08) }) })
     let off: f32 = 0.0
