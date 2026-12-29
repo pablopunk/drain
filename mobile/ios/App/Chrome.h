@@ -26,6 +26,8 @@ void DrainHaptic(NSString *kind);
 void DrainAct(NSString *name);
 void DrainActOn(NSString *name, NSString *argument);
 UIColor *DrainAccent(void);
+/// What was tapped, which the menu that asks about it points at.
+void DrainTapped(UIView *view, CGRect at);
 
 /// The open mail's screen. Its body is where the web view goes.
 @interface DrainReader : UIViewController

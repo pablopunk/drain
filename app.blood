@@ -57,8 +57,6 @@ pub enum Msg {
     TextDown(drain.text.Pointer, u32), TextExtend(drain.text.Pointer), TextTo(drain.text.Pointer)
     TextUp(Option<u64>), TextOver(bool)
     Copy, SelectText
-    /// The phones' switch for motion.
-    ToggleMotion
     AttachmentNext, AttachmentAt(u64), AttachmentOpen, AttachmentSave
     Ai(drain.ai.Msg)
     SignIn, CancelSignIn, SignOut, TrySample, LeaveSample, Reload, RefreshInbox, RetrySave
@@ -912,10 +910,6 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg == .Restart {
         s.alert = ""
         drain.update.ask_restart(mut s.update)
-        return
-    }
-    if msg == .ToggleMotion {
-        s.anim.on = !s.anim.on
         return
     }
     if msg == .RetrySave {

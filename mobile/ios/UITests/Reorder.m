@@ -47,6 +47,36 @@
         writeToFile:[dir stringByAppendingPathComponent:[name stringByAppendingString:@".png"]] atomically:YES];
 }
 
+/// Whether anything can be read on `e`: its middle is not all one color.
+- (BOOL)readable:(XCUIElement *)e {
+    CGImageRef image = e.screenshot.image.CGImage;
+    size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    NSMutableData *gray = [NSMutableData dataWithLength:w * h];
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceGray();
+    CGContextRef to = CGBitmapContextCreate(gray.mutableBytes, w, h, 8, w, space, (CGBitmapInfo)kCGImageAlphaNone);
+    CGContextDrawImage(to, CGRectMake(0, 0, w, h), image);
+    CGContextRelease(to);
+    CGColorSpaceRelease(space);
+    const uint8_t *at = gray.bytes;
+    uint8_t least = 255, most = 0;
+    for (size_t y = h / 3; y < h * 2 / 3; y++)
+        for (size_t x = w / 4; x < w * 3 / 4; x++) {
+            least = MIN(least, at[y * w + x]);
+            most = MAX(most, at[y * w + x]);
+        }
+    return most - least > 80;
+}
+
+- (void)testHoldingATabLeavesTheSelectedOneReadable {
+    [self launch:@"--tabs5"];
+    XCTAssert([self readable:[self tab:@"All"]]);
+    [[self tab:@"Work"] pressForDuration:1];
+    [NSThread sleepForTimeInterval:1];
+    [self shot:@"44-reorder-held"];
+    XCTAssert([self tab:@"All"].isSelected);
+    XCTAssert([self readable:[self tab:@"All"]], @"the pill covers the selected tab's name");
+}
+
 - (void)testDragATab {
     [self launch:@"--tabs5"];
     [[self tab:@"Travel"] tap];

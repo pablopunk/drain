@@ -101,6 +101,27 @@ static UIViewController *top(void) {
     return at;
 }
 
+static __weak UIView *tapped;
+static CGRect tappedAt;
+
+void DrainTapped(UIView *view, CGRect at) {
+    tapped = view;
+    tappedAt = at;
+}
+
+/// Shows a menu pointing at what was tapped, or at the screen's foot when that is gone.
+static void present(UIAlertController *menu) {
+    UIView *over = top().view;
+    BOOL there = tapped.window && [tapped isDescendantOfView:over];
+    UIPopoverPresentationController *from = menu.popoverPresentationController;
+    from.sourceView = there ? tapped : over;
+    from.sourceRect = there ? tappedAt : CGRectMake(CGRectGetMidX(over.bounds), CGRectGetMaxY(over.bounds) - 80, 1, 1);
+    // Over or under it, never beside.
+    from.permittedArrowDirections = UIPopoverArrowDirectionUp | UIPopoverArrowDirectionDown;
+    tapped = nil;
+    [top() presentViewController:menu animated:YES completion:nil];
+}
+
 // ---- requests ----
 
 @interface DrainJob : NSObject
@@ -379,7 +400,7 @@ static WKContentWorld *world(void) {
     [ask addAction:[UIAlertAction actionWithTitle:@"Open link" style:UIAlertActionStyleDefault
                                           handler:^(UIAlertAction *a) { openTarget(url.absoluteString); }]];
     [ask addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [top() presentViewController:ask animated:YES completion:nil];
+    present(ask);
 }
 
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
@@ -418,6 +439,12 @@ static WKContentWorld *world(void) {
     tell(InReaderSwipe, swipe.direction == UISwipeGestureRecognizerDirectionLeft ? @"next" : @"archive");
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)one shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+/// Every touch passes here on its way to the swipes: a link's menu points at where it was.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)swipe shouldReceiveTouch:(UITouch *)touch {
+    CGPoint at = [touch locationInView:swipe.view];
+    DrainTapped(swipe.view, CGRectMake(at.x - 1, at.y - 12, 2, 24));
     return YES;
 }
 @end
@@ -687,10 +714,7 @@ static void sheet(NSDictionary *ask) {
         // What was scanned is forgotten.
         if ([ident isEqualToString:@"transfer"]) tell(InSheet, @"transfer\n999");
     }]];
-    // Where it grows from, on the systems that anchor it.
-    menu.popoverPresentationController.sourceView = top().view;
-    menu.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(top().view.bounds), CGRectGetMaxY(top().view.bounds) - 80, 1, 1);
-    [top() presentViewController:menu animated:YES completion:nil];
+    present(menu);
 }
 
 static void prompt(NSDictionary *ask) {

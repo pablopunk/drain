@@ -126,7 +126,11 @@
     [table deselectRowAtIndexPath:at animated:YES];
     NSDictionary *line = [self line:at];
     NSString *kind = line[@"kind"];
-    if (![kind isEqualToString:@"on"] && ![kind isEqualToString:@"off"]) DrainAct(line[@"act"]);
+    if (![kind isEqualToString:@"on"] && ![kind isEqualToString:@"off"]) {
+        // The table and not the cell, which a reload replaces.
+        DrainTapped(table, [table rectForRowAtIndexPath:at]);
+        DrainAct(line[@"act"]);
+    }
 }
 
 @end

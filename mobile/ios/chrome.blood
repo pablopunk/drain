@@ -122,7 +122,6 @@ priv fn groups(a: App) -> Vec<Group> {
         Group { title: "Accounts", lines: who }
         Group { title: "AI categories", lines: ai, note: s.ai.error.clone() }
         Group { title: "Reading", lines: [
-            Line { label: "Motion", act: "motion", kind: if s.anim.on { "on" } else { "off" } }
             Line { label: "Mail's own colors", act: "colors", kind: if s.html_original { "on" } else { "off" } }
         ] }
     ]
@@ -257,7 +256,6 @@ priv fn act(mut a: App, text: str, mut cmds: ui.Cmds<drain.Msg>) {
         // The category's place, then the place it was dropped at.
         "move_category" => .Ai(.Move(n, std.num.parse_u64(if lines.len() > 2 { lines[2].clone() } else { "" }) ?? n))
         "add_category" => .Ai(.Add)
-        "motion" => .ToggleMotion
         "colors" => .OpenHtml
         _ => { return }
     }

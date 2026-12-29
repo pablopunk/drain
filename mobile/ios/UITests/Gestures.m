@@ -236,13 +236,28 @@
     [self shot:@"11-search"];
 }
 
+/// A row's menu is right over or under the row, and not at the screen's foot.
+- (void)testASettingsMenuPointsAtItsRow {
+    app.launchArguments = @[ @"--fake", @"--tabs5" ];
+    [app launch];
+    [self waitFor:@"Ada Moreno"];
+    [app.buttons[@"Settings"] tap];
+    XCUIElement *row = [app.tables.cells containingPredicate:[NSPredicate predicateWithFormat:@"label BEGINSWITH 'Receipts'"]].firstMatch;
+    XCTAssert([row waitForExistenceWithTimeout:5]);
+    CGRect at = row.frame;
+    [row tap];
+    XCUIElement *change = app.buttons[@"Change"], *remove = app.buttons[@"Remove"];
+    XCTAssert([remove waitForExistenceWithTimeout:5]);
+    [self shot:@"19-settings-menu"];
+    CGFloat over = CGRectGetMinY(at) - CGRectGetMaxY(remove.frame), under = CGRectGetMinY(change.frame) - CGRectGetMaxY(at);
+    XCTAssert((over >= 0 && over < 60) || (under >= 0 && under < 120), @"over %f, under %f", over, under);
+}
+
 - (void)testSettings {
     [self tapLabel:@"Settings"];
     [self waitFor:@"Mail's own colors"];
     [self shot:@"12-settings"];
-    [app.switches[@"Motion"] tap];
-    [self shot:@"13-settings-off"];
-    [app.switches[@"Motion"] tap];
+    XCTAssertFalse(app.switches[@"Motion"].exists);
     [[app.navigationBars.buttons elementBoundByIndex:0] tap];
     [self waitFor:@"Ada Moreno"];
 }

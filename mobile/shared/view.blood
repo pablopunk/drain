@@ -702,7 +702,6 @@ priv fn settings(a: App, mut v: ui.View<drain.Msg>) {
             }
         }
         section(s, "reading", "READING", mut v)
-        item(s, a, "motion", "Motion", if s.anim.on { "on" } else { "off" }, false, .ToggleMotion, mut v)
         item(s, a, "colors", "Mail's own colors", if s.html_original { "on" } else { "off" }, false, .OpenHtml, mut v)
     }
 }

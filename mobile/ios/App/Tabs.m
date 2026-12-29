@@ -131,7 +131,8 @@ static const CGFloat Edge = 56;
             // The held tab is a pill of its own over the rest; the selected one has the thumb.
             if (self.from != self.selected) self.held.backgroundColor = self.thumb.backgroundColor;
             self.held.layer.cornerRadius = self.held.bounds.size.height / 2;
-            [self bringSubviewToFront:self.thumb];
+            // Over the rest only along with its own tab: it would hide the selected one's name.
+            if (self.from == self.selected) [self bringSubviewToFront:self.thumb];
             [self bringSubviewToFront:self.held];
             [self.lift impactOccurred];
             [self settle:^{ self.held.transform = CGAffineTransformMakeScale(1.08, 1.08); }];
@@ -196,6 +197,7 @@ static const CGFloat Edge = 56;
     self.held = nil;
     self.scrollEnabled = YES;
     button.backgroundColor = nil;
+    [self insertSubview:self.thumb aboveSubview:self.track];
     if (to != from) {
         self.later = nil;
         [self drop:from at:to];

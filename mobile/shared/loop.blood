@@ -156,7 +156,7 @@ struct App {
     page_h: f32 = 0.0
     /// The mail whose images are being fetched.
     fetching: str = ""
-    /// Motion or colors changed: the loop writes them down.
+    /// The mail's colors changed: the loop writes it down.
     prefs_dirty: bool = false
     /// Press "Sign in with Google" once the screen is up, for a launch nothing can tap.
     autosign: bool = false
@@ -254,10 +254,6 @@ priv fn tapped(mut a: App, move msg: drain.Msg, mut cmds: ui.Cmds<drain.Msg>) {
         .AttachmentAt(i) => {
             core(mut a, .AttachmentAt(i))
             core(mut a, .AttachmentOpen)
-        }
-        .ToggleMotion => {
-            core(mut a, .ToggleMotion)
-            a.prefs_dirty = true
         }
         .OpenHtml => {
             core(mut a, .OpenHtml)
@@ -418,7 +414,7 @@ priv fn show_page(mut a: App) {
 }
 
 priv fn save_prefs(a: App) needs { std.sys.Fs, std.sys.Process } {
-    let text = "${if a.s.anim.on { "" } else { "still\n" }}${if a.s.html_original { "original\n" } else { "" }}"
+    let text = if a.s.html_original { "original\n" } else { "" }
     let _ = (try drain.cache.save(a.prefs, text)).is_ok()
 }
 
@@ -435,7 +431,7 @@ priv fn open_state(sample: bool, mut net: drain.ai.Net) -> App needs { std.sys.F
         prefs: std.path.join(if roots.config.is_empty() { std.path.join(roots.home, ".config") } else { roots.config.clone() }, "drain/phone")
     }
     let prefs = std.sys.Fs.read_text(a.prefs) ?? ""
-    a.s.anim.on = !prefs.contains("still")
+    a.s.anim.on = true
     a.s.html_original = prefs.contains("original")
     if sample {
         a.s.demo = true
