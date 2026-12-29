@@ -183,6 +183,20 @@
     [self gone:@"1 of"];
 }
 
+// A mail left open is read, without a word; marked unread by hand, it stays so.
+- (void)testOpenMailIsRead {
+    [self tapLabel:@"Ada Moreno"];
+    XCUIElement *read = app.toolbars.buttons[@"read"], *unread = app.toolbars.buttons[@"unread"];
+    XCTAssert([read waitForExistenceWithTimeout:5], @"opened as read");
+    XCTAssert([unread waitForExistenceWithTimeout:8], @"still unread");
+    XCTAssert(![self labelled:@"Changed 1"].exists, @"a toast");
+    [self shot:@"29-read-on-open"];
+    [unread tap];
+    XCTAssert([read waitForExistenceWithTimeout:3]);
+    [NSThread sleepForTimeInterval:4];
+    XCTAssert(read.exists, @"read again while still open");
+}
+
 // What the mail is about goes up with it, and the toolbar stays.
 - (void)testReaderHeaderScrolls {
     [self tapLabel:@"Ada Moreno"];

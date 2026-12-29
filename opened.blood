@@ -1,0 +1,69 @@
+namespace drain
+
+/// How long an unread mail stays open before it counts as read.
+pub const READ_AFTER_NS: u64 = 2_000_000_000
+/// The loop looks far more often than this while the clock runs, so a longer silence means drain
+/// was not in front: the clock starts over.
+const AWAY_NS: u64 = 1_500_000_000
+
+/// The mail that is open, and the clock that reads it.
+pub struct Opening {
+    pub mail: str = ""
+    /// Since when its content has been in front; `.None` while the clock is stopped.
+    pub since: Option<u64> = .None
+    seen: u64 = 0
+    /// Read, or marked by hand: nothing more happens until it is opened again.
+    pub done: bool = false
+}
+
+priv fn opened_mail(s: State) -> Option<drain.inbox.Mail> {
+    if s.search.active { return if s.search.reading { search_mail(s) } else { .None } }
+    if !s.reading { return .None }
+    if s.inbox.current() is .Some(m) { .Some(m.to_owned()) } else { .None }
+}
+
+/// Starts afresh when another mail is open than the last time.
+fn watch(mut s: State) -> Option<drain.inbox.Mail> {
+    let .Some(m) = opened_mail(s) else { s.opening = Opening {}; return .None }
+    let key = if m.gmail_id.is_empty() { "#${m.id}" } else { m.gmail_id.clone() }
+    if s.opening.mail != key { s.opening = Opening { mail: key } }
+    .Some(m)
+}
+
+/// Marks the open mail read once its content has been in front for `READ_AFTER_NS`. `front` is
+/// whether drain's window is focused, or the phone's app active. Call it on every turn of the
+/// loop. Returns whether the mail turned read.
+pub fn read_tick(mut s: State, front: bool, now: u64) -> bool {
+    let .Some(m) = watch(mut s) else { return false }
+    let silence = now.saturating_sub(s.opening.seen)
+    s.opening.seen = now
+    if !m.unread { s.opening.done = true }
+    if s.opening.done { s.opening.since = .None; return false }
+    // The sample inbox's mails have no more to them than the list holds.
+    let loaded = m.gmail_id.is_empty() || (s.reader_id == m.gmail_id && s.reader_message.is_some())
+    if !front || !loaded || s.help || s.palette || s.screen != .Inbox || s.ai.open() || s.moving.stage != .Off {
+        s.opening.since = .None
+        return false
+    }
+    let .Some(since) = s.opening.since else { s.opening.since = .Some(now); return false }
+    if silence > AWAY_NS { s.opening.since = .Some(now); return false }
+    if now - since < READ_AFTER_NS { return false }
+    s.opening.done = true
+    s.opening.since = .None
+    mark_opened(mut s, m)
+    s.cache_stale = true
+    true
+}
+
+/// Saved as any mark is, but with no toast and no step of undo.
+priv fn mark_opened(mut s: State, m: drain.inbox.Mail) {
+    if s.search.active {
+        read_result(mut s, m.id)
+    } else {
+        s.inbox.mark_read(m.id)
+        // Results of a search already made show it read as well.
+        for i in 0..s.search.mails.len() {
+            if !m.gmail_id.is_empty() && s.search.mails[i].gmail_id == m.gmail_id { s.search.mails[i].unread = false }
+        }
+    }
+}

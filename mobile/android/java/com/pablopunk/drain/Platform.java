@@ -31,7 +31,8 @@ final class Platform {
             OUT_FAVICONS = 15;
     static final int IN_APPEARANCE = 1001, IN_FOREGROUND = 1002, IN_SHEET = 1003, IN_READER_SWIPE = 1004,
             IN_REPORT = 1005, IN_IMAGES = 1006, IN_PROMPT = 1007, IN_SCANNED = 1009, IN_SCROLL = 1010,
-            IN_ACTION = 1011, IN_WAKE = 1012, IN_FAVICONS = 1013;
+            IN_ACTION = 1011, IN_WAKE = 1012, IN_FAVICONS = 1013,
+            IN_BACKGROUND = 1014;
 
     static final class Job {
         volatile int code = -1;

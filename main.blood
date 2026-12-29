@@ -528,11 +528,14 @@ pub fn main() -> u8 {
                     on(mut s, move m, mut c)
                 })
             }
+            // After the mail's content may have arrived, so its clock starts at once.
+            let focused = if r.window(ui.app.MAIN) is .Some(info) { info.focused } else { false }
+            if read_tick(mut state, focused, std.sys.Clock.now()) { r.invalidate_all() }
             // Wake often while Gmail work is under way (a request or a change to send counts),
             // and a little less often while AI requests or its sign-in are.
             let working = !offline && (gmail.busy() || !state.requests.is_empty() || (!state.demo && state.save_error.is_empty() && sendable(state) > 0))
             let spinning = drain.anim.spinning(state)
-            r.set_idle_wait_ms(if creeping || state.anim.theme_at != 0 { 16 } else if state.moving.stage == .Showing { 50 } else if !html_job.is_none() || !image_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() || state.update.checking || state.update.restart { 100 } else { 1000 })
+            r.set_idle_wait_ms(if creeping || state.anim.theme_at != 0 { 16 } else if state.moving.stage == .Showing { 50 } else if state.opening.since.is_some() { 80 } else if !html_job.is_none() || !image_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() || state.update.checking || state.update.restart { 100 } else { 1000 })
             let now = generation(home)
             if now != seen {
                 seen = now

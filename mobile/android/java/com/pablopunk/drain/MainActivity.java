@@ -195,6 +195,7 @@ public final class MainActivity extends AppCompatActivity {
     @Override protected void onPause() {
         super.onPause();
         resumed = false;
+        Platform.tell(Platform.IN_BACKGROUND, "");
     }
 
     @Override protected void onStop() {

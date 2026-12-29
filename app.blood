@@ -137,6 +137,7 @@ pub struct State {
     pub reader_id: str = ""
     pub reader_message: Option<drain.gmail.FullMessage> = .None
     pub reader_error: str = ""
+    pub opening: Opening = Opening {}
     pub html_original: bool = false
     pub html_image: ui.ImageId = ui.ImageId.none()
     pub html_height: f32 = 0.0
@@ -1281,7 +1282,7 @@ pub fn link_target(s: State) -> str {
 
 priv fn request_reader(mut s: State) {
     let reading = if s.search.active { s.search.reading } else { s.reading }
-    if !reading { close_hints(mut s); s.link_hover = .None; s.reader_id = ""; s.reader_message = .None; s.reader_error = ""; s.details = false; return }
+    if !reading { close_hints(mut s); s.link_hover = .None; s.reader_id = ""; s.reader_message = .None; s.reader_error = ""; s.details = false; s.opening = Opening {}; return }
     let current: Option<drain.inbox.Mail> = if s.search.active { search_mail(s) } else if s.inbox.current() is .Some(m) { .Some(m.to_owned()) } else { .None }
     if current is .Some(m) {
         if s.demo && m.id == 1 {
@@ -1433,6 +1434,8 @@ priv fn act(mut s: State, msg: Msg) {
         }
         .Read => {
             s.alert = ""
+            // Marked by hand, the open mail is left as it was put.
+            if s.reading { let _ = watch(mut s); s.opening.done = true }
             let n = if s.reading { s.inbox.toggle_read_current() } else { s.inbox.toggle_read() }
             if n > 0 { s.cache_stale = true }
             if n > 0 { s.note = "Changed ${count(n, "mail")}" }

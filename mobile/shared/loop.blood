@@ -47,6 +47,8 @@ const IN_SCROLL: u32 = 1010
 const IN_ACTION: u32 = 1011
 /// A site's favicon, or word that it has none, is in the cache.
 const IN_FAVICONS: u32 = 1013
+/// Android: the app is no longer in front. iOS sends nothing until it is again.
+const IN_BACKGROUND: u32 = 1014
 
 const REFRESH_NS: u64 = 120_000_000_000
 const TOAST_NS: u64 = 6_000_000_000
@@ -165,6 +167,7 @@ struct App {
     icon_sites: Vec<str> = []
     icon_mails: u64 = 0
     icon_look: bool = false
+    away: bool = false
     scan: drain.transfer.Collector = drain.transfer.Collector.new()
     moved: Option<drain.transfer.Bundle> = .None
     importing: bool = false
@@ -318,7 +321,11 @@ priv fn native(mut a: App, kind: u32, text: str) {
     let lines = text.split("\n")
     if kind == IN_APPEARANCE {
         a.s.pal = colors(a, text == "light")
+    } else if kind == IN_BACKGROUND {
+        a.away = true
     } else if kind == IN_FOREGROUND {
+        a.away = false
+        a.s.opening.since = .None
         if drain.refresh_inbox(mut a.s) { a.log("foreground sync") }
         // What couldn't be fetched without a network is asked for again.
         a.icon_sites = []
@@ -502,12 +509,13 @@ priv fn step(mut a: App, mut hub: drain.accounts.Hub, mut net: drain.ai.Net) -> 
         a.toast = ""
         changed = true
     }
+    if drain.read_tick(mut a.s, !a.away, now) { changed = true }
     if shift(mut a) { changed = true }
     changed
 }
 
 /// Whether there is work under way that should be watched closely.
 priv fn working(a: App, hub: drain.accounts.Hub, net: drain.ai.Net) -> bool {
-    a.press.is_some() || a.swipe.is_some() || net.busy() || shifting(a)
+    a.press.is_some() || a.swipe.is_some() || net.busy() || shifting(a) || a.s.opening.since.is_some()
         || (a.s.live && (hub.busy() || !a.s.requests.is_empty() || (a.s.save_error.is_empty() && !a.s.accounts.is_empty() && drain.sendable(a.s) > 0)))
 }

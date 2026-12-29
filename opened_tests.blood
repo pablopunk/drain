@@ -1,0 +1,139 @@
+namespace drain
+
+priv const S: u64 = 1_000_000_000
+
+priv fn letter(id: u64, unread: bool) -> drain.inbox.Mail {
+    drain.inbox.Mail { id, gmail_id: "m$id", from: "a", subject: "s", preview: "", when: "", unread }
+}
+
+priv fn full(id: str) -> drain.gmail.FullMessage {
+    drain.gmail.FullMessage { id: id.clone(), from: "a", to: "b", date: "", body: "hello", attachments: [] }
+}
+
+priv fn account() -> State {
+    State { inbox: drain.inbox.Inbox.new([letter(1, true), letter(2, true), letter(3, true)]), live: true }
+}
+
+priv fn turn(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, move msg, mut cmds)
+}
+
+/// Opens the mail under the cursor and hands it its content.
+priv fn open_loaded(mut s: State) {
+    turn(mut s, .Open)
+    load(mut s)
+}
+
+priv fn load(mut s: State) {
+    apply_event(mut s, .Message(full(s.reader_id)))
+}
+
+/// Looks every half second, as a running loop does, for `seconds` from `from`.
+priv fn idle(mut s: State, front: bool, from: u64, seconds: u64) -> u64 {
+    let now = from
+    for _ in 0..seconds * 2 {
+        let _ = read_tick(mut s, front, now)
+        now += S / 2
+    }
+    let _ = read_tick(mut s, front, now)
+    now
+}
+
+priv fn marks(mut s: State) -> Vec<drain.mail.Change> {
+    s.inbox.changes()
+}
+
+test "a mail open for two seconds is read, in the list and for Gmail" {
+    let s = account()
+    open_loaded(mut s)
+    assert !read_tick(mut s, true, S)
+    assert !read_tick(mut s, true, 2 * S)
+    assert s.inbox.mails[0].unread
+    assert read_tick(mut s, true, 3 * S)
+    assert !s.inbox.mails[0].unread && s.inbox.mails[1].unread
+    let sent = marks(mut s)
+    assert sent.len() == 1 && sent[0].action == .MarkRead && sent[0].ids.len() == 1 && sent[0].ids[0] == "m1"
+    let out = outgoing(mut s)
+    assert out.len() >= 1 && s.saving
+    assert s.note == "" && !s.inbox.can_undo() && s.reading && s.inbox.cursor == 0
+}
+
+test "moving on or closing early leaves it unread and starts the next one's clock" {
+    let s = account()
+    open_loaded(mut s)
+    let at = idle(mut s, true, S, 1)
+    turn(mut s, .Down)
+    load(mut s)
+    let _ = idle(mut s, true, at + S / 2, 1)
+    assert s.inbox.mails[0].unread && s.inbox.mails[1].unread
+    turn(mut s, .Close)
+    let _ = idle(mut s, true, at + 2 * S, 5)
+    assert s.inbox.mails[1].unread && marks(mut s).is_empty()
+    open_loaded(mut s)
+    let _ = idle(mut s, true, at + 10 * S, 1)
+    assert s.inbox.mails[1].unread
+}
+
+test "the clock waits for the content, and for drain to be in front" {
+    let s = account()
+    turn(mut s, .Open)
+    let at = idle(mut s, true, S, 5)
+    assert s.inbox.mails[0].unread
+    load(mut s)
+    at = idle(mut s, false, at, 5)
+    assert s.inbox.mails[0].unread
+    at = idle(mut s, true, at + S / 2, 1)
+    at = idle(mut s, false, at + S / 2, 1)
+    at = idle(mut s, true, at + S / 2, 1)
+    assert s.inbox.mails[0].unread
+    // A silence, as while the app is suspended, starts it over.
+    assert !read_tick(mut s, true, at + 60 * S)
+    let _ = idle(mut s, true, at + 60 * S + S / 2, 2)
+    assert !s.inbox.mails[0].unread
+}
+
+test "reading a mail keeps undo for the archive before it" {
+    let s = account()
+    turn(mut s, .Archive)
+    open_loaded(mut s)
+    let _ = idle(mut s, true, S, 3)
+    assert !s.inbox.mails[0].unread
+    turn(mut s, .Undo)
+    assert s.inbox.mails.len() == 3 && s.inbox.mails[0].gmail_id == "m1"
+    assert s.inbox.mails[0].unread && !s.inbox.mails[1].unread
+}
+
+test "marked unread by hand, it stays unread until opened again" {
+    let s = account()
+    open_loaded(mut s)
+    let at = idle(mut s, true, S, 3)
+    turn(mut s, .Read)
+    at = idle(mut s, true, at + S / 2, 5)
+    assert s.inbox.mails[0].unread
+    turn(mut s, .Close)
+    open_loaded(mut s)
+    let _ = idle(mut s, true, at + S, 3)
+    assert !s.inbox.mails[0].unread
+}
+
+test "a mail already read, then marked unread, is left that way" {
+    let s = State { inbox: drain.inbox.Inbox.new([letter(1, false)]), live: true }
+    open_loaded(mut s)
+    let _ = read_tick(mut s, true, S)
+    turn(mut s, .Read)
+    let _ = idle(mut s, true, 2 * S, 5)
+    assert s.inbox.mails[0].unread
+}
+
+test "a search result is read where it is shown, and stays in a search for unread mail" {
+    let s = account()
+    s.search = Search { active: true, reading: true, query: "is:unread", mails: [letter(1, true), letter(2, true)] }
+    s.reader_id = "m1"
+    s.reader_message = .Some(full("m1"))
+    let _ = idle(mut s, true, S, 3)
+    assert !s.search.mails[0].unread && s.search.mails[1].unread && s.search.mails.len() == 2
+    assert !s.inbox.mails[0].unread && !s.inbox.can_undo() && s.search.history.is_empty()
+    let sent = marks(mut s)
+    assert sent.len() == 1 && sent[0].action == .MarkRead && sent[0].ids[0] == "m1"
+}

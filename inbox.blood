@@ -310,6 +310,19 @@ priv fn flip_read(mut b: Inbox, rows: Vec<u64>) -> u64 {
     n
 }
 
+/// Marks one mail read because it was read: saved like any mark, but no step of undo.
+pub fn Inbox.mark_read(mut b: Inbox, id: u64) {
+    for i in 0..b.mails.len() {
+        if b.mails[i].id != id || !b.mails[i].unread { continue }
+        let before = b.snapshot()
+        let ids: Vec<str> = []
+        if !b.mails[i].gmail_id.is_empty() { ids.push(b.mails[i].gmail_id.clone()) }
+        b.mails[i].unread = false
+        b.record(.MarkRead, move ids, move before)
+        return
+    }
+}
+
 /// Whether every mail an action would take is set aside already.
 pub fn all_later(b: Inbox, rows: Vec<u64>) -> bool {
     if rows.is_empty() { return false }

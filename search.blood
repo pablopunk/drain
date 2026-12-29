@@ -270,6 +270,27 @@ pub fn search_selected(s: Search) -> u64 {
     n
 }
 
+/// Marks the open result read: no toast, and no step of undo.
+fn read_result(mut s: State, id: u64) {
+    for i in 0..s.search.mails.len() {
+        if s.search.mails[i].id != id || !s.search.mails[i].unread { continue }
+        let gmail_id = s.search.mails[i].gmail_id.clone()
+        let before: Vec<drain.inbox.Mail> = [s.search.mails[i].clone()]
+        let ids: Vec<str> = []
+        if !gmail_id.is_empty() { ids.push(gmail_id.clone()) }
+        s.search.mails[i].unread = false
+        // Undoing an earlier action must not bring the unread mark back.
+        for k in 0..s.search.history.len() {
+            for j in 0..s.search.history[k].before.len() {
+                if s.search.history[k].before[j].id == id { s.search.history[k].before[j].unread = false }
+            }
+        }
+        s.inbox.reconcile_search(.MarkRead, ids, before)
+        s.inbox.enqueue(drain.mail.Change { action: .MarkRead, ids: ids.clone() })
+        return
+    }
+}
+
 priv fn search_action(mut s: State, msg: Msg) {
     if msg == .Undo {
         let step = s.search.history.pop() catch { NotFound => return }
@@ -327,6 +348,8 @@ priv fn search_action(mut s: State, msg: Msg) {
             _ => {}
         }
     }
+    // Marked by hand, the open mail is left as it was put.
+    if msg == .Read && s.search.reading { let _ = watch(mut s); s.opening.done = true }
     if before.is_empty() { return }
     s.inbox.reconcile_search(action, ids, before)
     s.cache_stale = true
