@@ -146,7 +146,7 @@ final class Scanner {
             progress.setProgressCompat(now, true);
             count.setText(now + " of " + total);
         }
-        note.setText(state.optString("note").replace("this iPhone", "this phone"));
+        note.setText(state.optString("note"));
     }
 
     private void found(String text) {
