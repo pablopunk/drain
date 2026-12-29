@@ -190,7 +190,7 @@ priv fn reset(mut c: Collector) {
 pub fn Collector.take(mut c: Collector, text: str) -> Scan {
     if text.len() > MAX_PART { return .Ignored("Not a drain code") }
     if !text.starts_with(PREFIX) {
-        return .Ignored(if newer(text) { "Update drain on this iPhone first" } else { "Not a drain code" })
+        return .Ignored(if newer(text) { "Update drain on this device first" } else { "Not a drain code" })
     }
     let fields = text.split(".")
     if fields.len() != 5 || !made_of(fields[1], "-_", 43, 43) || !made_of(fields[4], "-_", 1, CHUNK) { return .Ignored("Not a drain code") }

@@ -78,7 +78,7 @@ test "garbage is turned down without harm" {
     ] {
         assert refused(mut c, text) == "Not a drain code"
     }
-    assert refused(mut c, "drain2.anything.at.all") == "Update drain on this iPhone first"
+    assert refused(mut c, "drain2.anything.at.all") == "Update drain on this device first"
     assert c.got == 0
     // Well formed, but not what its hash says.
     assert refused(mut c, "drain1.$sha.0.1.abcd").starts_with("The codes didn't add up")

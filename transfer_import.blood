@@ -57,7 +57,7 @@ pub fn import(b: Bundle, expired: Vec<str>, home: str, config: str, tool: str) -
     let list = drain.accounts.path(home, config)
     let entries: Vec<drain.accounts.Entry> = []
     if std.sys.Fs.exists(list) ?? false {
-        let .Some(found) = drain.accounts.decode(std.sys.Fs.read_text(list) ?? "") else { return .Failed("Couldn't read this iPhone's accounts") }
+        let .Some(found) = drain.accounts.decode(std.sys.Fs.read_text(list) ?? "") else { return .Failed("Couldn't read this device's accounts") }
         entries = found
     }
     let u = Undo {}
