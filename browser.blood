@@ -1,0 +1,64 @@
+/// The browser seam: opening an address or a file, and Google's sign-in, which needs a way back.
+/// The desktop opens the system's browser and takes the redirect on a loopback port; iOS has its
+/// own file of this name, over `ASWebAuthenticationSession`.
+namespace drain.browser
+
+/// Opens a web address or a file without waiting. False when there is nothing to open it with.
+pub fn open(target: str) -> bool needs { std.sys.Process } {
+    drain.signin.open_browser(drain.signin.default_opener(), target)
+}
+
+/// `open` with another program in place of the system's, for the tests.
+pub fn open_with(opener: str, target: str) -> bool needs { std.sys.Process } {
+    drain.signin.open_browser(opener, target)
+}
+
+/// The Google client to sign in with: the user's own file, else the one built in.
+pub fn client(file: Option<str>) -> Option<drain.oauth.App> {
+    drain.oauth.choose_client(file, drain.builtin.CLIENT_ID, drain.builtin.CLIENT_SECRET)
+}
+
+/// Where Google's redirect comes back to.
+pub struct Redirect {
+    loopback: drain.signin.Listener
+}
+
+pub fn Redirect.new() -> Redirect { Redirect { loopback: drain.signin.Listener.new() } }
+
+pub fn Redirect.active(r: Redirect) -> bool { r.loopback.active() }
+
+/// Gets ready for a sign-in with `app`, and returns the redirect URI to ask for.
+pub fn Redirect.open(mut r: Redirect, app: drain.oauth.App) -> Option<str> needs { std.sys.Net } {
+    let _ = app
+    let .Some(port) = r.loopback.open() else { return .None }
+    .Some(drain.oauth.redirect_uri(port))
+}
+
+/// Shows Google's consent page.
+pub fn Redirect.show(mut r: Redirect, url: str) -> bool needs { std.sys.Process } {
+    let _ = r
+    open(url)
+}
+
+/// What Google answered, once it has: `.Code` or `.Denied`.
+pub fn Redirect.take(mut r: Redirect, state: str) -> Option<drain.oauth.Callback> needs { std.sys.Net, std.sys.Clock } {
+    loop {
+        match move r.loopback.request() {
+            .None => return .None
+            .Some(request) => {
+                let q = request
+                let found = drain.oauth.parse_callback(q.head, state)
+                q.answer(drain.oauth.page(found is .Code(_)))
+                if !(found is .Other) { return .Some(found) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn Redirect.stop(mut r: Redirect) needs { std.sys.Net } { r.loopback.stop() }
+
+pub fn Redirect.close(move r: Redirect) needs { std.sys.Net } {
+    let Redirect { loopback } = move r
+    loopback.close()
+}

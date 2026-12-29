@@ -115,7 +115,7 @@ priv fn rig(move mails: Vec<drain.inbox.Mail>) -> Rig needs { std.sys.Net } fail
     let _ = (try std.sys.Net.set_nonblocking(server, true)).is_ok()
     let port = std.sys.Net.local_port(server) ?? 0
     let c = Client {
-        home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, loopback: drain.signin.Listener.new(),
+        home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, redirect: drain.browser.Redirect.new(),
         api: "http://127.0.0.1:$port", refresh: "r", access: "t", expires: 18_000_000_000_000_000_000,
         account: "me@example.org", asked_account: true, labelled: true, looked: true
     }

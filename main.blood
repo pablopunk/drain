@@ -109,99 +109,6 @@ priv fn program_dir() -> str needs { std.sys.Process } {
     std.path.parent(exe) ?? ""
 }
 
-/// Sends the provider what the window asked for and shows what it answers. Returns whether
-/// anything came back.
-priv fn exchange(mut s: State, mut provider: drain.accounts.Hub, path: str, mut entries: Vec<drain.outbox.Entry>, mut ready: bool, mut restored: Vec<str>) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
-    // Persist the entire queue before allowing its first request to leave the process.
-    if ready {
-        let updated = outbox_entries(mut s, entries, mut restored)
-        if drain.outbox.encode(entries) == drain.outbox.encode(updated) || (try drain.cache.save(path, drain.outbox.encode(updated))).is_ok() { entries = updated }
-        else { ready = false; s.alert = "Could not save Gmail outbox" }
-    }
-    let was_saving = s.saving
-    if !ready || s.accounts.is_empty() { s.saving = true }
-    let requests = outgoing(mut s)
-    if !ready || s.accounts.is_empty() { s.saving = was_saving }
-    for r in move requests { provider.send(move r) }
-    let events = provider.poll()
-    let any = !events.is_empty()
-    for ev in move events {
-        if ready && ev is .Applied { account } {
-            let done = account.clone()
-            let updated: Vec<drain.outbox.Entry> = []
-            let removed = false
-            for e in entries {
-                if !removed && e.account == done { removed = true } else { updated.push(e.clone()) }
-            }
-            if (try drain.cache.save(path, drain.outbox.encode(updated))).is_ok() { entries = updated }
-            else { ready = false; s.alert = "Could not save Gmail outbox" }
-        }
-        apply_event(mut s, move ev)
-    }
-    any
-}
-
-/// The outbox as it should be on disk: what was saved for an account is queued when the account
-/// turns up, and from then on the window's queue is the account's. Ids are bare on disk.
-pub fn outbox_entries(mut s: State, entries: Vec<drain.outbox.Entry>, mut restored: Vec<str>) -> Vec<drain.outbox.Entry> {
-    let here: Vec<str> = []
-    for a in s.accounts { here.push(a.address.clone()) }
-    // Signed out, or dropped with the sign-in screen: queued again if it comes back.
-    let still: Vec<str> = []
-    for a in restored { if here.contains(a) { still.push(a.clone()) } }
-    for address in here {
-        if still.contains(address) { continue }
-        still.push(address.clone())
-        for e in entries {
-            if e.account != address { continue }
-            if drain.outbox.change(e) is .Some(change) {
-                let ids: Vec<str> = []
-                for id in change.ids { ids.push(drain.accounts.join(id, address)) }
-                s.inbox.enqueue(drain.mail.Change { action: change.action, ids })
-            }
-        }
-    }
-    restored = still
-    let updated: Vec<drain.outbox.Entry> = []
-    for e in entries { if !here.contains(e.account) { updated.push(e.clone()) } }
-    for c in s.inbox.changes() {
-        let ids: Vec<str> = []
-        let address = if c.ids.is_empty() { "" } else { owner(s, c.ids[0]) }
-        if !here.contains(address) { continue }
-        for id in c.ids { ids.push(drain.accounts.raw(id)) }
-        updated.push(drain.outbox.entry(address, drain.mail.Change { action: c.action, ids }))
-    }
-    updated
-}
-
-/// Puts back what is due of each account's `Later` mail. Returns whether any was.
-pub fn resurface_due(mut s: State) -> bool {
-    let due: Vec<str> = []
-    for a in s.accounts {
-        if a.expired || s.inbox.unsaved_of(a.address) > 0 { continue }
-        for id in drain.followup.due(s.followups, a.address, s.now_ms) { due.push(drain.accounts.join(id, a.address)) }
-    }
-    if due.is_empty() { return false }
-    s.inbox.resurface(due)
-    true
-}
-
-/// Brings the cache file up to date with the window: rewritten after a change, deleted on
-/// sign-out.
-priv fn keep_cache(mut s: State, path: str) needs { std.sys.Fs, std.sys.Process } {
-    if s.demo { return }
-    if s.cache_forget {
-        drain.cache.remove(path)
-    } else if s.cache_stale && s.screen == .Inbox {
-        // A cache that can't be written only means a slower start next time.
-        let accounts: Vec<drain.cache.Account> = []
-        for a in s.accounts { accounts.push(drain.cache.Account { address: a.address.clone(), history: a.history.clone(), more: a.more }) }
-        let _ = (try drain.cache.save(path, drain.cache.encode(s.inbox.known(), s.more, s.labels, accounts))).is_ok()
-    }
-    s.cache_forget = false
-    s.cache_stale = false
-}
-
 /// Waits, when the window closes, for the changes still on their way and for a sign-in being saved
 /// or forgotten, for at most ten seconds. Returns how many changes were not saved.
 priv fn flush(mut s: State, mut provider: drain.accounts.Hub, path: str, mut entries: Vec<drain.outbox.Entry>, mut ready: bool, mut restored: Vec<str>) -> u64 needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
@@ -241,23 +148,13 @@ pub fn main() -> u8 {
         let none: Vec<drain.inbox.Mail> = []
         let state = State { inbox: if offline { drain.fake.inbox() } else { drain.inbox.Inbox.new(move none) }, pal: read_palette(home), radius: rounding() }
         if offline { state.demo = true; state.labels = drain.fake.labels() }
-        let cache = drain.cache.path(home, std.sys.Env.var("XDG_CACHE_HOME") ?? "")
-        let followup_path = drain.followup.path(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
-        let outbox_path = drain.outbox.path(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
-        let outbox_entries: Vec<drain.outbox.Entry> = []
-        let outbox_ready = true
+        let roots = drain.paths.roots()
+        let cache = drain.cache.path(home, roots.cache)
+        let followup_path = drain.followup.path(home, roots.config)
+        let outbox_path = drain.outbox.path(home, roots.config)
+        let (outbox_entries, outbox_ready) = load_outbox(mut state, outbox_path)
         let restored: Vec<str> = []
-        if std.sys.Fs.exists(outbox_path) ?? false {
-            let text = std.sys.Fs.read_text(outbox_path) ?? ""
-            if drain.outbox.decode(text) is .Some(entries) { outbox_entries = entries }
-            else { outbox_ready = false; state.alert = "Could not read Gmail outbox" }
-        }
-        let schedule_text = std.sys.Fs.read_text(followup_path) ?? ""
-        let schedule_valid = true
-        if !schedule_text.is_empty() {
-            if drain.followup.decode(schedule_text) is .Some(entries) { state.followups = entries }
-            else { schedule_valid = false; state.followups_available = false; state.alert = "Could not read Later schedule; scheduling is disabled" }
-        }
+        let schedule_valid = load_followups(mut state, followup_path)
         let net = drain.ai.Net.system(home)
         defer drain.ai.Net.close(move net)
         if !offline {
@@ -290,7 +187,7 @@ pub fn main() -> u8 {
         let asked = favicon_sites(state.inbox)
         // Stop looking for favicons that never arrive after a minute.
         let favicons_until = std.sys.Clock.now() + 60_000_000_000
-        let gmail = drain.accounts.Hub.new(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
+        let gmail = drain.accounts.Hub.new(home, roots.config)
         let html_job: Option<drain.job.Job> = .None
         let html_key = ""
         // The same without the images' revision: a change of this alone drops the picture.

@@ -1,0 +1,19 @@
+/// The paths seam: where drain keeps its files. Each is the base `drain.cache.path` and its
+/// like take; iOS has its own file of this name, inside the app's container.
+namespace drain.paths
+
+pub struct Roots {
+    pub home: str
+    /// Empty means `~/.cache`.
+    pub cache: str = ""
+    /// Empty means `~/.config`.
+    pub config: str = ""
+}
+
+pub fn roots() -> Roots needs { std.sys.Env } {
+    Roots {
+        home: std.sys.Env.var("HOME") ?? ""
+        cache: std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+        config: std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    }
+}

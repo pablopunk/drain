@@ -148,15 +148,8 @@ priv fn Vault.os(v: Vault) -> std.os.Os {
     if v.mac { .MacOs } else { .Linux }
 }
 
-/// Runs a keyring call with this vault's tool.
-priv fn Vault.run(v: Vault, move call: drain.keyring.Call) -> Option<str> needs { std.sys.Process } {
-    let c = call
-    c.program = v.tool.clone()
-    drain.keyring.run(c)
-}
-
 priv fn keyring_read(v: Vault) -> Option<str> needs { std.sys.Process } {
-    let .Some(key) = v.run(drain.keyring.lookup(v.os(), drain.keyring.OPENROUTER)) else { return .None }
+    let .Some(key) = drain.secrets.read(v.os(), v.tool, drain.keyring.OPENROUTER) else { return .None }
     if !valid_key(key) { return .None }
     .Some(key)
 }
@@ -164,7 +157,7 @@ priv fn keyring_read(v: Vault) -> Option<str> needs { std.sys.Process } {
 /// Saves the key, in the keyring if it takes it (read back to be sure), else in the file.
 pub fn Vault.store(v: Vault, key: str) -> Stored needs { std.sys.Process, std.sys.Fs } {
     if !valid_key(key) { return .Failed }
-    let _ = v.run(drain.keyring.store(v.os(), drain.keyring.OPENROUTER, key))
+    drain.secrets.write(v.os(), v.tool, drain.keyring.OPENROUTER, key)
     if keyring_read(v) is .Some(back) && back == key {
         let _ = (try std.sys.Fs.remove(v.file)).is_ok()
         return .Keyring
@@ -187,6 +180,6 @@ pub fn Vault.in_file(v: Vault) -> bool needs { std.sys.Fs } {
 
 /// Deletes the key from both places.
 pub fn Vault.forget(v: Vault) needs { std.sys.Process, std.sys.Fs } {
-    let _ = v.run(drain.keyring.clear(v.os(), drain.keyring.OPENROUTER))
+    drain.secrets.delete(v.os(), v.tool, drain.keyring.OPENROUTER)
     let _ = (try std.sys.Fs.remove(v.file)).is_ok()
 }

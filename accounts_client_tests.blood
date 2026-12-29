@@ -16,7 +16,7 @@ priv linear struct Pair {
 
 priv fn signed(port: u16, token: str, refresh: str) -> Client {
     Client {
-        home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, loopback: drain.signin.Listener.new(),
+        home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, redirect: drain.browser.Redirect.new(),
         api: "http://127.0.0.1:$port", refresh: refresh.clone(), access: token.clone(), expires: 18_000_000_000_000_000_000,
         labelled: true, looked: true, paced: false, beat_ns: 20_000_000, keyring: "true"
     }

@@ -2,7 +2,7 @@ namespace drain.curl
 
 test "secrets go to curl on stdin, never in its arguments" {
     assert ARGS == ["-q", "-K", "-"]
-    let get_config = get("https://example.test/a", "tok")
+    let get_config = config(get("https://example.test/a", "tok"))
     assert get_config.contains("header = \"Authorization: Bearer tok\"\n")
     assert get_config.ends_with("url = \"https://example.test/a\"\n")
     assert get_config.contains("proto = \"=https\"\n")
@@ -10,14 +10,14 @@ test "secrets go to curl on stdin, never in its arguments" {
 
 test "config values are quoted and escaped" {
     assert quoted("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\""
-    let post = post_json("https://example.test/b", "{\"ids\":[\"1\"]}", "tok")
+    let post = config(post_json("https://example.test/b", "{\"ids\":[\"1\"]}", "tok"))
     assert post.contains("data-raw = \"{\\\"ids\\\":[\\\"1\\\"]}\"\n")
     assert post.contains("header = \"Content-Type: application/json\"\n")
 }
 
 test "a parallel fetch pairs each URL with its file" {
     let urls: Vec<str> = ["https://example.test/1", "https://example.test/2"]
-    let config = get_many(urls, "/run/x", "tok")
+    let config = config(get_many(urls, "/run/x", "tok"))
     assert config.contains("url = \"https://example.test/1\"\noutput = \"/run/x/0.json\"\n")
     assert config.contains("url = \"https://example.test/2\"\noutput = \"/run/x/1.json\"\n")
     assert config.contains("parallel\n")

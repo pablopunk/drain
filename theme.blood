@@ -12,14 +12,14 @@ pub struct Palette {
     pub accent: ui.Color
 }
 
-/// Omarchy's default dark look, used when no theme file can be read.
+/// drain's own dark look, blood red on near-black, used when no Omarchy theme file can be read.
 pub fn Palette.fallback() -> Palette {
     Palette {
         bg: ui.Color.from_rgb(0x121212, 1.0)
         surface: ui.Color.from_rgb(0x1e1e1e, 1.0)
         text: ui.Color.from_rgb(0xbebebe, 1.0)
         muted: ui.Color.from_rgb(0x8a8a8d, 1.0)
-        accent: ui.Color.from_rgb(0xffd60a, 1.0)
+        accent: ui.Color.from_rgb(0xff5965, 1.0)
     }
 }
 

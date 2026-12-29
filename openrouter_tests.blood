@@ -49,11 +49,11 @@ test "the exchange sends the code, verifier and method, and reads the key" {
 }
 
 test "the curl config escapes quotes and backslashes and stays on one line per option" {
-    let config = drain.curl.post_json("https://example.test/x", "{\"a\":\"b\\n\"}", "sk-or-v1-abcdef")
+    let config = drain.curl.config(drain.curl.post_json("https://example.test/x", "{\"a\":\"b\\n\"}", "sk-or-v1-abcdef"))
     assert config.contains("header = \"Authorization: Bearer sk-or-v1-abcdef\"\n")
     assert config.contains("data-raw = \"{\\\"a\\\":\\\"b\\\\n\\\"}\"\n")
     assert config.contains("proto = \"=https\"\n")
-    assert !drain.curl.post_json("https://example.test/x", "{}", "").contains("Authorization")
+    assert !drain.curl.config(drain.curl.post_json("https://example.test/x", "{}", "")).contains("Authorization")
 }
 
 test "a reply is split from its status code" {

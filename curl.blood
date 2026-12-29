@@ -1,7 +1,8 @@
 namespace drain.curl
 
-/// drain talks to Google and OpenRouter through `curl`, for the system's TLS. Everything, tokens
-/// and keys included, goes into a config file read from stdin (`-K -`), so nothing shows in `ps`.
+/// What drain asks Google and OpenRouter, and how the desktop asks it: through `curl`, for the
+/// system's TLS. Everything, tokens and keys included, goes into a config file read from stdin
+/// (`-K -`), so nothing shows in `ps`.
 /// `-q` comes first so no `~/.curlrc` (which could log requests) applies.
 pub const ARGS: [str; 3] = ["-q", "-K", "-"]
 
@@ -31,34 +32,64 @@ priv fn status_line() -> str {
     "write-out = \"\\n%{http_code}\"\n"
 }
 
+/// One HTTPS call, or many GETs at once. `drain.http` carries it out: on the desktop as the
+/// `config` text `curl` reads, on iOS through the system's own networking.
+@derive(std.Json)
+pub struct Request {
+    pub urls: Vec<str>
+    /// Sent as a bearer token; empty sends no `Authorization` header.
+    pub token: str = ""
+    /// POSTed when there is one: a form, or JSON with `json`.
+    pub body: Option<str> = .None
+    pub json: bool = false
+    pub seconds: u64 = 60
+    /// With many GETs, where the `i`th body is written, as `dir/i.json`. Rate limits are retried.
+    pub dir: str = ""
+}
+
 /// A GET with the status appended to the body.
-pub fn get(url: str, token: str) -> str {
-    "${common(url, 60)}${bearer(token)}${status_line()}url = ${quoted(url)}\n"
+pub fn get(url: str, token: str) -> Request {
+    Request { urls: [url.clone()], token: token.clone() }
 }
 
 /// A POST of a form, which needs no token.
-pub fn post_form(url: str, body: str) -> str {
-    "${common(url, 60)}${status_line()}url = ${quoted(url)}\ndata = ${quoted(body)}\n"
+pub fn post_form(url: str, body: str) -> Request {
+    Request { urls: [url.clone()], body: .Some(body.clone()) }
 }
 
 /// A POST of JSON; an empty `token` sends no `Authorization` header.
-pub fn post_json(url: str, body: str, token: str) -> str {
+pub fn post_json(url: str, body: str, token: str) -> Request {
     post_json_within(url, body, token, 60)
 }
 
-/// `post_json` that gives up after `seconds`. `data-raw`, so a body is never read as a file name.
-pub fn post_json_within(url: str, body: str, token: str, seconds: u64) -> str {
-    "${common(url, seconds)}${bearer(token)}header = \"Content-Type: application/json\"\n${status_line()}url = ${quoted(url)}\ndata-raw = ${quoted(body)}\n"
+/// `post_json` that gives up after `seconds`.
+pub fn post_json_within(url: str, body: str, token: str, seconds: u64) -> Request {
+    Request { urls: [url.clone()], token: token.clone(), body: .Some(body.clone()), json: true, seconds }
 }
 
 /// Many GETs at once, the `i`th body written to `dir/i.json`. Rate limits are retried.
-pub fn get_many(urls: [str], dir: str, token: str) -> str {
-    let first = if urls.is_empty() { "" } else { urls[0].clone() }
-    let out = "${common(first, 60)}parallel\nparallel-max = 8\nretry = 3\n${bearer(token)}"
-    for i in 0..urls.len() {
-        out.push("url = ${quoted(urls[i])}\noutput = ${quoted(std.path.join(dir, "$i.json"))}\n")
+pub fn get_many(urls: [str], dir: str, token: str) -> Request {
+    let all: Vec<str> = []
+    for u in urls { all.push(u.clone()) }
+    Request { urls: all, token: token.clone(), dir: dir.clone() }
+}
+
+/// What `curl` reads from stdin to make `r`.
+pub fn config(r: Request) -> str {
+    let first = if r.urls.is_empty() { "" } else { r.urls[0].clone() }
+    if !r.dir.is_empty() {
+        let out = "${common(first, r.seconds)}parallel\nparallel-max = 8\nretry = 3\n${bearer(r.token)}"
+        for i in 0..r.urls.len() {
+            out.push("url = ${quoted(r.urls[i])}\noutput = ${quoted(std.path.join(r.dir, "$i.json"))}\n")
+        }
+        return out
     }
-    out
+    let head = common(first, r.seconds)
+    let url = "url = ${quoted(first)}\n"
+    let .Some(body) = r.body else { return "$head${bearer(r.token)}${status_line()}$url" }
+    // `data-raw` for JSON, so a body is never read as a file name.
+    if !r.json { return "$head${status_line()}${url}data = ${quoted(body)}\n" }
+    "$head${bearer(r.token)}header = \"Content-Type: application/json\"\n${status_line()}${url}data-raw = ${quoted(body)}\n"
 }
 
 pub struct Response {
