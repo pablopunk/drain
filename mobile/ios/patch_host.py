@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Blood's iOS view sends every drag the app claims as moves. drain claims a press on a row, so
-that a sideways drag swipes it; this makes one that starts up or down scroll, as Android's view does."""
+that a sideways drag swipes it; this leaves one that starts up or down alone, for UIKit to scroll, and
+fits the view to living inside a scroll view."""
 import sys
 
 path = sys.argv[1]
@@ -22,8 +23,19 @@ replace("    if (_controlDrag) {\n        if (!CGPointEqualToPoint",
         "        if (fabs(dy) > fabs(dx)) _controlDrag = NO;\n"
         "    }\n"
         "    if (_controlDrag) {\n        if (!CGPointEqualToPoint")
-# A scroll ends without a word, and pulling to refresh acts when it does (1008, `loop.blood`).
-replace("    else [self syncKeyboard:NO];\n",
-        "    else {\n        [self send:1008 mods:0 a:0 b:0 text:nil];\n        [self syncKeyboard:NO];\n    }\n")
 replace("    _dragging = _controlDrag = NO;\n", "    _dragging = _controlDrag = _decided = NO;\n")
+# The surface goes on running while another screen covers it, so what is done there is heard and
+# the mail it asks for arrives. It only stops drawing.
+replace("    [_link invalidate];\n    _link = nil;\n    if (!self.window) { [self suspend:nil]; return; }\n",
+        "    if (!self.window) { _finger = nil; return; }\n    [_link invalidate];\n")
+replace("    if (!s || (flags & ~known_flags) != 0uLL",
+        "    if (s && !s.window) return 1;\n    if (!s || (flags & ~known_flags) != 0uLL")
+# The list is scrolled by the scroll view around the surface (`App/Scroll.m`), VoiceOver included.
+replace("- (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction {\n",
+        "- (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction {\n"
+        "    if ([self.superview isKindOfClass:UIScrollView.class]) return NO;\n")
+# As often as the screen can, up to 120 Hz (with `CADisableMinimumFrameDurationOnPhone`).
+replace("    _link.paused = YES;\n    [_link addToRunLoop",
+        "    _link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);\n"
+        "    _link.paused = YES;\n    [_link addToRunLoop")
 open(path, "w").write(source)

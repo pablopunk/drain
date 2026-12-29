@@ -20,9 +20,12 @@ const JOIN_NS: u64 = 110_000_000
 const SLIDE_NS: u64 = 160_000_000
 /// The gap closing once they are gone.
 const CLOSE_NS: u64 = 140_000_000
-/// Within this distance of the list's ends a swipe scrolls it, at up to `AUTOSCROLL_DPS`.
-const EDGE: f32 = 56.0
-const AUTOSCROLL_DPS: f32 = 500.0
+/// Within this distance of the list's ends a swipe scrolls it, faster the nearer, at up to
+/// `AUTOSCROLL_DPS`: about four rows a second.
+const EDGE: f32 = 64.0
+const AUTOSCROLL_DPS: f32 = 300.0
+/// A row let go early springing back.
+const SNAP_NS: u64 = 380_000_000
 /// How far past the top a pull goes before letting go syncs.
 const PULL_AT: f32 = 70.0
 
@@ -79,10 +82,15 @@ priv fn on_list(a: App, y: f32) -> bool {
     a.s.screen == .Inbox && !a.s.help && !reading(a.s) && y >= list_top(a) && y < list_bottom(a)
 }
 
+/// How far the list is scrolled.
+priv fn list_offset(a: App, w: ui.Scene<drain.Msg>) -> f32 {
+    if a.native { a.vis_top - a.origin } else { w.scroll_of(list_id()) }
+}
+
 /// The place on screen of the row at `y` dp, given how far the list has scrolled.
 priv fn row_at(a: App, y: f32, scrolled: f32) -> Option<u64> {
     if !on_list(a, y) { return .None }
-    let at = ((y - list_top(a) + scrolled) / ROW_H).to_u64()
+    let at = ((y - list_top(a) + scrolled) / row_h(a)).to_u64()
     if at >= shown(a.s).len() { return .None }
     .Some(at)
 }
@@ -91,11 +99,11 @@ priv fn long_press(mut a: App, mut w: ui.Scene<drain.Msg>, t: u64) {
     let .Some(press) = a.press else { return }
     if t < press.at || t - press.at < HOLD_NS { return }
     a.press = .None
-    let .Some(at) = row_at(a, press.y, w.scroll_of(list_id())) else { return }
+    let .Some(at) = row_at(a, press.y, list_offset(a, w)) else { return }
     let i = shown(a.s)[at]
     toggle(mut a, i)
     a.log("long press: ${selected_count(a.s)} selected")
-    a.out.push((OUT_HAPTIC, ""))
+    a.out.push((OUT_HAPTIC, "pick"))
     // The finger is still down: its release must not count as a tap.
     platform_cancel(mut w)
     w.invalidate()
@@ -109,7 +117,7 @@ priv fn start_swipe(mut a: App, mut w: ui.Scene<drain.Msg>, x: f32, y: f32, t: u
     if dx * dx + dy * dy < SWIPE_SLOP * SWIPE_SLOP { return }
     // Up and down is a scroll, or a pull.
     if std.f32.abs(dy) > std.f32.abs(dx) { a.press = .None; return }
-    let .Some(at) = row_at(a, press.y, w.scroll_of(list_id())) else { return }
+    let .Some(at) = row_at(a, press.y, list_offset(a, w)) else { return }
     let k: Vec<f32> = []
     for i in 0..shown(a.s).len() { k.push(if i == at { 1.0 } else { 0.0 }) }
     a.press = .None
@@ -127,24 +135,28 @@ priv fn drag_swipe(mut a: App, mut w: ui.Scene<drain.Msg>, mut sw: Swipe, x: f32
     }
     sw.x = x
     sw.y = y
+    let was = std.f32.abs(sw.dx) >= a.width * COMMIT_SHARE
     sw.dx = x - sw.from_x
-    cover(mut a, mut w, mut sw)
+    // A tap under the finger where letting go starts, or stops, meaning something.
+    if was != (std.f32.abs(sw.dx) >= a.width * COMMIT_SHARE) { a.out.push((OUT_HAPTIC, "edge")) }
+    cover(mut a, mut sw, list_offset(a, w))
 }
 
-priv fn cover(mut a: App, mut w: ui.Scene<drain.Msg>, mut sw: Swipe) {
+priv fn cover(mut a: App, mut sw: Swipe, scrolled: f32) {
     let top = list_top(a)
     let bottom = std.f32.max(top, list_bottom(a) - 1.0)
     let inside = std.f32.min(std.f32.max(sw.y, top), bottom)
-    let at = std.num.min(((inside - top + w.scroll_of(list_id())) / ROW_H).to_u64(), std.num.max(sw.k.len(), 1) - 1)
+    let at = std.num.min(((inside - top + scrolled) / row_h(a)).to_u64(), std.num.max(sw.k.len(), 1) - 1)
     if at == sw.cur { return }
     sw.cur = at
-    a.out.push((OUT_HAPTIC, ""))
+    a.out.push((OUT_HAPTIC, "row"))
 }
 
 priv fn release_swipe(mut a: App, mut sw: Swipe, t: u64) {
     let fling = t - std.num.min(t, sw.at) < FLING_STALE_NS && std.f32.abs(sw.vx) > FLING_DPS
         && std.f32.abs(sw.dx) > FLING_MIN_DX && (sw.vx > 0.0) == (sw.dx > 0.0)
     let commit = fling || std.f32.abs(sw.dx) >= a.width * COMMIT_SHARE
+    if commit { a.out.push((OUT_HAPTIC, "commit")) }
     let to: f32 = if !commit { 0.0 } else if sw.dx > 0.0 { a.width } else { -a.width }
     sw.release = .Some(Release { from: sw.dx, to, at: 0 })
 }
@@ -165,6 +177,8 @@ priv fn act_swiped(mut a: App, w: Swipe, right: bool) {
     }
     a.log("swipe ${if right { "archive" } else { "later" }}: ${w.count()} rows")
     core(mut a, if right { drain.Msg.Archive } else { drain.Msg.Later })
+    // The swiped rows have closed their gap already.
+    a.settled = true
     if a.s.search.active {
         for i in 0..a.s.search.mails.len() { if kept.contains(a.s.search.mails[i].id) { a.s.search.mails[i].selected = true } }
     } else {
@@ -202,9 +216,14 @@ priv fn step_swipe(mut a: App, mut w: ui.Scene<drain.Msg>, mut sw: Swipe, t: u64
         return false
     }
     let gone = t - std.num.min(t, r.at)
+    if r.to == 0.0 {
+        // A critically damped spring's shape: it leaves fast and settles without a bump.
+        let left = 1.0 - std.f32.min(gone.to_f32() / SNAP_NS.to_f32(), 1.0)
+        sw.dx = r.from * left * left * left * left * (1.0 + 4.0 * (1.0 - left))
+        return gone >= SNAP_NS
+    }
     sw.dx = r.from + (r.to - r.from) * ease_out(gone.to_f32() / SLIDE_NS.to_f32())
     if gone < SLIDE_NS { return false }
-    if r.to == 0.0 { return true }
     sw.closed = ease_out((gone - SLIDE_NS).to_f32() / CLOSE_NS.to_f32())
     if gone < SLIDE_NS + CLOSE_NS { return false }
     act_swiped(mut a, sw, r.to > 0.0)
@@ -222,11 +241,17 @@ priv fn autoscroll(mut a: App, mut w: ui.Scene<drain.Msg>, mut sw: Swipe, t: u64
     } else {
         return
     }
+    // Points the content moves down; gentle at the zone's inner edge.
+    let by = push * std.f32.abs(push) * AUTOSCROLL_DPS * (dt.to_f32() / 1_000_000_000.0)
+    if a.native {
+        // UIKit scrolls, and says where it got to (`IN_SCROLL`).
+        a.out.push((OUT_SCROLL_BY, "${-by}"))
+        return
+    }
     // In the host's units: 1/16 dp, positive moves the content down.
-    let by = (push * AUTOSCROLL_DPS * (dt.to_f32() / 1_000_000_000.0) * 16.0).to_i64().to_i32()
-    let ev = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: by, t_ns: t }
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: (by * 16.0).to_i64().to_i32(), t_ns: t }
     platform_route(mut w, mut a, ev)
-    cover(mut a, mut w, mut sw)
+    cover(mut a, mut sw, list_offset(a, w))
 }
 
 priv fn dp(v: i32) -> f32 { v.to_f32() / 16.0 }
@@ -239,6 +264,9 @@ priv fn drag_ended(mut a: App) {
 
 /// One of the surface's events: the gestures take what is theirs, the scene hears the rest.
 priv fn route(mut a: App, mut w: ui.Scene<drain.Msg>, ev: ui.engine.HostEvent) {
+    a.now = ev.t_ns
+    // The highlight of a held row comes up a moment after the finger lands.
+    if a.native && ev.kind == ui.engine.EV_TICK && a.press.is_some() { w.invalidate() }
     if ev.kind == ui.engine.EV_RESIZE {
         a.width = dp(ev.a)
         a.height = dp(ev.b)
@@ -271,7 +299,7 @@ priv fn route(mut a: App, mut w: ui.Scene<drain.Msg>, ev: ui.engine.HostEvent) {
     if ev.kind == ui.engine.EV_DOWN {
         a.press = .Some(Press { x: dp(ev.a), y: dp(ev.b), at: ev.t_ns })
     }
-    if ev.kind == ui.engine.EV_SCROLL && ev.b > 0 && !a.s.search.active && !reading(a.s) && !a.s.help && w.scroll_of(list_id()) <= 0.5 {
+    if ev.kind == ui.engine.EV_SCROLL && ev.b > 0 && !a.native && !a.s.search.active && !reading(a.s) && !a.s.help && w.scroll_of(list_id()) <= 0.5 {
         a.pull += dp(ev.b) * 0.6
         w.invalidate()
     } else if ev.kind == ui.engine.EV_SCROLL && a.pull > 0.0 {

@@ -1,5 +1,6 @@
 #import "Scanner.h"
 #import "Platform.h"
+#import "Chrome.h"
 #import <AVFoundation/AVFoundation.h>
 #if TARGET_OS_SIMULATOR
 #import <CoreImage/CoreImage.h>
@@ -32,6 +33,9 @@ static UILabel *label(CGFloat size, UIFontWeight weight) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.blackColor;
+    self.view.tintColor = DrainAccent();
+    // Over a camera, always the dark look.
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
 
     _title = label(17, UIFontWeightSemibold);
     _title.text = @"Point at the codes on your computer";

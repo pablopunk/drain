@@ -53,10 +53,10 @@ static NSArray<NSString *> *codes(void) { return @[
         writeToFile:[shots stringByAppendingPathComponent:[name stringByAppendingString:@".png"]] atomically:YES];
 }
 
-/// The settings screen is behind the name at the top.
+/// The settings screen is behind the gear.
 - (void)settings {
-    [[[app descendantsMatchingType:XCUIElementTypeAny] matchingPredicate:[NSPredicate predicateWithFormat:@"label == 'drain'"]].firstMatch tap];
-    [self waitFor:@"ACCOUNTS"];
+    [app.navigationBars.buttons[@"Settings"] tap];
+    [self waitFor:@"Scan from desktop"];
 }
 
 - (void)importAndCheck {

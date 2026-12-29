@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "BloodViewController.h"
 #import "Platform.h"
+#import "Chrome.h"
 #import "Testing.h"
 
 @interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
@@ -12,9 +13,9 @@
     BloodViewController *screen = [[BloodViewController alloc] initWithSnapshotURL:[caches URLByAppendingPathComponent:@"snapshot"]];
     screen.view.backgroundColor = UIColor.systemBackgroundColor;
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-    self.window.rootViewController = screen;
-    [self.window makeKeyAndVisible];
+    self.window.rootViewController = DrainChrome(screen);
     DrainAttach(screen);
+    [self.window makeKeyAndVisible];
 }
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
     for (UIOpenURLContext *context in contexts) DrainOpenURL(context.URL);

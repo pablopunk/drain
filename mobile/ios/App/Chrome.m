@@ -1,0 +1,478 @@
+// The list screen's frame: the navigation bar and its large title, search, tabs, the selection's
+// toolbar, the undo toast, and moving between the screens.
+#import "Chrome.h"
+#import "Scroll.h"
+
+UIColor *DrainAccent(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        return t.userInterfaceStyle == UIUserInterfaceStyleLight
+            ? [UIColor colorWithRed:0xd4 / 255.0 green:0x2a / 255.0 blue:0x3c / 255.0 alpha:1]
+            : [UIColor colorWithRed:0xff / 255.0 green:0x59 / 255.0 blue:0x65 / 255.0 alpha:1];
+    }];
+}
+
+void DrainAct(NSString *name) { DrainTell(DrainInAction, name); }
+void DrainActOn(NSString *name, NSString *argument) {
+    DrainTell(DrainInAction, [NSString stringWithFormat:@"%@\n%@", name, argument]);
+}
+
+void DrainHaptic(NSString *kind) {
+    static UIImpactFeedbackGenerator *light, *medium;
+    static UISelectionFeedbackGenerator *tick;
+    if (!tick) {
+        light = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        medium = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+        tick = [UISelectionFeedbackGenerator new];
+    }
+    if ([kind isEqualToString:@"row"]) [tick selectionChanged];
+    else if ([kind isEqualToString:@"edge"]) [light impactOccurred];
+    else [medium impactOccurred];
+}
+
+static UIBarButtonItem *button(NSString *symbol, NSString *label, void (^used)(void)) {
+    UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithPrimaryAction:
+        [UIAction actionWithTitle:@"" image:[UIImage systemImageNamed:symbol] identifier:nil
+                          handler:^(UIAction *a) { used(); }]];
+    item.accessibilityLabel = label;
+    return item;
+}
+
+@interface DrainList : NSObject <UIScrollViewDelegate, UINavigationControllerDelegate, UISearchControllerDelegate, UISearchBarDelegate>
+@property(nonatomic) UIViewController *screen;
+@property(nonatomic) UINavigationController *nav;
+@property(nonatomic) DrainScroll *scroll;
+@property(nonatomic) UISearchController *search;
+@property(nonatomic) DrainSettings *settings;
+@property(nonatomic) UISegmentedControl *tabs;
+@property(nonatomic) UIView *welcome;
+@property(nonatomic) UILabel *said;
+@property(nonatomic) UIButton *signIn, *scan, *cancel;
+@property(nonatomic) UIActivityIndicatorView *waiting;
+@property(nonatomic) UIButton *news;
+@property(nonatomic) NSLayoutConstraint *tabsFoot;
+@property(nonatomic) UIVisualEffectView *toast;
+@property(nonatomic) UILabel *note;
+@property(nonatomic) UIButton *undo;
+@property(nonatomic) NSDictionary *state;
+@property(nonatomic) NSString *key, *reported;
+@property(nonatomic) NSMutableDictionary<NSString *, NSNumber *> *places;
+@property(nonatomic) NSTimeInterval pulled;
+@property(nonatomic) double owed;
+/// The screen the user is going back from, until Blood has closed it.
+@property(nonatomic) NSString *leaving;
+@property(nonatomic) BOOL stepping;
+@end
+
+static DrainList *list;
+
+@implementation DrainList
+
+- (instancetype)initWithScreen:(UIViewController *)screen {
+    if (!(self = [super init])) return nil;
+    _screen = screen;
+    _places = [NSMutableDictionary dictionary];
+    _nav = [[UINavigationController alloc] initWithRootViewController:screen];
+    _nav.delegate = self;
+    _nav.navigationBar.prefersLargeTitles = YES;
+    _nav.view.tintColor = DrainAccent();
+    screen.definesPresentationContext = YES;
+
+    UINavigationItem *item = screen.navigationItem;
+    item.title = @"drain";
+    item.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
+    UINavigationBarAppearance *clear = [UINavigationBarAppearance new];
+    [clear configureWithTransparentBackground];
+    clear.largeTitleTextAttributes = @{NSForegroundColorAttributeName : DrainAccent()};
+    clear.titleTextAttributes = clear.largeTitleTextAttributes;
+    UINavigationBarAppearance *filled = [UINavigationBarAppearance new];
+    [filled configureWithDefaultBackground];
+    filled.largeTitleTextAttributes = clear.largeTitleTextAttributes;
+    filled.titleTextAttributes = clear.largeTitleTextAttributes;
+    item.scrollEdgeAppearance = clear;
+    item.standardAppearance = filled;
+
+    _search = [[UISearchController alloc] initWithSearchResultsController:nil];
+    _search.obscuresBackgroundDuringPresentation = NO;
+    _search.delegate = self;
+    _search.searchBar.delegate = self;
+    _search.searchBar.placeholder = @"search mail";
+    _search.searchBar.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    _search.searchBar.autocorrectionType = UITextAutocorrectionTypeNo;
+    return self;
+}
+
+- (void)host:(UIView *)surface {
+    UIView *root = self.screen.view;
+    self.scroll = [[DrainScroll alloc] initWithFrame:root.bounds];
+    self.scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.scroll.delegate = self;
+    [surface removeFromSuperview];
+    surface.translatesAutoresizingMaskIntoConstraints = YES;
+    surface.layer.zPosition = -1;
+    [self.scroll addSubview:surface];
+    self.scroll.surface = surface;
+    [root addSubview:self.scroll];
+    [self.screen setContentScrollView:self.scroll forEdge:NSDirectionalRectEdgeAll];
+    [self build];
+    UIRefreshControl *pull = [UIRefreshControl new];
+    [pull addTarget:self action:@selector(refresh) forControlEvents:UIControlEventValueChanged];
+    self.scroll.refreshControl = pull;
+}
+
+- (void)build {
+    UIView *root = self.screen.view;
+    UILayoutGuide *safe = root.safeAreaLayoutGuide;
+
+    self.tabs = [UISegmentedControl new];
+    self.tabs.translatesAutoresizingMaskIntoConstraints = NO;
+    self.tabs.apportionsSegmentWidthsByContent = YES;
+    self.tabs.hidden = YES;
+    [self.tabs addTarget:self action:@selector(tabbed) forControlEvents:UIControlEventValueChanged];
+    [root addSubview:self.tabs];
+
+    UIButtonConfiguration *look = UIButtonConfiguration.grayButtonConfiguration;
+    if (@available(iOS 26.0, *)) look = UIButtonConfiguration.glassButtonConfiguration;
+    look.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    self.news = [UIButton buttonWithConfiguration:look primaryAction:[UIAction actionWithHandler:^(UIAction *a) { DrainAct(@"news"); }]];
+    self.news.translatesAutoresizingMaskIntoConstraints = NO;
+    self.news.hidden = YES;
+    [root addSubview:self.news];
+
+    UIVisualEffect *glass = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
+    if (@available(iOS 26.0, *)) glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
+    self.toast = [[UIVisualEffectView alloc] initWithEffect:glass];
+    self.toast.translatesAutoresizingMaskIntoConstraints = NO;
+    self.toast.layer.cornerRadius = 24;
+    self.toast.clipsToBounds = YES;
+    self.note = [UILabel new];
+    self.note.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    self.note.adjustsFontForContentSizeCategory = YES;
+    UIButtonConfiguration *plain = UIButtonConfiguration.plainButtonConfiguration;
+    plain.title = @"Undo";
+    self.undo = [UIButton buttonWithConfiguration:plain primaryAction:[UIAction actionWithHandler:^(UIAction *a) { DrainAct(@"undo"); }]];
+    UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:@[ self.note, self.undo ]];
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    line.alignment = UIStackViewAlignmentCenter;
+    [self.undo setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.undo setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.toast.contentView addSubview:line];
+    self.toast.hidden = YES;
+
+    self.tabsFoot = [self.tabs.bottomAnchor constraintEqualToAnchor:safe.topAnchor];
+    [NSLayoutConstraint activateConstraints:@[
+        // Both under the bar, in the room `additionalSafeAreaInsets` keeps for them.
+        self.tabsFoot,
+        [self.tabs.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [self.tabs.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [self.news.bottomAnchor constraintEqualToAnchor:safe.topAnchor constant:-4],
+        [self.news.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
+        [self.news.widthAnchor constraintLessThanOrEqualToAnchor:root.widthAnchor constant:-32],
+        [line.leadingAnchor constraintEqualToAnchor:self.toast.contentView.leadingAnchor constant:20],
+        [line.trailingAnchor constraintEqualToAnchor:self.toast.contentView.trailingAnchor constant:-8],
+        [line.topAnchor constraintEqualToAnchor:self.toast.contentView.topAnchor],
+        [line.bottomAnchor constraintEqualToAnchor:self.toast.contentView.bottomAnchor],
+        [self.toast.heightAnchor constraintEqualToConstant:48],
+    ]];
+}
+
+/// The toast sits above whatever is at the bottom of the screen on top.
+- (void)placeToast {
+    UIView *root = self.nav.topViewController.view;
+    if (self.toast.superview == root) return;
+    [self.toast removeFromSuperview];
+    [root addSubview:self.toast];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.toast.bottomAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.bottomAnchor constant:-8],
+        [self.toast.leadingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.leadingAnchor constant:16],
+        [self.toast.trailingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.trailingAnchor constant:-16],
+    ]];
+}
+
+- (void)toast:(NSString *)text undo:(BOOL)undo {
+    BOOL shown = text.length > 0;
+    [self placeToast];
+    if (shown) {
+        self.note.text = text;
+        self.undo.hidden = !undo;
+    }
+    if (shown == !self.toast.hidden && self.toast.alpha == (shown ? 1 : 0)) return;
+    BOOL still = UIAccessibilityIsReduceMotionEnabled();
+    if (shown && self.toast.hidden) {
+        self.toast.hidden = NO;
+        self.toast.alpha = 0;
+        self.toast.transform = still ? CGAffineTransformIdentity : CGAffineTransformMakeTranslation(0, 24);
+    }
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        self.toast.alpha = shown ? 1 : 0;
+        self.toast.transform = shown || still ? CGAffineTransformIdentity : CGAffineTransformMakeTranslation(0, 24);
+    } completion:^(BOOL done) {
+        if (done && ![self.state[@"toast"] length]) self.toast.hidden = YES;
+    }];
+}
+
+// ---- signed out ----
+
+static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSString *act) {
+    look.title = title;
+    look.buttonSize = UIButtonConfigurationSizeLarge;
+    return [UIButton buttonWithConfiguration:look primaryAction:[UIAction actionWithHandler:^(UIAction *a) { DrainAct(act); }]];
+}
+
+- (void)welcomed:(NSDictionary *)state {
+    BOOL shown = [state[@"screen"] isEqualToString:@"welcome"];
+    if (shown && !self.welcome) {
+        UIView *root = self.screen.view;
+        self.welcome = [[UIView alloc] initWithFrame:root.bounds];
+        self.welcome.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.welcome.backgroundColor = UIColor.systemBackgroundColor;
+        [root addSubview:self.welcome];
+        UILabel *name = [UILabel new];
+        name.text = @"drain";
+        name.textColor = DrainAccent();
+        name.font = [UIFontMetrics.defaultMetrics scaledFontForFont:[UIFont systemFontOfSize:40 weight:UIFontWeightBold]];
+        self.said = [UILabel new];
+        self.said.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        self.said.textColor = UIColor.secondaryLabelColor;
+        self.said.numberOfLines = 0;
+        for (UILabel *label in @[ name, self.said ]) label.textAlignment = NSTextAlignmentCenter;
+        self.signIn = welcomeButton(UIButtonConfiguration.filledButtonConfiguration, @"Sign in with Google", @"signin_google");
+        self.scan = welcomeButton(UIButtonConfiguration.grayButtonConfiguration, @"Scan from desktop", @"scan");
+        self.cancel = welcomeButton(UIButtonConfiguration.grayButtonConfiguration, @"Cancel", @"cancel_signin");
+        self.waiting = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[ name, self.said, self.waiting, self.signIn, self.scan, self.cancel ]];
+        all.axis = UILayoutConstraintAxisVertical;
+        all.spacing = 14;
+        [all setCustomSpacing:28 afterView:self.said];
+        all.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.welcome addSubview:all];
+        [NSLayoutConstraint activateConstraints:@[
+            [all.centerYAnchor constraintEqualToAnchor:self.welcome.centerYAnchor],
+            [all.leadingAnchor constraintEqualToAnchor:self.welcome.layoutMarginsGuide.leadingAnchor constant:24],
+            [all.trailingAnchor constraintEqualToAnchor:self.welcome.layoutMarginsGuide.trailingAnchor constant:-24],
+        ]];
+    }
+    self.welcome.hidden = !shown;
+    if (!shown) return;
+    NSString *stage = state[@"stage"];
+    self.said.text = state[@"said"];
+    self.said.hidden = ![state[@"said"] length];
+    self.signIn.hidden = ![stage isEqualToString:@"signin"];
+    self.scan.hidden = ![stage isEqualToString:@"signin"] || ![state[@"scan"] boolValue];
+    self.cancel.hidden = ![stage isEqualToString:@"signingin"];
+    if ([stage isEqualToString:@"wait"]) [self.waiting startAnimating];
+    else [self.waiting stopAnimating];
+    self.waiting.hidden = ![stage isEqualToString:@"wait"];
+}
+
+// ---- where the list is ----
+
+- (CGFloat)rest { return -self.scroll.adjustedContentInset.top; }
+
+- (void)report {
+    UIEdgeInsets in = self.scroll.adjustedContentInset;
+    CGFloat scale = MIN(1.35, MAX(0.9, [UIFontMetrics.defaultMetrics scaledValueForValue:17] / 17));
+    NSString *at = [NSString stringWithFormat:@"%ld %ld %ld %ld", lrint(-self.scroll.contentOffset.y * 100),
+        lrint(in.top * 100), lrint((self.scroll.bounds.size.height - in.bottom) * 100), lrint(scale * 100)];
+    if ([at isEqualToString:self.reported]) return;
+    if (!DrainSendNow(DrainInScroll, at)) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self report]; });
+        return;
+    }
+    self.reported = at;
+    // Drawn now, with this frame of UIKit's; a swipe's own scrolling waits for the display link.
+    if (!self.stepping) DrainTick();
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scroll { [self report]; }
+- (void)scrollViewDidChangeAdjustedContentInset:(UIScrollView *)scroll { [self report]; }
+
+- (void)scrollBy:(double)points {
+    self.owed += points;
+    CGFloat pixel = 1 / self.scroll.traitCollection.displayScale;
+    double whole = trunc(self.owed / pixel) * pixel;
+    if (whole == 0) return;
+    self.owed -= whole;
+    CGFloat end = MAX(self.rest, self.scroll.contentSize.height + self.scroll.adjustedContentInset.bottom - self.scroll.bounds.size.height);
+    CGFloat y = MIN(end, MAX(self.rest, self.scroll.contentOffset.y + whole));
+    self.stepping = YES;
+    self.scroll.contentOffset = CGPointMake(0, y);
+    self.stepping = NO;
+}
+
+- (void)refresh {
+    self.pulled = CACurrentMediaTime();
+    DrainAct(@"refresh");
+    [self endPull];
+}
+
+/// The spinner stays a moment, and as long as a sync is under way.
+- (void)endPull {
+    if (!self.scroll.refreshControl.refreshing) return;
+    if (CACurrentMediaTime() - self.pulled >= 0.8 && ![self.state[@"syncing"] boolValue]) {
+        [self.scroll.refreshControl endRefreshing];
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self endPull]; });
+}
+
+// ---- the bars ----
+
+- (void)tabbed { DrainActOn(@"tab", [NSString stringWithFormat:@"%ld", (long)self.tabs.selectedSegmentIndex]); }
+
+- (void)willPresentSearchController:(UISearchController *)search { DrainAct(@"search_open"); }
+- (void)willDismissSearchController:(UISearchController *)search { DrainAct(@"search_close"); }
+- (void)searchBar:(UISearchBar *)bar textDidChange:(NSString *)text { if (self.search.active) DrainActOn(@"search_input", text); }
+- (void)searchBarSearchButtonClicked:(UISearchBar *)bar {
+    [bar resignFirstResponder];
+    DrainAct(@"search_submit");
+}
+
+- (void)bars:(NSDictionary *)state {
+    UINavigationItem *item = self.screen.navigationItem;
+    NSInteger picked = [state[@"selected"] integerValue];
+    BOOL searching = [state[@"searching"] boolValue];
+    item.title = picked ? [NSString stringWithFormat:@"%ld selected", (long)picked] : @"drain";
+    item.backButtonTitle = state[@"back"];
+
+    NSString *mode = picked ? (searching ? @"picked-search" : @"picked") : @"plain";
+    static NSString *shown;
+    if (![mode isEqualToString:shown]) {
+        shown = mode;
+        if (picked) {
+            item.leftBarButtonItems = @[ button(@"xmark", @"Clear selection", ^{ DrainAct(@"clear"); }) ];
+            NSMutableArray *right = [NSMutableArray arrayWithObject:button(@"checklist.checked", @"Select all", ^{ DrainAct(@"all"); })];
+            if (!searching) [right addObject:button(@"person.2", @"Select same sender", ^{ DrainAct(@"sender"); })];
+            item.rightBarButtonItems = right;
+        } else {
+            item.leftBarButtonItems = @[ button(@"gearshape", @"Settings", ^{ DrainAct(@"settings"); }) ];
+            item.rightBarButtonItems = nil;
+        }
+        item.searchController = picked && !searching ? nil : self.search;
+        item.hidesSearchBarWhenScrolling = NO;
+        if (@available(iOS 26.0, *)) {
+            item.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementIntegratedButton;
+            item.searchBarPlacementAllowsToolbarIntegration = NO;
+        }
+        UIBarButtonItem *(^room)(void) = ^{ return [UIBarButtonItem flexibleSpaceItem]; };
+        UIBarButtonItem *more = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:[UIMenu menuWithChildren:@[
+            [UIAction actionWithTitle:@"Select same sender" image:[UIImage systemImageNamed:@"person.2"] identifier:nil
+                              handler:^(UIAction *a) { DrainAct(@"sender"); }],
+            [UIAction actionWithTitle:@"Select all" image:[UIImage systemImageNamed:@"checklist.checked"] identifier:nil
+                              handler:^(UIAction *a) { DrainAct(@"all"); }],
+            [UIAction actionWithTitle:@"Clear selection" image:[UIImage systemImageNamed:@"xmark"] identifier:nil
+                              handler:^(UIAction *a) { DrainAct(@"clear"); }],
+        ]]];
+        more.accessibilityLabel = @"more";
+        self.screen.toolbarItems = @[
+            button(@"archivebox", @"archive", ^{ DrainAct(@"archive"); }), room(),
+            button(@"envelope.open", @"read", ^{ DrainAct(@"read"); }), room(),
+            button(@"clock", @"later", ^{ DrainAct(@"later"); }), room(), more,
+        ];
+        if (!picked) self.screen.toolbarItems = nil;
+    }
+
+    NSArray<NSString *> *names = state[@"tabs"];
+    if (picked || searching) names = @[];
+    if (names.count != self.tabs.numberOfSegments) {
+        [self.tabs removeAllSegments];
+        for (NSUInteger i = 0; i < names.count; i++) [self.tabs insertSegmentWithTitle:names[i] atIndex:i animated:NO];
+    }
+    for (NSUInteger i = 0; i < names.count; i++) [self.tabs setTitle:names[i] forSegmentAtIndex:i];
+    if (names.count) self.tabs.selectedSegmentIndex = [state[@"tab"] integerValue];
+    self.tabs.hidden = !names.count;
+    NSString *news = state[@"news"];
+    if ([news isEqualToString:@"syncing…"] && self.scroll.refreshControl.refreshing) news = @"";
+    UIButtonConfiguration *look = self.news.configuration;
+    look.title = news;
+    self.news.configuration = look;
+    self.news.hidden = !news.length;
+    CGFloat under = news.length ? 44 : 0;
+    self.tabsFoot.constant = -under - 6;
+    UIEdgeInsets room = UIEdgeInsetsMake(under + (names.count ? 44 : 0), 0, 0, 0);
+    if (!UIEdgeInsetsEqualToEdgeInsets(self.screen.additionalSafeAreaInsets, room)) self.screen.additionalSafeAreaInsets = room;
+
+    if (!searching && self.search.active) self.search.active = NO;
+}
+
+- (void)place:(NSDictionary *)state {
+    NSString *key = state[@"key"];
+    CGFloat tall = [state[@"content"] doubleValue];
+    CGSize size = CGSizeMake(self.scroll.bounds.size.width, tall);
+    if (self.key && ![self.key isEqualToString:key]) {
+        self.places[self.key] = @(self.scroll.contentOffset.y - self.rest);
+        self.scroll.contentSize = size;
+        self.scroll.contentOffset = CGPointMake(0, self.rest + [self.places[key] doubleValue]);
+    } else if (!CGSizeEqualToSize(self.scroll.contentSize, size)) {
+        self.scroll.contentSize = size;
+    }
+    self.key = key;
+    [self report];
+}
+
+// ---- the screens ----
+
+- (void)show:(NSDictionary *)state {
+    self.state = state;
+    NSString *screen = state[@"screen"];
+    BOOL welcome = [screen isEqualToString:@"welcome"];
+    self.scroll.scrollEnabled = !welcome;
+    [self.nav setNavigationBarHidden:welcome animated:NO];
+    if (self.leaving && ![screen isEqualToString:self.leaving]) self.leaving = nil;
+
+    UIViewController *wanted = nil;
+    if (!self.leaving && [screen isEqualToString:@"reader"]) {
+        wanted = DrainReaderScreen();
+        [DrainReaderScreen() show:state[@"reading"]];
+    } else if (!self.leaving && [screen isEqualToString:@"settings"]) {
+        if (!self.settings) self.settings = [DrainSettings new];
+        wanted = self.settings;
+        [self.settings show:state[@"groups"]];
+    }
+    UIViewController *top = self.nav.topViewController;
+    if (wanted && top != wanted) [self.nav setViewControllers:@[ self.screen, wanted ] animated:YES];
+    else if (!wanted && !self.leaving && top != self.screen) [self.nav popToRootViewControllerAnimated:YES];
+
+    [self welcomed:state];
+    [self bars:state];
+    if (!welcome) [self place:state];
+    else {
+        self.scroll.contentSize = CGSizeZero;
+        [self report];
+    }
+    [self tools];
+    [self toast:state[@"toast"] undo:[state[@"undo"] boolValue]];
+}
+
+- (void)tools {
+    UIViewController *top = self.nav.topViewController;
+    BOOL wanted = [top isKindOfClass:DrainReader.class]
+        || (top == self.screen && [self.state[@"selected"] integerValue] > 0);
+    if (self.nav.toolbarHidden == wanted) [self.nav setToolbarHidden:!wanted animated:YES];
+}
+
+- (void)navigationController:(UINavigationController *)nav willShowViewController:(UIViewController *)next animated:(BOOL)animated {
+    if (next == self.screen && ![self.state[@"selected"] integerValue]) [nav setToolbarHidden:YES animated:animated];
+}
+
+// Going back is UIKit's, with the button or the swipe; Blood hears once it has happened.
+- (void)navigationController:(UINavigationController *)nav didShowViewController:(UIViewController *)shown animated:(BOOL)animated {
+    NSString *screen = self.state[@"screen"];
+    if (shown == self.screen && ([screen isEqualToString:@"reader"] || [screen isEqualToString:@"settings"])) {
+        self.leaving = screen;
+        DrainAct([screen isEqualToString:@"reader"] ? @"close" : @"help_close");
+    }
+    [self tools];
+    [self placeToast];
+}
+
+@end
+
+UIViewController *DrainChrome(UIViewController *screen) {
+    list = [[DrainList alloc] initWithScreen:screen];
+    return list.nav;
+}
+void DrainHost(UIView *surface) { [list host:surface]; }
+void DrainShow(NSDictionary *state) { [list show:state]; }
+void DrainScrollBy(double points) { [list scrollBy:points]; }

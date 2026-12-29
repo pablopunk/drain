@@ -54,8 +54,9 @@
     [self drag:@"Parcelbox" to:@"Parcelbox" x:40 x:360 hold:2.5];
     [self gone:@"Parcelbox"];
     [self shot:@"02-archived"];
-    [self tapLabel:@"undo"];
+    [self tapLabel:@"Undo"];
     [self waitFor:@"Parcelbox"];
+    [self gone:@"selected"];
 }
 
 - (void)testSwipeSeveralRows {
@@ -64,15 +65,16 @@
     [self gone:@"GitHub"];
     [self gone:@"Jonas Ek"];
     [self shot:@"03-archived-3"];
-    [self tapLabel:@"undo"];
+    [self tapLabel:@"Undo"];
     [self waitFor:@"GitHub"];
+    [self gone:@"selected"];
 }
 
 - (void)testSwipeLeftIsLater {
     [self drag:@"Parcelbox" to:@"GitHub" x:360 x:40 hold:2.5];
     [self waitFor:@"Later"];
     [self shot:@"04-later"];
-    [self tapLabel:@"Later"];
+    [[app.segmentedControls.buttons elementBoundByIndex:1] tap];
     [self waitFor:@"Parcelbox"];
     [self shot:@"05-later-tab"];
 }
@@ -87,11 +89,16 @@
     [self gone:@"Parcelbox"];
     [self gone:@"Jonas Ek"];
     [self shot:@"07-selection-archived"];
+    // What an undo brings back is not selected.
+    [self tapLabel:@"Undo"];
+    [self waitFor:@"Parcelbox"];
+    [self waitFor:@"Jonas Ek"];
+    [self gone:@"selected"];
 }
 
 - (void)testReader {
     [self tapLabel:@"Ada Moreno"];
-    [self waitFor:@"‹ All"];
+    [self waitFor:@"1 of"];
     [NSThread sleepForTimeInterval:2];
     [self shot:@"08-reader"];
     XCUIElement *page = app.webViews.firstMatch;
@@ -100,36 +107,101 @@
     [self waitFor:@"2 of"];
     [NSThread sleepForTimeInterval:2];
     [self shot:@"09-reader-next"];
-    [self tapLabel:@"‹ All"];
+    // Back, by the swipe from the left edge.
+    [[self x:1 y:400] pressForDuration:0.05 thenDragToCoordinate:[self x:380 y:400]];
+    [self gone:@"2 of"];
     [self waitFor:@"Ada Moreno"];
+    [self shot:@"09-back"];
+    // It opens again, so Blood heard that it was closed.
+    [self tapLabel:@"Ada Moreno"];
+    [self waitFor:@"1 of"];
+    [[app.navigationBars.buttons elementBoundByIndex:0] tap];
+    [self gone:@"1 of"];
 }
 
 - (void)testSearch {
-    [self tapLabel:@"⌕"];
+    [[app.navigationBars.buttons elementBoundByIndex:1] tap];
     XCTAssert([app.keyboards.firstMatch waitForExistenceWithTimeout:8], @"no keyboard");
     // A new simulator's keyboard introduces itself first.
     XCUIElement *intro = app.buttons[@"Continue"];
     if ([intro waitForExistenceWithTimeout:2]) [intro tap];
-    // The field UIKit types into is hidden, so the keys are tapped.
-    for (NSString *key in @[ @"l", @"u", @"n", @"c", @"h" ]) {
-        XCUIElement *k = app.keys[key].exists ? app.keys[key] : app.keys[key.uppercaseString];
-        [k tap];
-    }
+    [app.searchFields.firstMatch typeText:@"lunch"];
     [self shot:@"10-search-typing"];
-    [app.buttons[@"Done"] tap];
+    [app.searchFields.firstMatch typeText:@"\n"];
     [self waitFor:@"Ada Moreno"];
     [self gone:@"Parcelbox"];
     [self shot:@"11-search"];
-    [self tapLabel:@"✕"];
-    [self waitFor:@"Ada Moreno"];
 }
 
 - (void)testSettings {
-    [self tapLabel:@"drain"];
-    [self waitFor:@"ACCOUNTS"];
+    [self tapLabel:@"Settings"];
+    [self waitFor:@"Mail's own colors"];
     [self shot:@"12-settings"];
-    [self tapLabel:@"done"];
+    [app.switches[@"Motion"] tap];
+    [self shot:@"13-settings-off"];
+    [app.switches[@"Motion"] tap];
+    [[app.navigationBars.buttons elementBoundByIndex:0] tap];
     [self waitFor:@"Ada Moreno"];
+}
+
+- (void)flickFrom:(CGFloat)from to:(CGFloat)to {
+    [[self x:200 y:from] pressForDuration:0.01 thenDragToCoordinate:[self x:200 y:to]
+                             withVelocity:XCUIGestureVelocityFast thenHoldForDuration:0];
+}
+
+- (void)testListKeepsMovingAfterAFlick {
+    CGFloat before = [self row:@"Mara Lind"];
+    [self flickFrom:600 to:450];
+    // The finger went 150 points; the list goes on well past that.
+    XCUIElement *row = [self labelled:@"Mara Lind"];
+    XCTAssert(!row.exists || CGRectGetMidY(row.frame) < before - 300, @"no momentum");
+    [self shot:@"18-flicked"];
+    // The status bar's tap goes back to the top.
+    XCUIApplication *system = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.springboard"];
+    [system.statusBars.firstMatch tap];
+    [self waitFor:@"Ada Moreno"];
+}
+
+- (void)testBouncesBackAtTheEnds {
+    CGFloat top = [self row:@"Ada Moreno"];
+    // Pulled and held, which is also the system's pull to refresh.
+    [[self x:200 y:300] pressForDuration:0.01 thenDragToCoordinate:[self x:200 y:700]
+                            withVelocity:300 thenHoldForDuration:1.5];
+    [NSThread sleepForTimeInterval:2];
+    XCTAssertEqualWithAccuracy([self row:@"Ada Moreno"], top, 1);
+    for (int i = 0; i < 4; i++) [self flickFrom:700 to:200];
+    CGFloat end = [self row:@"How did we do?"];
+    [[self x:200 y:600] pressForDuration:0.01 thenDragToCoordinate:[self x:200 y:200]];
+    [NSThread sleepForTimeInterval:2];
+    XCTAssertEqualWithAccuracy([self row:@"How did we do?"], end, 1);
+    [self shot:@"19-end"];
+}
+
+- (void)testSwipeScrollsAtTheEdge {
+    // Mostly sideways, ending in the zone at the list's foot, and held there.
+    CGFloat height = app.frame.size.height;
+    [[self x:40 y:height - 160] pressForDuration:0.05 thenDragToCoordinate:[self x:360 y:height - 40]
+                                    withVelocity:400 thenHoldForDuration:3];
+    XCUIElement *toast = [self waitFor:@"rchived"];
+    NSInteger rows = [[toast.label componentsSeparatedByCharactersInSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet]
+        componentsJoinedByString:@""].integerValue;
+    NSLog(@"autoscroll took %ld rows", (long)rows);
+    // Rows beyond the screen's, at a pace one can stop: about four a second.
+    XCTAssert(rows > 7 && rows < 19, @"%ld rows", (long)rows);
+    [self shot:@"20-autoscrolled"];
+}
+
+- (void)testSelectionMenu {
+    [[self x:200 y:[self row:@"GitHub"]] pressForDuration:1.0];
+    [self waitFor:@"1 selected"];
+    [app.toolbars.buttons[@"more"] tap];
+    [self shot:@"21-menu"];
+    // The bar above has a button of the same name; the menu's comes after it.
+    XCUIElementQuery *same = [app.buttons matchingPredicate:[NSPredicate predicateWithFormat:@"label == %@", @"Select same sender"]];
+    [[same elementBoundByIndex:same.count - 1] tap];
+    [self waitFor:@"3 selected"];
+    [self tapLabel:@"Clear selection"];
+    [self gone:@"selected"];
 }
 
 // Run by hand (`TEST_RUNNER_SIGNIN=1`): signed out, as far as Google's page, and no further.

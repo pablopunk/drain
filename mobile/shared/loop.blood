@@ -22,6 +22,10 @@ const OUT_HAPTIC: i32 = 8
 const OUT_SCAN: i32 = 9
 const OUT_SCAN_STATE: i32 = 10
 const OUT_SCAN_DONE: i32 = 11
+/// What UIKit's bars and screens show (`mobile/ios/chrome.blood`).
+const OUT_CHROME: i32 = 12
+/// Scroll the list by so many points, for a swipe held near an end.
+const OUT_SCROLL_BY: i32 = 13
 
 // What the platform tells the screen, as event kinds above the surface's.
 const IN_APPEARANCE: u32 = 1001
@@ -33,6 +37,10 @@ const IN_IMAGES: u32 = 1006
 const IN_PROMPT: u32 = 1007
 const IN_DRAG_END: u32 = 1008
 const IN_SCANNED: u32 = 1009
+/// Where UIKit's scroll view has the list: `origin top bottom scale`.
+const IN_SCROLL: u32 = 1010
+/// A control of UIKit's was used: `name` and an argument, a line each.
+const IN_ACTION: u32 = 1011
 
 const REFRESH_NS: u64 = 120_000_000_000
 const TOAST_NS: u64 = 6_000_000_000
@@ -102,6 +110,29 @@ struct App {
     /// How far it is pulled past the top.
     pull: f32 = 0.0
     reduce_motion: bool = false
+    /// UIKit scrolls the list and draws everything around it (iOS).
+    native: bool = false
+    /// Where the list's first row is, and the part of the screen the bars leave it, in points.
+    origin: f32 = 0.0
+    vis_top: f32 = 0.0
+    vis_bottom: f32 = 800.0
+    /// The system's text size, against the default.
+    scale: f32 = 1.0
+    /// The time of the event in hand.
+    now: u64 = 0
+    /// The list last drawn, by which the rows that left or arrived are seen (`shift.blood`).
+    listed_key: str = ""
+    listed: Vec<u64> = []
+    gaps: Vec<Gap> = []
+    born: Vec<u64> = []
+    shift_at: u64 = 0
+    /// The rows just swiped away have closed their gap already.
+    settled: bool = false
+    /// The mail last opened, which stays highlighted while it is read and fades on the way back.
+    lit: u64 = 0
+    lit_at: u64 = 0
+    /// What UIKit was last told.
+    chrome: str = ""
     /// The note on the toast, and when it came up.
     toast: str = ""
     toast_at: u64 = 0
@@ -155,12 +186,40 @@ priv fn prompt(mut a: App, id: str, title: str, name: str, about: str) {
     })))
 }
 
+priv fn selected_ids(s: drain.State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in shown(s) {
+        let m = mail_at(s, i)
+        if m.selected { out.push(m.id) }
+    }
+    out
+}
+
 /// A tap's message. Those a phone asks about first are held back for the menu's answer.
 priv fn tapped(mut a: App, move msg: drain.Msg, mut cmds: ui.Cmds<drain.Msg>) {
     match msg {
         .OpenAt(i) if selected_count(a.s) > 0 => toggle(mut a, i)
         .SearchAt(i) if selected_count(a.s) > 0 => toggle(mut a, i)
         .ScanDesktop => start_scan(mut a)
+        .OpenAt(i) => {
+            if i < a.s.inbox.mails.len() { a.lit = a.s.inbox.mails[i].id }
+            core(mut a, .OpenAt(i))
+        }
+        .SearchAt(i) => {
+            if i < a.s.search.mails.len() { a.lit = a.s.search.mails[i].id }
+            core(mut a, .SearchAt(i))
+        }
+        .Undo => {
+            // What comes back was selected only to be acted on.
+            let kept = selected_ids(a.s)
+            drain.on(mut a.s, .Undo, mut cmds)
+            for i in 0..a.s.inbox.mails.len() {
+                if !kept.contains(a.s.inbox.mails[i].id) { a.s.inbox.mails[i].selected = false }
+            }
+            for i in 0..a.s.search.mails.len() {
+                if !kept.contains(a.s.search.mails[i].id) { a.s.search.mails[i].selected = false }
+            }
+        }
         .Palette => sheet(mut a, "more", "", ["Select same sender", "Select all", "Clear selection"])
         .SignOutOf(i) => {
             if i < a.s.accounts.len() { sheet(mut a, "signout:$i", a.s.accounts[i].address, ["Sign out"]) }
@@ -245,7 +304,7 @@ priv fn typed(mut a: App, id: str, name: str, about: str) {
 priv fn native(mut a: App, kind: u32, text: str) {
     let lines = text.split("\n")
     if kind == IN_APPEARANCE {
-        a.s.pal = palette(text == "light")
+        a.s.pal = colors(a, text == "light")
     } else if kind == IN_FOREGROUND {
         if drain.refresh_inbox(mut a.s) { a.log("foreground sync") }
     } else if kind == IN_SHEET && lines.len() >= 2 {
@@ -276,6 +335,8 @@ priv fn native(mut a: App, kind: u32, text: str) {
         typed(mut a, lines[0].clone(), lines[1].trim(), lines[2].trim())
     } else if kind == IN_SCANNED {
         scanned(mut a, text)
+    } else if kind == IN_SCROLL {
+        scrolled_to(mut a, text)
     } else if kind == IN_DRAG_END {
         drag_ended(mut a)
     }
@@ -423,11 +484,12 @@ priv fn step(mut a: App, mut hub: drain.accounts.Hub, mut net: drain.ai.Net) -> 
         a.toast = ""
         changed = true
     }
+    if shift(mut a) { changed = true }
     changed
 }
 
 /// Whether there is work under way that should be watched closely.
 priv fn working(a: App, hub: drain.accounts.Hub, net: drain.ai.Net) -> bool {
-    a.press.is_some() || a.swipe.is_some() || net.busy()
+    a.press.is_some() || a.swipe.is_some() || net.busy() || shifting(a)
         || (a.s.live && (hub.busy() || !a.s.requests.is_empty() || (a.s.save_error.is_empty() && !a.s.accounts.is_empty() && drain.sendable(a.s) > 0)))
 }

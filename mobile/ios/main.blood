@@ -98,6 +98,8 @@ pub fn open_app(snapshot: [u8]) -> u64 {
         net.push_linear(drain.ai.Net.system(roots.home))
         let sample = Native.flag(std.bytes.of_str("--fake")) == 1
         let app = open_state(sample, mut net[0])
+        app.native = true
+        app.s.pal = colors(app, false)
         app.autosign = Native.flag(std.bytes.of_str("--signin")) == 1
         app.can_scan = true
         let hub = Vec.new_linear<drain.accounts.Hub>()
@@ -148,7 +150,12 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, red
 
 priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, typed: str) -> u32 needs { ui.WindowHost, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, Native } {
     let searching = h.app.s.search.active && h.app.s.search.editing
-    if ev.kind >= 1000 {
+    h.app.now = ev.t_ns
+    if ev.kind == IN_ACTION {
+        let cmds = ui.Cmds.new<drain.Msg>()
+        act(mut h.app, typed, mut cmds)
+        h.surface.window.invalidate()
+    } else if ev.kind >= 1000 {
         native(mut h.app, ev.kind, typed)
         h.surface.window.invalidate()
     } else if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
@@ -162,16 +169,21 @@ priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, typed: str
     } else {
         route(mut h.app, mut h.surface.window, ev)
     }
-    h.app.scrolled = h.surface.window.scroll_of(list_id())
+    h.app.scrolled = h.app.vis_top - h.app.origin
     h.app.s.list_h = std.f32.max(list_bottom(h.app) - list_top(h.app), 0.0)
     take_over(mut h.app, mut h.hub, mut h.net)
     // More of a search comes as its end is reached.
     if h.app.s.search.active && !h.app.s.search.loading && !h.app.s.search.next_page.is_empty()
-        && h.app.scrolled + h.app.s.list_h >= (h.app.s.search.mails.len().to_f32() - 2.0) * ROW_H {
+        && h.app.scrolled + h.app.s.list_h >= (h.app.s.search.mails.len().to_f32() - 2.0) * row_h(h.app) {
         core(mut h.app, .SearchMore)
     }
     if step(mut h.app, mut h.hub[0], mut h.net[0]) || ev.kind == ui.engine.EV_SCROLL { h.surface.window.invalidate() }
     show_page(mut h.app)
+    let shown_now = chrome(h.app)
+    if shown_now != h.app.chrome {
+        h.app.chrome = shown_now.clone()
+        h.app.out.push((OUT_CHROME, shown_now))
+    }
     if ev.kind == ui.engine.EV_TICK { h.surface.frame(h.app, handle) }
     let editing = h.app.s.search.active && h.app.s.search.editing && h.surface.window.focused() == drain.search_field()
     let flags = h.surface.requests(if editing { 512 } else { 0 }, false)

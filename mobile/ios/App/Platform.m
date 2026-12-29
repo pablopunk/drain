@@ -2,6 +2,7 @@
 // reader (WKWebView), remote images and the system's menus. Everything here runs on the main
 // thread, except the image fetches.
 #import "Platform.h"
+#import "Chrome.h"
 #import "Scanner.h"
 #import "Testing.h"
 #import <AuthenticationServices/AuthenticationServices.h>
@@ -17,7 +18,7 @@
 #pragma clang diagnostic pop
 
 // `loop.blood`'s codes, both ways.
-enum { OutLog, OutReader, OutReaderHide, OutImages, OutSheet, OutPrompt, OutCloseBrowser, OutFrame, OutHaptic, OutScan, OutScanState, OutScanDone };
+enum { OutLog, OutReader, OutReaderHide, OutImages, OutSheet, OutPrompt, OutCloseBrowser, OutFrame, OutHaptic, OutScan, OutScanState, OutScanDone, OutChrome, OutScrollBy };
 enum { InAppearance = 1001, InForeground, InSheet, InReaderSwipe, InReport, InImages, InPrompt, InScanned = 1009 };
 
 static __weak UIViewController *screen;
@@ -25,6 +26,9 @@ static __weak UIViewController *screen;
 static NSString *string(const uint8_t *p, size_t n) {
     return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"";
 }
+
+static void logLine(NSString *line);
+void DrainLog(NSString *line) { logLine(line); }
 
 static void logLine(NSString *line) {
     NSLog(@"drain: %@", line);
@@ -44,11 +48,10 @@ static void logLine(NSString *line) {
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text;
 @end
 
-static UIView<DrainSurface> *surfaceView(void) {
-    for (UIView *view in screen.view.subviews)
-        if ([view respondsToSelector:@selector(send:mods:a:b:text:)]) return (UIView<DrainSurface> *)view;
-    return nil;
-}
+// Blood's surface, which `Chrome.m` moves into the list's scroll view.
+static __weak UIView<DrainSurface> *blood;
+
+static UIView<DrainSurface> *surfaceView(void) { return blood; }
 
 // Events for Blood wait here while it is busy with another, or not up yet.
 static NSMutableArray<NSArray *> *waiting;
@@ -76,6 +79,12 @@ static void tell(uint32_t kind, NSString *text) {
     dispatch_async(dispatch_get_main_queue(), ^{ flush(); });
 }
 
+void DrainTell(uint32_t kind, NSString *text) { tell(kind, text); }
+
+BOOL DrainSendNow(uint32_t kind, NSString *text) {
+    return [surfaceView() send:kind mods:0 a:0 b:0 text:[text dataUsingEncoding:NSUTF8StringEncoding]];
+}
+
 /// A tick, so that answers and timers are seen while the screen is still.
 static void tick(void) {
     UIView<DrainSurface> *surface = surfaceView();
@@ -84,8 +93,10 @@ static void tick(void) {
         [surface send:1 mods:0 a:(int32_t)lrint(floor(size.width) * 16) b:(int32_t)lrint(floor(size.height) * 16) text:nil];
 }
 
+void DrainTick(void) { tick(); }
+
 static UIViewController *top(void) {
-    UIViewController *at = screen;
+    UIViewController *at = screen.navigationController ?: screen;
     while (at.presentedViewController && !at.presentedViewController.beingDismissed) at = at.presentedViewController;
     return at;
 }
@@ -291,7 +302,7 @@ static BOOL openTarget(NSString *target) {
 @interface Anchor : NSObject <ASWebAuthenticationPresentationContextProviding>
 @end
 @implementation Anchor
-- (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)session { return screen.view.window; }
+- (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)session { return top().view.window; }
 @end
 
 static ASWebAuthenticationSession *auth;
@@ -345,7 +356,6 @@ void DrainOpenURL(NSURL *url) {
 @property(nonatomic) NSString *mail;
 @property(nonatomic) NSString *supplied;
 @property(nonatomic) BOOL theme, loading;
-@property(nonatomic) CGFloat y, height;
 @property(nonatomic) NSUInteger generation;
 @end
 
@@ -356,13 +366,6 @@ static WKContentWorld *world(void) {
 }
 
 @implementation Reader
-- (void)place {
-    UIView *surface = surfaceView();
-    CGRect at = surface.frame;
-    CGFloat h = MAX(0, MIN(self.height, at.size.height - self.y));
-    self.view.frame = CGRectMake(at.origin.x, at.origin.y + self.y, at.size.width, h);
-}
-
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
     // The document handed to the view, and nothing after it: a link is asked about, never followed.
     BOOL first = self.loading && action.targetFrame.isMainFrame && [action.request.URL.absoluteString isEqualToString:@"about:blank"];
@@ -485,8 +488,6 @@ static void showPage(NSDictionary *page) {
     reader.mail = page[@"mail"];
     reader.supplied = page[@"supplied"];
     reader.theme = [page[@"mode"] isEqual:@"theme"];
-    reader.y = [page[@"y"] doubleValue];
-    reader.height = [page[@"h"] doubleValue];
     NSString *html = document(page);
     rules(^(WKContentRuleList *list) {
         if (generation != reader.generation) return;
@@ -513,12 +514,16 @@ static void showPage(NSDictionary *page) {
             UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:reader action:@selector(swiped:)];
             swipe.direction = way.unsignedIntegerValue;
             swipe.delegate = reader;
+            [swipe requireGestureRecognizerToFail:screen.navigationController.interactivePopGestureRecognizer];
             [view addGestureRecognizer:swipe];
         }
         reader.view = view;
         reader.loading = YES;
-        [screen.view addSubview:view];
-        [reader place];
+        view.frame = DrainReaderScreen().body.bounds;
+        view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        // Safari's glide, not the quicker stop a web view starts with.
+        view.scrollView.decelerationRate = UIScrollViewDecelerationRateNormal;
+        [DrainReaderScreen().body addSubview:view];
         [view loadHTMLString:html baseURL:nil];
     });
 }
@@ -667,7 +672,8 @@ static void images(NSString *mail, NSArray<NSString *> *urls) {
 static void sheet(NSDictionary *ask) {
     NSString *ident = ask[@"id"], *title = ask[@"title"];
     UIAlertController *menu = [UIAlertController alertControllerWithTitle:nil message:title.length ? title : nil
-                                                          preferredStyle:UIAlertControllerStyleActionSheet];
+        // What a transfer would save is a question of its own, not a menu.
+        preferredStyle:[ident isEqualToString:@"transfer"] ? UIAlertControllerStyleAlert : UIAlertControllerStyleActionSheet];
     [ask[@"options"] enumerateObjectsUsingBlock:^(NSString *option, NSUInteger i, BOOL *stop) {
         BOOL gone = [option isEqualToString:@"Sign out"] || [option isEqualToString:@"Remove"] || [option hasPrefix:@"Disconnect"];
         [menu addAction:[UIAlertAction actionWithTitle:option style:gone ? UIAlertActionStyleDestructive : UIAlertActionStyleDefault
@@ -679,29 +685,20 @@ static void sheet(NSDictionary *ask) {
         // What was scanned is forgotten.
         if ([ident isEqualToString:@"transfer"]) tell(InSheet, @"transfer\n999");
     }]];
+    // Where it grows from, on the systems that anchor it.
+    menu.popoverPresentationController.sourceView = top().view;
+    menu.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(top().view.bounds), CGRectGetMaxY(top().view.bounds) - 80, 1, 1);
     [top() presentViewController:menu animated:YES completion:nil];
 }
 
 static void prompt(NSDictionary *ask) {
     NSString *ident = ask[@"id"];
-    UIAlertController *form = [UIAlertController alertControllerWithTitle:ask[@"title"] message:nil
-                                                          preferredStyle:UIAlertControllerStyleAlert];
-    NSArray<NSString *> *names = ask[@"names"], *values = ask[@"values"];
-    [names enumerateObjectsUsingBlock:^(NSString *name, NSUInteger i, BOOL *stop) {
-        [form addTextFieldWithConfigurationHandler:^(UITextField *field) {
-            field.placeholder = name;
-            field.text = i < values.count ? values[i] : @"";
-        }];
-    }];
-    __weak UIAlertController *weak = form;
-    [form addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [form addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+    DrainPrompt(ask, top(), ^(NSArray<NSString *> *texts) {
         NSMutableString *reply = [ident mutableCopy];
-        for (UITextField *field in weak.textFields)
-            [reply appendFormat:@"\n%@", [field.text stringByReplacingOccurrencesOfString:@"\n" withString:@" "] ?: @""];
+        for (NSString *text in texts)
+            [reply appendFormat:@"\n%@", [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
         tell(InPrompt, reply);
-    }]];
-    [top() presentViewController:form animated:YES completion:nil];
+    });
 }
 
 // ---- what Blood calls ----
@@ -719,13 +716,12 @@ static void perform(int32_t code, NSString *data) {
         case OutCloseBrowser:
             if ([top() isKindOfClass:SFSafariViewController.class]) [top() dismissViewControllerAnimated:YES completion:nil];
             break;
-        case OutFrame:
-            if (json) { reader.y = [json[@"y"] doubleValue]; reader.height = [json[@"h"] doubleValue]; [reader place]; }
-            break;
-        case OutHaptic: [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred]; break;
+        case OutHaptic: DrainHaptic(data); break;
         case OutScan: DrainScan(top()); break;
         case OutScanState: if (json) DrainScanState(json); break;
         case OutScanDone: DrainScanDone(); break;
+        case OutChrome: if (json) DrainShow(json); break;
+        case OutScrollBy: DrainScrollBy(data.doubleValue); break;
     }
 }
 
@@ -805,14 +801,15 @@ static void appearance(void) {
 
 void DrainAttach(UIViewController *controller) {
     screen = controller;
+    [controller loadViewIfNeeded];
+    for (UIView *view in controller.view.subviews)
+        if ([view respondsToSelector:@selector(send:mods:a:b:text:)]) blood = (UIView<DrainSurface> *)view;
+    DrainHost(blood);
     appearance();
     [controller registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
                             withHandler:^(id<UITraitEnvironment> at, UITraitCollection *before) { appearance(); }];
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) { tell(InForeground, @""); }];
-    [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
-        tick();
-        [reader place];
-    }];
+    [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { tick(); }];
 }

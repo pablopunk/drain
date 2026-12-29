@@ -75,6 +75,8 @@ cp "$ui/ios/BloodViewController.h" "$ui/ios/BloodViewController.m" "$here/blood/
 chmod -R u+w "$xcode/Host"
 python3 -I "$here/patch_host.py" "$xcode/Host/ios/BloodViewController.m"
 cp -R "$here/App" "$here/UITests" "$here/drain.xcodeproj" "$here/Info.plist" "$xcode/"
+# The icon is the desktop's art, as already exported for iOS.
+cp -R "$repo/assets/crimson-mail/ios/AppIcon.appiconset" "$xcode/App/Assets.xcassets/"
 # The reader shares the desktop's rules for which images are fetched.
 cp "$repo/tools/drain-images.h" "$xcode/App/"
 

@@ -43,6 +43,17 @@ priv fn palette(light: bool) -> drain.theme.Palette {
     }
 }
 
+/// The mockups' colors, or iOS's system ones where UIKit draws the bars around the list.
+priv fn colors(a: App, light: bool) -> drain.theme.Palette {
+    let p = palette(light)
+    if !a.native { return p }
+    p.bg = ui.Color.from_rgb(if light { 0xffffff } else { 0x000000 }, 1.0)
+    p.surface = ui.Color.from_rgb(if light { 0xf2f2f7 } else { 0x1c1c1e }, 1.0)
+    p.text = ui.Color.from_rgb(if light { 0x000000 } else { 0xffffff }, 1.0)
+    p.muted = ui.Color.from_rgb(if light { 0x6c6c70 } else { 0x98989f }, 1.0)
+    p
+}
+
 priv fn line_color(p: drain.theme.Palette) -> ui.Color { ui.Color.over_srgb(p.bg, p.text, 0.07) }
 
 priv fn white() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0) }
@@ -61,6 +72,14 @@ priv fn plain(mut v: ui.View<drain.Msg>, color: ui.Color, pt: f32) -> ui.StyleId
 priv fn cols(width: f32, pt: f32, advance: f32) -> u64 {
     if width <= 0.0 { return 1 }
     std.num.max((width / (pt * advance)).to_u64(), 1)
+}
+
+/// A list row's height, which follows the system's text size.
+priv fn row_h(a: App) -> f32 { ROW_H * a.scale }
+
+/// The lists' small print: monospaced as drawn in the mockups, the system's font on iPhone.
+priv fn small(a: App, mut v: ui.View<drain.Msg>, color: ui.Color, pt: f32) -> ui.StyleId {
+    if a.native { plain(mut v, color, pt * a.scale * 1.08) } else { mono(mut v, color, pt) }
 }
 
 priv fn cut(s: str, width: f32, pt: f32) -> str { drain.fit(s, cols(width, pt, 0.53)) }
@@ -127,6 +146,7 @@ priv fn tabs_shown(s: drain.State) -> bool { !s.search.active && selected_count(
 
 /// Where the list starts.
 priv fn list_top(a: App) -> f32 {
+    if a.native { return a.vis_top }
     let top = a.insets.top + head_h(a)
     if tabs_shown(a.s) { top += TABS_H + 1.0 }
     if !news_line(a).is_empty() { top += NEWS_H }
@@ -137,6 +157,7 @@ priv fn toast_shown(a: App) -> bool { !a.s.note.is_empty() && selected_count(a.s
 
 /// Where the list ends.
 priv fn list_bottom(a: App) -> f32 {
+    if a.native { return a.vis_bottom }
     let bottom = a.height - a.insets.bottom
     if selected_count(a.s) > 0 { bottom -= BAR_H }
     if toast_shown(a) { bottom -= TOAST_H }
@@ -288,26 +309,28 @@ priv fn row_content(a: App, m: drain.inbox.Mail, picking: bool, whose: str, mut 
     let s = a.s
     let p = s.pal
     let room = a.width - 16.0 - 30.0 - 14.0
+    let k = a.scale
     let strong = if m.unread { p.text } else { ui.Color.over_srgb(p.bg, p.text, 0.75) }
     let face: u8 = if m.unread { ui.FACE_BOLD } else { ui.FACE_REGULAR }
     mark(s, m, picking, mut v)
     v.col("text", ui.Box { h: .Fill, gap: 3.0, justify: .Center }) { mut v =>
-        v.row("top", ui.Box { h: .Fixed(19.0), align: .Center }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(19.0 * k), align: .Center }) { mut v =>
             let from = if m.starred { "★ ${m.from}" } else { m.from.clone() }
-            v.col("from", ui.Box { w: .Fixed(room - 76.0) }) { mut v =>
-                v.text("from", cut(from, room - 76.0, 15.0), style(mut v, strong, 15.0, face))
+            v.col("from", ui.Box { w: .Fixed(room - 76.0 * k) }) { mut v =>
+                v.text("from", cut(from, room - 76.0 * k, 15.0 * k), style(mut v, strong, 15.0 * k, face))
             }
-            v.col("when", ui.Box { w: .Fixed(76.0), align: .End }) { mut v =>
-                v.text("when", m.when, mono(mut v, p.accent, 11.5))
+            v.col("when", ui.Box { w: .Fixed(76.0 * k), align: .End }) { mut v =>
+                v.text("when", m.when, small(a, mut v, p.accent, 11.5))
             }
         }
-        v.row("subject", ui.Box { h: .Fixed(18.0), align: .Center }) { mut v =>
-            v.text("subject", cut(m.subject, room, 14.0), style(mut v, strong, 14.0, face))
+        v.row("subject", ui.Box { h: .Fixed(18.0 * k), align: .Center }) { mut v =>
+            v.text("subject", cut(m.subject, room, 14.0 * k), style(mut v, strong, 14.0 * k, face))
         }
-        v.row("under", ui.Box { h: .Fixed(17.0), align: .Center, gap: 5.0 }) { mut v =>
+        v.row("under", ui.Box { h: .Fixed(17.0 * k), align: .Center, gap: 5.0 }) { mut v =>
             let used = chips(s, m, mut v)
             let preview = if whose.is_empty() { m.preview.clone() } else { "$whose · ${m.preview}" }
-            v.text("preview", cut_mono(preview, room - used, 11.5), mono(mut v, p.muted, 11.5))
+            let line = if a.native { cut(preview, room - used, 12.4 * k) } else { cut_mono(preview, room - used, 11.5) }
+            v.text("preview", line, small(a, mut v, p.muted, 11.5))
         }
     }
 }
@@ -336,7 +359,10 @@ priv fn row(a: App, at: u64, i: u64, picking: bool, whose: str, mut v: ui.View<d
     let p = s.pal
     let m = mail_at(s, i)
     let bg = if m.selected { ui.Color.over_srgb(p.bg, p.accent, 0.14) } else { p.bg }
-    let st = v.style(ui.Style { bg: .Some(bg), pressed_bg: .Some(ui.Color.over_srgb(p.bg, p.text, 0.08)) })
+    // On iPhone the highlight waits, as the system's does, so that a flick doesn't flash a row.
+    let lit = if a.native { highlight(a, at, m.id) } else { 0.0 }
+    if lit > 0.0 { bg = ui.Color.over_srgb(bg, p.text, 0.14 * lit) }
+    let st = v.style(ui.Style { bg: .Some(bg), pressed_bg: .Some(if a.native { bg } else { ui.Color.over_srgb(p.bg, p.text, 0.08) }) })
     let off: f32 = 0.0
     let shut: f32 = 0.0
     let armed = false
@@ -351,55 +377,91 @@ priv fn row(a: App, at: u64, i: u64, picking: bool, whose: str, mut v: ui.View<d
     // at its full width, slides off it: `justify: .End` lets it leave to the left.
     let swiped = off != 0.0 || shut > 0.0
     let right = off > 0.0 || off == 0.0 && a.swipe is .Some(w) && w.dx > 0.0
-    let color: u32 = if right { if armed { 0x2e7d32 } else { 0x35503a } } else { if armed { 0x3b5bdb } else { 0x36446f } }
-    let outer = if swiped { v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 1.0)), clip_children: true }) } else { st }
+    // Archive is green and Later blue, deeper once letting go would act.
+    let color: u32 = if right { if armed { 0x28a745 } else { 0x35503a } } else { if armed { 0x0a7aff } else { 0x36446f } }
+    let born = a.born.contains(m.id)
+    if born { shut = 1.0 - shifted(a) }
+    let outer = if swiped && !born { v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 1.0)), clip_children: true }) }
+        else if born { v.style(ui.Style { bg: .Some(bg), clip_children: true }) } else { st }
     let front = if swiped { st } else { ui.StyleId.none() }
     let justify: ui.Justify = if off < 0.0 { .End } else { .Start }
     let label = if right { "archive" } else if !s.search.active && s.later_tab { "back to All" } else { "later · 24h" }
-    v.row_ix(at, ui.Box { h: .Fixed(ROW_H * (1.0 - shut)), justify, style: outer }) { mut v =>
+    let tall = row_h(a)
+    let line: f32 = if a.native { 0.5 } else { 1.0 }
+    v.row_ix(at, ui.Box { h: .Fixed(tall * (1.0 - shut)), justify, style: outer }) { mut v =>
         if off > 0.0 { behind(off, .Start, label, badge, p, mut v) }
-        v.col("front", ui.Box { w: .Fixed(a.width), h: .Fixed(ROW_H), style: front }) { mut v =>
-            v.row("cells", ui.Box { h: .Fixed(ROW_H - 1.0), pad: ui.Insets { left: 16.0, top: 0.0, right: 14.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("front", ui.Box { w: .Fixed(a.width), h: .Fixed(tall), style: front }) { mut v =>
+            v.row("cells", ui.Box { h: .Fixed(tall - line), pad: ui.Insets { left: 16.0, top: 0.0, right: 14.0, bottom: 0.0, specified: true } }) { mut v =>
                 row_content(a, m, picking, whose, mut v)
             }
-            rule(s, "rule", mut v)
+            if a.native {
+                // iOS's hairline starts where the text does.
+                let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.bg, p.text, 0.16)) })
+                v.row("rule", ui.Box { h: .Fixed(line), justify: .End }) { mut v =>
+                    v.rect("line", ui.Box { w: .Fixed(a.width - 46.0), h: .Fixed(line), style: st })
+                }
+            } else {
+                rule(s, "rule", mut v)
+            }
         }
         if off < 0.0 { behind(-off, .End, label, badge, p, mut v) }
     }
     v.on_click(if s.search.active { drain.Msg.SearchAt(i) } else { drain.Msg.OpenAt(i) })
 }
 
-priv fn gap(n: u64, key: str, mut v: ui.View<drain.Msg>) {
-    v.rect(key, ui.Box { h: .Fixed(ROW_H * n.to_f32()), style: ui.StyleId.none() })
+priv fn gap(a: App, n: u64, key: str, mut v: ui.View<drain.Msg>) {
+    v.rect(key, ui.Box { h: .Fixed(row_h(a) * n.to_f32()), style: ui.StyleId.none() })
 }
 
 priv fn rows(a: App, mut v: ui.View<drain.Msg>) {
+    v.scroll("list", ui.Box { h: .Fill }) { mut v => list_body(a, mut v) }
+}
+
+priv fn empty_line(s: drain.State) -> str {
+    if s.search.active { if s.search.query.is_empty() { "from: has:attachment older_than:30d" } else if s.search.loading { "searching…" } else { "nothing found" } }
+    else if s.syncing { "" } else if drain.drained(s) { "inbox zero" } else { "nothing here" }
+}
+
+priv fn list_body(a: App, mut v: ui.View<drain.Msg>) {
     let s = a.s
     let p = s.pal
     let list = shown(s)
     let picking = selected_count(s) > 0
     let names = drain.account_names(s)
-    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
-        let n = list.len()
-        if n == 0 {
-            let line = if s.search.active { if s.search.query.is_empty() { "" } else if s.search.loading { "searching…" } else { "nothing found" } }
-                else if s.syncing { "" } else if drain.drained(s) { "inbox zero" } else { "nothing here" }
-            v.row("empty", ui.Box { h: .Fixed(160.0), align: .Center, justify: .Center }) { mut v =>
-                v.text("line", line, mono(mut v, p.muted, 14.0))
-            }
-            return
+    let n = list.len()
+    if n == 0 {
+        let line = if s.search.active && s.search.query.is_empty() && !a.native { "" } else { empty_line(s) }
+        v.row("empty", ui.Box { h: .Fixed(160.0), align: .Center, justify: .Center }) { mut v =>
+            v.text("line", line, small(a, mut v, p.muted, 14.0))
         }
-        // Only the rows near the screen are built; two gaps stand for the rest.
-        let first = std.num.min((a.scrolled / ROW_H).to_u64(), n)
-        first = if first > 2 { first - 2 } else { 0 }
-        let last = std.num.min(first + (a.height / ROW_H).to_u64() + 5, n)
-        gap(first, "above", mut v)
-        for at in first..last {
-            let i = list[at]
-            let whose = if drain.several(s) { drain.account_name(s, names, mail_at(s, i).gmail_id, 10) } else { "" }
-            row(a, at, i, picking, whose, mut v)
+        return
+    }
+    // Only the rows near the screen are built; two gaps stand for the rest.
+    let first = std.num.min((std.f32.max(a.scrolled, 0.0) / row_h(a)).to_u64(), n)
+    first = if first > 2 { first - 2 } else { 0 }
+    let last = std.num.min(first + (a.height / row_h(a)).to_u64() + 5, n)
+    gap(a, first, "above", mut v)
+    for at in first..last {
+        let i = list[at]
+        let whose = if drain.several(s) { drain.account_name(s, names, mail_at(s, i).gmail_id, 10) } else { "" }
+        closing(a, at, mut v)
+        row(a, at, i, picking, whose, mut v)
+    }
+    if last == n { closing(a, n, mut v) }
+    gap(a, n - last, "below", mut v)
+}
+
+/// The list alone, where UIKit owns the scrolling and draws the bars: the rows go where its scroll
+/// view says, `origin` points from the top, and past either end as far as it bounces.
+priv fn native_list(a: App, mut v: ui.View<drain.Msg>) {
+    let tall = content_h(a)
+    let above = std.f32.max(-a.origin, 0.0)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("list", ui.Box { h: .Fill, style: clip }) { mut v =>
+        if a.origin > 0.0 { v.rect("lead", ui.Box { h: .Fixed(a.origin), style: ui.StyleId.none() }) }
+        v.col("slide", ui.Box { h: .Fixed(std.f32.max(tall - above, 0.0)), justify: .End }) { mut v =>
+            v.col("content", ui.Box { h: .Fixed(tall) }) { mut v => list_body(a, mut v) }
         }
-        gap(n - last, "below", mut v)
     }
 }
 
@@ -674,6 +736,11 @@ priv fn view(a: App, mut v: ui.View<drain.Msg>) {
     let pad = ui.Insets { left: a.insets.left, top: a.insets.top, right: a.insets.right, bottom: a.insets.bottom, specified: true }
     // `search_field` names the input by this path.
     v.col("window", ui.Box { h: .Fill }) { mut v =>
+        if a.native {
+            // Signed out, the whole screen is UIKit's.
+            v.col("root", ui.Box { h: .Fill, style: root }) { mut v => if s.screen == .Inbox { native_list(a, mut v) } }
+            return
+        }
         v.col("root", ui.Box { h: .Fill, pad, style: root }) { mut v =>
             if s.screen != .Inbox {
                 welcome(a, mut v)
