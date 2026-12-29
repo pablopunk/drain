@@ -12,7 +12,7 @@
 		B10000000000000000000004 = {isa = PBXContainerItemProxy; containerPortal = A10000000000000000000009; proxyType = 1; remoteGlobalIDString = A10000000000000000000008; remoteInfo = drain; };
 		B10000000000000000000005 = {isa = PBXTargetDependency; target = A10000000000000000000008; targetProxy = B10000000000000000000004; };
 		B10000000000000000000006 /* UITests */ = {isa = PBXNativeTarget; buildConfigurationList = B10000000000000000000007; buildPhases = (B10000000000000000000003, ); buildRules = (); dependencies = (B10000000000000000000005, ); fileSystemSynchronizedGroups = (B10000000000000000000001, ); name = UITests; productName = UITests; productReference = B10000000000000000000002; productType = "com.apple.product-type.bundle.ui-testing"; };
-		B10000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (B10000000000000000000008, ); defaultConfigurationName = Debug; };
+		B10000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (B10000000000000000000008, B10000000000000000000009, ); defaultConfigurationName = Debug; };
 		B10000000000000000000008 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
 			CLANG_ENABLE_MODULES = YES;
 			CLANG_ENABLE_OBJC_ARC = YES;
@@ -21,15 +21,25 @@
 			PRODUCT_NAME = "$(TARGET_NAME)";
 			TEST_TARGET_NAME = drain;
 		}; name = Debug; };
+		B10000000000000000000009 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+			CLANG_ENABLE_MODULES = YES;
+			CLANG_ENABLE_OBJC_ARC = YES;
+			GENERATE_INFOPLIST_FILE = YES;
+			PRODUCT_BUNDLE_IDENTIFIER = com.pablopunk.drain.uitests;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+			TEST_TARGET_NAME = drain;
+		}; name = Release; };
 		A10000000000000000000004 = {isa = PBXGroup; children = (A10000000000000000000001, A10000000000000000000002, B10000000000000000000001, A10000000000000000000005, ); sourceTree = "<group>"; };
 		A10000000000000000000005 /* Products */ = {isa = PBXGroup; children = (A10000000000000000000003, B10000000000000000000002, ); name = Products; sourceTree = "<group>"; };
 		A10000000000000000000006 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		A10000000000000000000007 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		A10000000000000000000008 /* drain */ = {isa = PBXNativeTarget; buildConfigurationList = A1000000000000000000000A; buildPhases = (A10000000000000000000006, A10000000000000000000007, ); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (A10000000000000000000001, A10000000000000000000002, ); name = drain; productName = drain; productReference = A10000000000000000000003; productType = "com.apple.product-type.application"; };
+		A1000000000000000000000E /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000008 /* drain */ = {isa = PBXNativeTarget; buildConfigurationList = A1000000000000000000000A; buildPhases = (A10000000000000000000006, A10000000000000000000007, A1000000000000000000000E, ); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (A10000000000000000000001, A10000000000000000000002, ); name = drain; productName = drain; productReference = A10000000000000000000003; productType = "com.apple.product-type.application"; };
 		A10000000000000000000009 /* Project */ = {isa = PBXProject; attributes = {LastUpgradeCheck = 2700; }; buildConfigurationList = A1000000000000000000000C; developmentRegion = en; knownRegions = (en, Base, ); mainGroup = A10000000000000000000004; preferredProjectObjectVersion = 77; productRefGroup = A10000000000000000000005; projectDirPath = ""; projectRoot = ""; targets = (A10000000000000000000008, B10000000000000000000006, ); };
-		A1000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000B, ); defaultConfigurationName = Debug; };
+		A1000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000B, A1000000000000000000000F, ); defaultConfigurationName = Debug; };
 		A1000000000000000000000B /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
 			ARCHS = arm64;
+			ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 			CLANG_C_LANGUAGE_STANDARD = gnu23;
 			CLANG_ENABLE_MODULES = YES;
 			CLANG_ENABLE_OBJC_ARC = YES;
@@ -38,17 +48,40 @@
 			HEADER_SEARCH_PATHS = ("$(SRCROOT)/Host", "$(SRCROOT)/Host/ios", "$(SRCROOT)/Host/mac", );
 			INFOPLIST_FILE = Info.plist;
 			LIBRARY_SEARCH_PATHS = "$(SRCROOT)/lib/$(PLATFORM_NAME)";
-			MARKETING_VERSION = 0.0.7;
+			MARKETING_VERSION = 0.1;
+			CURRENT_PROJECT_VERSION = 1;
 			OTHER_LDFLAGS = ("-ldrain", "-framework", UIKit, "-framework", Metal, "-framework", QuartzCore, "-framework", CoreText, "-framework", CoreGraphics, "-framework", ImageIO, "-framework", UniformTypeIdentifiers, "-framework", CoreVideo, "-framework", IOSurface, "-framework", Security, "-framework", SafariServices, "-framework", WebKit, "-framework", AuthenticationServices, "-framework", Network, "-framework", QuickLook, );
 			PRODUCT_BUNDLE_IDENTIFIER = com.pablopunk.drain;
 			PRODUCT_NAME = "$(TARGET_NAME)";
 			TARGETED_DEVICE_FAMILY = 1;
 		}; name = Debug; };
-		A1000000000000000000000C = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000D, ); defaultConfigurationName = Debug; };
+		A1000000000000000000000F /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+			ARCHS = arm64;
+			ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+			CLANG_C_LANGUAGE_STANDARD = gnu23;
+			CLANG_ENABLE_MODULES = YES;
+			CLANG_ENABLE_OBJC_ARC = YES;
+			CODE_SIGN_STYLE = Automatic;
+			GENERATE_INFOPLIST_FILE = NO;
+			HEADER_SEARCH_PATHS = ("$(SRCROOT)/Host", "$(SRCROOT)/Host/ios", "$(SRCROOT)/Host/mac", );
+			INFOPLIST_FILE = Info.plist;
+			LIBRARY_SEARCH_PATHS = "$(SRCROOT)/lib/$(PLATFORM_NAME)";
+			MARKETING_VERSION = 0.1;
+			CURRENT_PROJECT_VERSION = 1;
+			OTHER_LDFLAGS = ("-ldrain", "-framework", UIKit, "-framework", Metal, "-framework", QuartzCore, "-framework", CoreText, "-framework", CoreGraphics, "-framework", ImageIO, "-framework", UniformTypeIdentifiers, "-framework", CoreVideo, "-framework", IOSurface, "-framework", Security, "-framework", SafariServices, "-framework", WebKit, "-framework", AuthenticationServices, "-framework", Network, "-framework", QuickLook, );
+			PRODUCT_BUNDLE_IDENTIFIER = com.pablopunk.drain;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+			TARGETED_DEVICE_FAMILY = 1;
+		}; name = Release; };
+		A1000000000000000000000C = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000D, A10000000000000000000010, ); defaultConfigurationName = Debug; };
 		A1000000000000000000000D /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
 			IPHONEOS_DEPLOYMENT_TARGET = 17.4;
 			SDKROOT = iphoneos;
 		}; name = Debug; };
+		A10000000000000000000010 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+			IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+			SDKROOT = iphoneos;
+		}; name = Release; };
 	};
 	rootObject = A10000000000000000000009;
 }

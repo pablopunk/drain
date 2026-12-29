@@ -2,7 +2,7 @@
 <Scheme LastUpgradeVersion="2700" version="1.7">
   <BuildAction>
     <BuildActionEntries>
-      <BuildActionEntry buildForRunning="YES" buildForTesting="YES"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A10000000000000000000008" BuildableName="drain.app" BlueprintName="drain" ReferencedContainer="container:drain.xcodeproj"/></BuildActionEntry>
+      <BuildActionEntry buildForRunning="YES" buildForTesting="YES" buildForArchiving="YES"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A10000000000000000000008" BuildableName="drain.app" BlueprintName="drain" ReferencedContainer="container:drain.xcodeproj"/></BuildActionEntry>
     </BuildActionEntries>
   </BuildAction>
   <TestAction buildConfiguration="Debug">
@@ -13,4 +13,5 @@
   <LaunchAction buildConfiguration="Debug">
     <BuildableProductRunnable><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A10000000000000000000008" BuildableName="drain.app" BlueprintName="drain" ReferencedContainer="container:drain.xcodeproj"/></BuildableProductRunnable>
   </LaunchAction>
+  <ArchiveAction buildConfiguration="Release"/>
 </Scheme>
