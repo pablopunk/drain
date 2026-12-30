@@ -14,7 +14,7 @@ test "the PKCE verifier and challenge match RFC 7636" {
 }
 
 test "the consent URL asks for gmail.modify over loopback with S256" {
-    let url = auth_url(app().id, 40123, "st4te", "ch4llenge")
+    let url = auth_url(app().id, redirect_uri(40123), "st4te", "ch4llenge")
     assert url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?client_id=123-abc.apps.googleusercontent.com&")
     assert url.contains("&redirect_uri=http%3A%2F%2F127.0.0.1%3A40123&")
     assert url.contains("&response_type=code&")
@@ -36,7 +36,7 @@ test "the redirect gives the code only when the state matches" {
 }
 
 test "the token forms are percent encoded" {
-    let exchange = exchange_form(app(), "4/0Acode", "verifier", 5000)
+    let exchange = exchange_form(app(), "4/0Acode", "verifier", redirect_uri(5000))
     assert exchange == "client_id=123-abc.apps.googleusercontent.com&client_secret=not%2Fa%2Breal%20secret&code=4%2F0Acode&code_verifier=verifier&grant_type=authorization_code&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000"
     let refresh = refresh_form(app(), "1//refresh")
     assert refresh.ends_with("&refresh_token=1%2F%2Frefresh&grant_type=refresh_token")

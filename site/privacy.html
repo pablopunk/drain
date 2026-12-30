@@ -12,14 +12,14 @@
 <nav><a href="/">&larr; drain</a></nav>
 <main>
 <h1>Privacy policy</h1>
-<p class="muted">Effective 27 December 2026</p>
+<p class="muted">Effective 30 December 2026</p>
 
-<p>drain is a desktop email client that runs on your computer, published as open source by an individual developer (<a href="https://github.com/pablopunk">pablopunk</a>). This policy covers the drain app and this website.</p>
+<p>drain is an email client that runs on your computer or phone, published as open source by an individual developer (<a href="https://github.com/pablopunk">pablopunk</a>). This policy covers the drain apps and this website. Where it says "your computer", the same goes for your phone unless a <a href="#phones">phone</a> does it differently.</p>
 <p class="note">drain is an early prototype.</p>
 
 <h2>In short</h2>
 <ul>
-<li>drain talks to Google directly from your computer.</li>
+<li>drain talks to Google directly from your computer or phone.</li>
 <li>The developer runs no servers for drain. drain does not store or transmit Gmail data, or any other restricted-scope data, on any server operated by the developer.</li>
 <li>The developer cannot read your mail.</li>
 <li>No analytics, telemetry or ads. Your data is not sold.</li>
@@ -46,6 +46,14 @@
 <li><strong>Attachments</strong>: when you save a file it goes to Downloads. When you open a supported file with the system viewer it is written to a private temporary directory. HTML messages are displayed in a local WebKit viewer with scripts and remote resources blocked. Remote images are off until you ask for a message's images; loading them shows each image's host your IP address and that you opened the message.</li>
 <li><strong>Sender icons</strong>: cached in <code>~/.cache/drain/favicons</code>. The file names are sender domain names.</li>
 </ul>
+<h3 id="phones">On iPhone and Android</h3>
+<ul>
+<li>Sign-in tokens and your OpenRouter key are in the iOS Keychain, or encrypted with a key from the Android Keystore. Everything else above is in the app's private storage, and deleting the app deletes it. The iOS Keychain can outlive the app, so sign out before deleting it.</li>
+<li>You sign in to Google in the system's browser, which hands the result back to the app.</li>
+<li>HTML messages are shown in the system's web view, with scripts and remote resources blocked as above.</li>
+</ul>
+<h3>Connecting another device</h3>
+<p>"Connect another device" shows codes on your screen that hold your sign-in tokens, addresses, AI categories and OpenRouter key, after asking you. The other device reads them with its camera, on the device: nothing goes over the network or to the developer. Anyone who sees the codes could read your mail, so they go away by themselves after two minutes.</p>
 <p>Data on your computer is protected by your computer's own security. Connections to Google use HTTPS.</p>
 
 <h2>Sender icons (favicons)</h2>
@@ -90,7 +98,7 @@
 <p>The developer holds no copy of your data, so there is nothing to delete on their side.</p>
 
 <h2>This website and issue reports</h2>
-<p>This site has no cookies, scripts or analytics. It is hosted on Vercel, and Vercel may log visitors' IP addresses under <a href="https://vercel.com/legal/privacy-policy">its privacy policy</a>. Anything you post in a GitHub issue is public, so do not include mail contents or tokens.</p>
+<p>This site has no cookies or analytics. It is hosted on Vercel, and Vercel may log visitors' IP addresses under <a href="https://vercel.com/legal/privacy-policy">its privacy policy</a>. Anything you post in a GitHub issue is public, so do not include mail contents or tokens.</p>
 
 <h2>Changes</h2>
 <p>Changes are published on this page with a new effective date; the history is in the <a href="https://github.com/pablopunk/drain/commits/main/site/privacy.html">repository</a>. If drain starts using Google data in a new way, it will ask for your consent first.</p>

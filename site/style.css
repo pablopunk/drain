@@ -82,12 +82,19 @@ body.landing {
 @media (prefers-reduced-motion: reduce) {
   .blood-rain { display: none; }
 }
-.landing main { max-width: 60rem; margin: 0 auto; padding-top: clamp(2.5rem, 8vh, 5rem); }
+.landing main { max-width: 72rem; margin: 0 auto; padding-top: clamp(2.5rem, 8vh, 5rem); }
 .landing .icon { margin: 0 auto 1rem; }
 .landing p { margin: .5rem 0; }
 .landing a { color: #ff9aa1; }
 .landing a:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
-.landing .preview { display: block; width: 100%; margin: 2.5rem auto 0; border: 1px solid #5b3940; border-radius: .75rem; }
+/* Both as tall as each other: the columns are the two pictures' proportions. */
+.landing .stage { display: grid; grid-template-columns: 1.3333fr .46fr; gap: clamp(.75rem, 2vw, 1.5rem); margin: 2.5rem auto 0; }
+.landing .stage > * { display: block; width: 100%; height: auto; border: 1px solid #5b3940; border-radius: .75rem; }
+.landing .stage video { border-radius: 1.75rem; background: #000; }
+@media (max-width: 48rem) {
+  .landing .stage { grid-template-columns: 1fr; }
+  .landing .stage video { order: -1; max-width: 17rem; margin: 0 auto; border-radius: 2rem; }
+}
 .landing footer { display: flex; justify-content: center; gap: 1.5rem; margin: 2.5rem 0; }
 .landing footer a { margin: 0; }
 .landing .features { list-style: none; padding: 0; margin: .75rem 0; }

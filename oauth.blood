@@ -50,12 +50,7 @@ priv fn push_pair(mut s: str, key: str, value: str) {
 
 /// The consent page to open in the browser. It holds nothing secret: the challenge is a hash of
 /// the verifier, and the verifier stays here.
-pub fn auth_url(client_id: str, port: u16, state: str, challenge: str) -> str {
-    auth_url_to(client_id, redirect_uri(port), state, challenge)
-}
-
-/// `auth_url` for a redirect that is not the loopback port.
-pub fn auth_url_to(client_id: str, redirect: str, state: str, challenge: str) -> str {
+pub fn auth_url(client_id: str, redirect: str, state: str, challenge: str) -> str {
     let url = "$AUTH_URL?"
     push_pair(mut url, "client_id", client_id)
     push_pair(mut url, "redirect_uri", redirect)
@@ -118,12 +113,7 @@ priv fn decode(s: str) -> str {
 }
 
 /// The form that trades an authorization code for tokens.
-pub fn exchange_form(app: App, code: str, verifier: str, port: u16) -> str {
-    exchange_form_to(app, code, verifier, redirect_uri(port))
-}
-
-/// `exchange_form` for a redirect that is not the loopback port.
-pub fn exchange_form_to(app: App, code: str, verifier: str, redirect: str) -> str {
+pub fn exchange_form(app: App, code: str, verifier: str, redirect: str) -> str {
     let body = ""
     push_pair(mut body, "client_id", app.id)
     // An iOS client has none.

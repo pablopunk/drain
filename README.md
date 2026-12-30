@@ -10,7 +10,7 @@
 
 ## Install
 
-Linux (x86_64, arm64) and macOS 15 or newer (Apple silicon). Not Windows yet.
+Linux (x86_64, arm64) and macOS 15 or newer (Apple silicon). Not Windows yet. The iPhone and Android apps are [in the works](mobile).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/pablopunk/drain/main/install.sh | sh

@@ -19,7 +19,7 @@ test "accounts are called by the shortest thing that tells them apart" {
 }
 
 test "Google is asked to let the user choose the account" {
-    assert drain.oauth.auth_url("id", 1, "s", "c").contains("prompt=select_account%20consent")
+    assert drain.oauth.auth_url("id", "http://127.0.0.1:1", "s", "c").contains("prompt=select_account%20consent")
 }
 
 test "the saved list reads back, and anything else is left alone" {

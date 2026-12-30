@@ -562,7 +562,7 @@ priv fn begin_sign_in(mut c: Client) needs { std.sys.Process, std.sys.Net, std.s
         return
     }
     c.redirect_uri = back
-    let url = drain.oauth.auth_url_to(app.id, c.redirect_uri, c.state, drain.signin.challenge(c.verifier))
+    let url = drain.oauth.auth_url(app.id, c.redirect_uri, c.state, drain.signin.challenge(c.verifier))
     c.deadline = std.sys.Clock.now() + SIGN_IN_WAIT_NS
     if !c.redirect.show(url) {
         c.redirect.stop()
@@ -588,7 +588,7 @@ priv fn serve(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Clock
 
 priv fn exchange(mut c: Client, code: str) needs { std.sys.Process } {
     let .Some(app) = c.app else { return }
-    let form = drain.oauth.exchange_form_to(app, code, c.verifier, c.redirect_uri)
+    let form = drain.oauth.exchange_form(app, code, c.verifier, c.redirect_uri)
     c.verifier = ""
     c.events.push(.Progress("Finishing sign-in…"))
     if !send_request(mut c, .Exchange, drain.curl.post_form(drain.oauth.TOKEN_URL, form)) {
