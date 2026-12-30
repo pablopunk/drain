@@ -28,9 +28,11 @@ pub linear struct Client {
     /// The current request already got a new access token once.
     priv retried: bool = false
     // The sign-in under way.
-    priv loopback: drain.signin.Listener
+    priv redirect: drain.browser.Redirect
     priv state: str = ""
     priv verifier: str = ""
+    /// The redirect URI the sign-in under way asked for.
+    priv redirect_uri: str = ""
     priv deadline: u64 = 0
     // The inbox.
     priv held: Held = Held {}
@@ -78,6 +80,8 @@ pub linear struct Client {
     priv registered: Vec<drain.accounts.Entry> = []
     /// Keep `key` whatever address signs in.
     priv keep_key: bool = false
+    /// A sign-in moved from the desktop refreshes with the client saved beside it (`transfer`).
+    priv own_client: bool = false
     /// Stands in for the keyring program in tests; empty everywhere else.
     priv keyring: str = ""
     priv message: Option<FullMessage> = .None
@@ -87,8 +91,8 @@ pub linear struct Client {
 pub fn Client.new(home: str) -> Client needs { std.sys.Fs } {
     let path = drain.oauth.client_path(home)
     let file: Option<str> = if std.sys.Fs.exists(path) ?? false { .Some(std.sys.Fs.read_text(path) ?? "") } else { .None }
-    let app = drain.oauth.choose_client(file, drain.builtin.CLIENT_ID, drain.builtin.CLIENT_SECRET)
-    Client { home: home.clone(), app, job: .None, loopback: drain.signin.Listener.new() }
+    let app = drain.browser.client(file)
+    Client { home: home.clone(), app, job: .None, redirect: drain.browser.Redirect.new(), own_client: drain.browser.KEEPS_CLIENTS }
 }
 
 /// Which keyring entry to read.
@@ -102,8 +106,16 @@ pub fn Client.signing_in(mut c: Client, registered: Vec<drain.accounts.Entry>, k
     c.keep_key = keep_key
 }
 
+/// The refresh token and the client it was issued to, to move to a phone.
+pub fn Client.sign_in_of(c: Client) -> Option<(str, drain.oauth.App)> {
+    let .Some(app) = c.app else { return .None }
+    if c.refresh.is_empty() { return .None }
+    .Some((c.refresh.clone(), app.clone()))
+}
+
 /// Takes the tokens of `from`, a new sign-in to the same account, and loads again.
 pub fn Client.adopt(mut c: Client, from: Client) {
+    c.app = from.app.clone()
     c.refresh = from.refresh.clone()
     c.access = from.access.clone()
     c.expires = from.expires
@@ -116,7 +128,7 @@ pub fn Client.adopt(mut c: Client, from: Client) {
 
 /// Gives up a sign-in under way, saying nothing.
 pub fn Client.send_cancel(mut c: Client) needs { std.sys.Process, std.sys.Net } {
-    c.loopback.stop()
+    c.redirect.stop()
     if c.stage == .Exchange || c.stage == .Identify { stop_job(mut c) }
     c.queue.clear()
 }
@@ -231,9 +243,9 @@ priv fn urgent(mut c: Client, move request: drain.mail.Request) needs { std.sys.
 
 /// Moves the work along and returns what finished since the last call.
 pub fn Client.poll(mut c: Client) -> Vec<drain.mail.Event> needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
-    if c.loopback.active() { serve(mut c) }
+    if c.redirect.active() { serve(mut c) }
     collect(mut c)
-    if c.job.is_none() && !c.loopback.active() && !c.queue.is_empty() { begin(mut c) }
+    if c.job.is_none() && !c.redirect.active() && !c.queue.is_empty() { begin(mut c) }
     std.mem.take(mut c.events)
 }
 
@@ -241,7 +253,7 @@ pub fn Client.poll(mut c: Client) -> Vec<drain.mail.Event> needs { std.sys.Proce
 pub fn Client.account(c: Client) -> str { c.account.clone() }
 
 pub fn Client.busy(c: Client) -> bool {
-    c.job.is_some() || c.loopback.active() || !c.queue.is_empty() || !c.events.is_empty()
+    c.job.is_some() || c.redirect.active() || !c.queue.is_empty() || !c.events.is_empty()
 }
 
 /// Whether the saved sign-in is being written or deleted, which closing must not cut short.
@@ -252,12 +264,12 @@ pub fn Client.storing(c: Client) -> bool {
 /// Stops whatever is running and closes the sign-in port.
 pub fn Client.close(move c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
     remove_dir(mut c)
-    let Client { job, loopback, .. } = move c
+    let Client { job, redirect, .. } = move c
     match move job {
         .Some(j) => j.kill()
         .None => {}
     }
-    loopback.close()
+    redirect.close()
 }
 
 // Requests
@@ -301,6 +313,8 @@ priv fn pop(mut c: Client) {
 
 /// Reports that the current request did not work, and drops it.
 priv fn fail_front(mut c: Client, why: str) {
+    // A load that fails before the address is known asks for it again the next time.
+    if c.queue.get_view(0) is .Some(.Load) { c.asked_account = false }
     // Without the labels the rows only lack their chips, so that is not worth a message.
     // Nor, without the address, do requests to the model only say less.
     if c.queue.get_view(0) is .Some(.Labels) || c.queue.get_view(0) is .Some(.Profile) {
@@ -351,14 +365,14 @@ priv fn need_sign_in(mut c: Client, why: str) {
 }
 
 priv fn cancel_sign_in(mut c: Client) needs { std.sys.Process, std.sys.Net } {
-    c.loopback.stop()
+    c.redirect.stop()
     // Not the job that deletes an old token, which may still be running.
     if c.stage == .Exchange || c.stage == .Identify || c.stage == .Store { stop_job(mut c) }
     need_sign_in(mut c, "")
 }
 
 priv fn sign_out(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
-    c.loopback.stop()
+    c.redirect.stop()
     stop_job(mut c)
     remove_dir(mut c)
     need_sign_in(mut c, "Signed out")
@@ -371,22 +385,15 @@ priv fn forget(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
     c.access = ""
     // Nothing to remove on a machine with a keyring.
     let _ = (try std.sys.Fs.remove(drain.keyring.token_path(c.home, c.key))).is_ok()
-    let call = drain.keyring.clear(std.os.target(), c.key)
-    let program = keyring_program(c, call.program)
-    let _ = run(mut c, .Clear, program, call.args, call.input)
-}
-
-priv fn keyring_program(c: Client, program: str) -> str {
-    if c.keyring.is_empty() { program.clone() } else { c.keyring.clone() }
+    if c.own_client { drain.secrets.delete(std.os.target(), c.keyring, drain.transfer.client_account(c.key)) }
+    let started = try drain.secrets.clear(std.os.target(), c.keyring, c.key)
+    let _ = run(mut c, .Clear, move started)
 }
 
 // Jobs
 
-/// Starts a background program, or returns false when it could not be started.
-priv fn run(mut c: Client, stage: Stage, program: str, args: [str], input: str) -> bool needs { std.sys.Process } {
-    let started = if stage == .ReadAttachment || stage == .ReadMessage || stage == .ReadBody {
-        try drain.job.start_with_limit(program, args, input, 36_700_160)
-    } else { try drain.job.start(program, args, input) }
+/// Takes a job just started as the one for `stage`, or returns false when it could not be.
+priv fn run(mut c: Client, stage: Stage, move started: Result<drain.job.Job, std.sys.IoError>) -> bool needs { std.sys.Process } {
     match move started {
         .Ok(job) => {
             stop_job(mut c)
@@ -415,11 +422,20 @@ priv fn stop_job(mut c: Client) needs { std.sys.Process } {
     c.stage = .Idle
 }
 
-priv fn curl(mut c: Client, stage: Stage, move config: str) needs { std.sys.Process } {
+priv fn curl(mut c: Client, stage: Stage, move request: drain.curl.Request) needs { std.sys.Process } {
+    if !send_request(mut c, stage, move request) { fail_front(mut c, "curl isn't installed") }
+}
+
+priv fn send_request(mut c: Client, stage: Stage, move request: drain.curl.Request) -> bool needs { std.sys.Process } {
     if !c.api.is_empty() {
-        config = config.replace("https://gmail.googleapis.com", c.api).replace("https://oauth2.googleapis.com", c.api).replace("proto = \"=https\"", "proto = \"=http\"\nnoproxy = \"127.0.0.1\"")
+        for i in 0..request.urls.len() {
+            request.urls[i] = request.urls[i].replace("https://gmail.googleapis.com", c.api).replace("https://oauth2.googleapis.com", c.api)
+        }
     }
-    if !run(mut c, stage, "curl", drain.curl.ARGS, config) { fail_front(mut c, "curl isn't installed") }
+    let started = if stage == .ReadAttachment || stage == .ReadMessage || stage == .ReadBody {
+        try drain.http.start_with_limit(request, 36_700_160)
+    } else { try drain.http.start(request) }
+    run(mut c, stage, move started)
 }
 
 priv fn collect(mut c: Client) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
@@ -478,13 +494,17 @@ priv fn finish(mut c: Client, stage: Stage, move done: drain.job.Done) needs { s
 // The saved sign-in
 
 priv fn begin_lookup(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
+    if c.own_client
+        && drain.secrets.read(std.os.target(), c.keyring, drain.transfer.client_account(c.key)) is .Some(saved)
+        && drain.transfer.parse_client(saved) is .Some(app) {
+        c.app = .Some(app)
+    }
     if c.app.is_none() {
         need_sign_in(mut c, no_client(c.home))
         return
     }
-    let call = drain.keyring.lookup(std.os.target(), c.key)
-    let program = keyring_program(c, call.program)
-    if !run(mut c, .Lookup, program, call.args, call.input) {
+    let started = try drain.secrets.lookup(std.os.target(), c.keyring, c.key)
+    if !run(mut c, .Lookup, move started) {
         found_token(mut c, read_token_file(c))
     }
 }
@@ -513,11 +533,12 @@ priv fn signed_in(mut c: Client) {
 }
 
 priv fn save_token(mut c: Client) needs { std.sys.Process, std.sys.Fs } {
-    let call = drain.keyring.store(std.os.target(), c.key, c.refresh)
-    let program = keyring_program(c, call.program)
-    if run(mut c, .Store, program, call.args, call.input) { return }
+    // A sign-in made here is this device's client's.
+    if c.own_client { drain.secrets.delete(std.os.target(), c.keyring, drain.transfer.client_account(c.key)) }
+    let started = try drain.secrets.store(std.os.target(), c.keyring, c.key, c.refresh)
+    if run(mut c, .Store, move started) { return }
     match try drain.keyring.write_private(drain.keyring.token_path(c.home, c.key), c.refresh) {
-        .Ok(_) => c.events.push(.Warning("No ${call.program}: the sign-in is saved in ~/.config/drain (mode 600), not the keyring"))
+        .Ok(_) => c.events.push(.Warning("No ${drain.secrets.name(std.os.target())}: the sign-in is saved in ~/.config/drain (mode 600), not the keyring"))
         .Err(_) => c.events.push(.Warning("Couldn't save the sign-in; sign in again next time"))
     }
     signed_in(mut c)
@@ -536,14 +557,15 @@ priv fn begin_sign_in(mut c: Client) needs { std.sys.Process, std.sys.Net, std.s
     }
     c.verifier = secrets.verifier.clone()
     c.state = secrets.state.clone()
-    let .Some(port) = c.loopback.open() else {
+    let .Some(back) = c.redirect.open(app) else {
         need_sign_in(mut c, "Couldn't listen on 127.0.0.1")
         return
     }
-    let url = drain.oauth.auth_url(app.id, port, c.state, drain.signin.challenge(c.verifier))
+    c.redirect_uri = back
+    let url = drain.oauth.auth_url(app.id, c.redirect_uri, c.state, drain.signin.challenge(c.verifier))
     c.deadline = std.sys.Clock.now() + SIGN_IN_WAIT_NS
-    if !drain.signin.open_browser(drain.signin.default_opener(), url) {
-        c.loopback.stop()
+    if !c.redirect.show(url) {
+        c.redirect.stop()
         need_sign_in(mut c, "Couldn't open a browser")
     }
 }
@@ -551,42 +573,25 @@ priv fn begin_sign_in(mut c: Client) needs { std.sys.Process, std.sys.Net, std.s
 /// Answers the requests on the loopback port until the browser's redirect arrives.
 priv fn serve(mut c: Client) needs { std.sys.Process, std.sys.Net, std.sys.Clock } {
     if std.sys.Clock.now() > c.deadline {
-        c.loopback.stop()
+        c.redirect.stop()
         need_sign_in(mut c, "Sign-in timed out")
         return
     }
-    loop {
-        match move c.loopback.request() {
-            .None => break
-            .Some(request) => {
-                let r = request
-                let found = drain.oauth.parse_callback(r.head, c.state)
-                r.answer(drain.oauth.page(found is .Code(_)))
-                match found {
-                    .Other => {}
-                    .Denied(why) => {
-                        c.loopback.stop()
-                        need_sign_in(mut c, "Google sign-in was not completed ($why)")
-                        return
-                    }
-                    .Code(code) => {
-                        let port = c.loopback.port
-                        c.loopback.stop()
-                        exchange(mut c, code, port)
-                        return
-                    }
-                }
-            }
-        }
+    let .Some(found) = c.redirect.take(c.state) else { return }
+    c.redirect.stop()
+    match found {
+        .Other => {}
+        .Denied(why) => need_sign_in(mut c, "Google sign-in was not completed ($why)")
+        .Code(code) => exchange(mut c, code)
     }
 }
 
-priv fn exchange(mut c: Client, code: str, port: u16) needs { std.sys.Process } {
+priv fn exchange(mut c: Client, code: str) needs { std.sys.Process } {
     let .Some(app) = c.app else { return }
-    let form = drain.oauth.exchange_form(app, code, c.verifier, port)
+    let form = drain.oauth.exchange_form(app, code, c.verifier, c.redirect_uri)
     c.verifier = ""
     c.events.push(.Progress("Finishing sign-in…"))
-    if !run(mut c, .Exchange, "curl", drain.curl.ARGS, drain.curl.post_form(drain.oauth.TOKEN_URL, form)) {
+    if !send_request(mut c, .Exchange, drain.curl.post_form(drain.oauth.TOKEN_URL, form)) {
         need_sign_in(mut c, "curl isn't installed")
     }
 }
@@ -712,13 +717,15 @@ priv fn refreshed(mut c: Client, done: drain.job.Done) needs { std.sys.Process, 
     match drain.oauth.parse_tokens(drain.curl.response(done.out).body) {
         .Granted(t) => keep_access(mut c, t)
         .Refused(why) => {
-            if why != "invalid_grant" {
+            // A client kept with its account (on a phone, the desktop's) can stop being taken.
+            let gone = why == "invalid_grant" || why == "invalid_client" && c.own_client
+            if !gone {
                 fail_front(mut c, "Google refused the sign-in: $why")
                 return
             }
             // Refresh tokens of an app in testing last 7 days.
             if c.queue.get_view(0) is .Some(.Apply(_)) { c.events.push(.ApplyFailed { why: "the sign-in expired" }) }
-            need_sign_in(mut c, "Your Google sign-in expired: sign in again")
+            need_sign_in(mut c, if why == "invalid_grant" { "Your Google sign-in expired: sign in again" } else { "Google no longer takes this sign-in: sign in again" })
             forget(mut c)
         }
     }

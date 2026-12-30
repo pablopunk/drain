@@ -1,0 +1,151 @@
+/// The transfer format: there and back, and everything it must turn down. Made-up data only.
+namespace drain.transfer
+
+priv fn desktop_app() -> drain.oauth.App { drain.oauth.App { id: "111-desk.apps.googleusercontent.com", secret: "made-up-secret" } }
+
+priv fn sample() -> Bundle {
+    let config = drain.categories.Config { enabled: true, model: "openai/gpt-6-luna-decisions", threshold: 0.75 }
+    config.categories.push(drain.categories.Category { id: "k1", name: "Invoices", description: "Bills and receipts, \"quoted\" — ñ" })
+    config.categories.push(drain.categories.Category { id: "k2", name: "Travel", description: "" })
+    bundle([
+        SignedIn { address: "ada@example.org", token: "1//made-up-token-ada_0123456789", app: desktop_app() },
+        SignedIn { address: "bob@example.com", token: "1//made-up-token-bob_0123456789", app: desktop_app() }
+    ], config, "sk-or-v1-madeup0123456789")
+}
+
+priv fn parts_of(b: Bundle) -> Vec<str> {
+    match move pack(b) {
+        .Parts(p) => p
+        .Refused(_) => []
+    }
+}
+
+priv fn same(a: Bundle, b: Bundle) -> bool { std.json.encode(a) == std.json.encode(b) }
+
+test "a bundle comes back whole from its parts, in any order and more than once" {
+    let b = sample()
+    let parts = parts_of(b)
+    assert parts.len() > 1
+    let c = Collector {}
+    let done = false
+    // Backwards, each twice.
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        for _ in 0..2u64 {
+            if done { break }
+            match move c.take(parts[i]) {
+                .More => {}
+                .Done(got) => { assert same(got, b); done = true }
+                .Ignored(_) => assert false
+            }
+        }
+    }
+    assert done && c.got == 0
+    let config = settings(b)
+    assert config.enabled && config.threshold == 0.75 && config.categories.len() == 2 && config.categories[0].id == "k1"
+}
+
+test "the client is carried once, however many accounts it signed in" {
+    let b = sample()
+    assert b.clients.len() == 1 && b.accounts[0].client == 0 && b.accounts[1].client == 0
+}
+
+test "every part fits a version 13 code" {
+    for part in parts_of(sample()) { assert part.len() <= drain.qr.capacity(13) }
+}
+
+priv fn refused(mut c: Collector, text: str) -> str {
+    match move c.take(text) {
+        .Ignored(why) => why
+        _ => ""
+    }
+}
+
+priv fn repeated(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+test "garbage is turned down without harm" {
+    let c = Collector {}
+    let sha = repeated("a", 43)
+    for text in [
+        "", "hello", "https://example.org", "drain1.", "drain1....", "drain1.$sha.0.0.abc", "drain1.$sha.5.3.abc", "drain1.$sha.0.65.abc",
+        "drain1.$sha.x.2.abc", "drain1.short.0.1.abc", "drain1.$sha.0.1.", "drain1.$sha.0.1.a b", "drain1.$sha.0.1.abc.def",
+        "drain1.$sha.99999999999999999999.2.abc", "drain1.$sha.0.99999999999999999999.abc", repeated("drain1.", 100), "\u{1f}\n\t"
+    ] {
+        assert refused(mut c, text) == "Not a drain code"
+    }
+    assert refused(mut c, "drain2.anything.at.all") == "Update drain on this device first"
+    assert c.got == 0
+    // Well formed, but not what its hash says.
+    assert refused(mut c, "drain1.$sha.0.1.abcd").starts_with("The codes didn't add up")
+}
+
+test "parts of two transfers don't mix: the newest one starts over" {
+    let first = sample()
+    let second = sample()
+    second.key = ""
+    let a = parts_of(first)
+    let b = parts_of(second)
+    assert a.len() > 1 && b.len() > 1
+    let c = Collector {}
+    assert c.take(a[0]) is .More
+    assert c.got == 1
+    assert c.take(b[0]) is .More
+    assert c.got == 1
+    let done = false
+    for i in 1..b.len() {
+        if c.take(b[i]) is .Done(got) { assert same(got, second); done = true }
+    }
+    assert done
+}
+
+test "a count that changes under the same hash is turned down" {
+    let parts = parts_of(sample())
+    let c = Collector {}
+    assert c.take(parts[0]) is .More
+    let fields = parts[1].split(".")
+    assert refused(mut c, "drain1.${fields[1]}.1.60.${fields[4]}") == "Not a drain code"
+    assert c.got == 1
+}
+
+priv fn sealed(json: str) -> Vec<str> {
+    let sha = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(json)), .UrlNoPad)
+    ["drain1.$sha.0.1.${std.enc.base64_str(std.bytes.of_str(json), .UrlNoPad)}"]
+}
+
+priv fn takes(json: str) -> bool {
+    let c = Collector {}
+    c.take(sealed(json)[0]) is .Done(_)
+}
+
+test "a whole that hashes right is still checked field by field" {
+    let good = "{\"clients\":[{\"id\":\"i\",\"secret\":\"\"}],\"accounts\":[{\"address\":\"a@b.c\",\"token\":\"t\",\"client\":0}],\"ai\":false,\"model\":\"\",\"threshold\":0.6,\"categories\":[],\"key\":\"\"}"
+    assert takes(good)
+    assert !takes("{}")
+    assert !takes("[]")
+    assert !takes("not json")
+    assert !takes(good.replace("a@b.c", "../../etc"))
+    assert !takes(good.replace("a@b.c", "A@B.C"))
+    assert !takes(good.replace("\"token\":\"t\"", "\"token\":\"t\\u001fx\""))
+    assert !takes(good.replace("\"token\":\"t\"", "\"token\":\"\""))
+    assert !takes(good.replace("\"client\":0", "\"client\":1"))
+    assert !takes(good.replace("\"id\":\"i\"", "\"id\":\"i&x=1\""))
+    assert !takes(good.replace("\"threshold\":0.6", "\"threshold\":7"))
+    assert !takes(good.replace("\"key\":\"\"", "\"key\":\"no spaces here\""))
+    assert !takes(good.replace("\"categories\":[]", "\"categories\":[{\"id\":\"k1\",\"name\":\" \",\"description\":\"\"}]"))
+    assert !takes(good.replace("\"categories\":[]", "\"categories\":[{\"id\":\"k1\",\"name\":\"a\\nb\",\"description\":\"\"}]"))
+    // The same address twice.
+    assert !takes(good.replace("\"client\":0}]", "\"client\":0},{\"address\":\"a@b.c\",\"token\":\"u\",\"client\":0}]"))
+    let deep = repeated("[", 150)
+    assert !takes(deep)
+}
+
+test "too much is refused before any code is drawn" {
+    let b = sample()
+    for i in 0..8u64 { b.categories.push(Category { id: "", name: "n$i", description: repeated("x", 2000) }) }
+    assert pack(b) is .Refused(_)
+}

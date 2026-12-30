@@ -1,7 +1,7 @@
 namespace drain.gmail
 
 priv fn marking(action: drain.mail.Action) -> Client {
-    let c = Client { home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, loopback: drain.signin.Listener.new() }
+    let c = Client { home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, redirect: drain.browser.Redirect.new() }
     let ids: Vec<str> = ["a1"]
     c.queue.push(.Apply(drain.mail.Change { action, ids }))
     c

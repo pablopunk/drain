@@ -1,0 +1,5 @@
+/// The phone apps and what they share. A package of its own, so the desktop build and tests
+/// leave this folder alone; each app is built by its `build.sh`.
+Package {
+    name: "drain-mobile"
+}

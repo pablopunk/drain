@@ -50,10 +50,10 @@ priv fn push_pair(mut s: str, key: str, value: str) {
 
 /// The consent page to open in the browser. It holds nothing secret: the challenge is a hash of
 /// the verifier, and the verifier stays here.
-pub fn auth_url(client_id: str, port: u16, state: str, challenge: str) -> str {
+pub fn auth_url(client_id: str, redirect: str, state: str, challenge: str) -> str {
     let url = "$AUTH_URL?"
     push_pair(mut url, "client_id", client_id)
-    push_pair(mut url, "redirect_uri", redirect_uri(port))
+    push_pair(mut url, "redirect_uri", redirect)
     push_pair(mut url, "response_type", "code")
     push_pair(mut url, "scope", SCOPE)
     push_pair(mut url, "code_challenge", challenge)
@@ -80,10 +80,14 @@ pub fn parse_callback(request: str, state: str) -> Callback {
     let line = request[0..end].clone()
     let parts = line.split(" ")
     if parts.len() != 3 || parts[0] != "GET" || !parts[1].starts_with("/?") { return .Other }
+    parse_query(parts[1][2..], state)
+}
+
+/// Reads a redirect's query, `state=..&code=..`.
+pub fn parse_query(query: str, state: str) -> Callback {
     let code = ""
     let error = ""
     let seen = ""
-    let query = parts[1][2..].clone()
     for pair in query.split("&") {
         let eq = pair.find("=") catch { NotFound => continue }
         let value = decode(pair[eq + 1..])
@@ -109,14 +113,15 @@ priv fn decode(s: str) -> str {
 }
 
 /// The form that trades an authorization code for tokens.
-pub fn exchange_form(app: App, code: str, verifier: str, port: u16) -> str {
+pub fn exchange_form(app: App, code: str, verifier: str, redirect: str) -> str {
     let body = ""
     push_pair(mut body, "client_id", app.id)
-    push_pair(mut body, "client_secret", app.secret)
+    // An iOS client has none.
+    if !app.secret.is_empty() { push_pair(mut body, "client_secret", app.secret) }
     push_pair(mut body, "code", code)
     push_pair(mut body, "code_verifier", verifier)
     push_pair(mut body, "grant_type", "authorization_code")
-    push_pair(mut body, "redirect_uri", redirect_uri(port))
+    push_pair(mut body, "redirect_uri", redirect)
     body
 }
 
@@ -124,7 +129,7 @@ pub fn exchange_form(app: App, code: str, verifier: str, port: u16) -> str {
 pub fn refresh_form(app: App, refresh: str) -> str {
     let body = ""
     push_pair(mut body, "client_id", app.id)
-    push_pair(mut body, "client_secret", app.secret)
+    if !app.secret.is_empty() { push_pair(mut body, "client_secret", app.secret) }
     push_pair(mut body, "refresh_token", refresh)
     push_pair(mut body, "grant_type", "refresh_token")
     body

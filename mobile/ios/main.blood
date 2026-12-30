@@ -1,0 +1,248 @@
+/// drain on iOS: a `ui.ios.Surface` inside `BloodViewController`. The screens are
+/// `mobile/shared`, the mail is drain's own modules, copied into the build by `build.sh` as they
+/// are, and the seams (HTTP, secrets, browser, paths, jobs) are the files beside this one.
+namespace drain.mobile
+
+struct Host {
+    surface: ui.ios.Surface<drain.Msg>
+    app: App
+    hub: Vec<drain.accounts.Hub>
+    net: Vec<drain.ai.Net>
+    /// The strips as last said (`strips`).
+    strips: str = ""
+}
+
+/// `App/Platform.m`.
+pub shareable extern service Native {
+    fn request(op: [u8], args: [u8]) -> u64 = "drain_ios_request";
+    fn poll(id: u64) -> i32 = "drain_ios_poll";
+    fn len(id: u64) -> u64 = "drain_ios_len";
+    fn take(id: u64, mut out: [u8]) = "drain_ios_take";
+    fn drop_job(id: u64) = "drain_ios_drop";
+    fn call(code: i32, data: [u8]) = "drain_ios_call";
+    fn flag(name: [u8]) -> i32 = "drain_ios_flag";
+}
+
+priv fn reply(code: i32, out: str) -> std.sys.Output {
+    let status: std.sys.Exit = if code < 0 { .Unknown } else { .Code { code: code.to_u8() } }
+    std.sys.Output { status, stdout: out.clone(), stderr: "" }
+}
+
+/// Carries out what the seams ask (`drain.ios.ask`). Nothing is spawned: the only programs the
+/// desktop's code still names are a `chmod` of what it writes, which the app's container makes
+/// needless.
+layer IosProcess: std.sys.Process needs { Native } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if !cmd.program.starts_with("drain-ios:") { return reply(127, "") }
+        let op = cmd.program[10..]
+        if op == "poll" || op == "drop" {
+            let id = std.num.parse_u64(cmd.args[0]) ?? 0
+            if op == "drop" {
+                Native.drop_job(id)
+                return reply(0, "")
+            }
+            let code = Native.poll(id)
+            if code < 0 { return reply(code, "") }
+            let got: Vec<u8> = []
+            for _ in 0..Native.len(id) { got.push(0) }
+            Native.take(id, mut got)
+            return reply(code, std.text.from_utf8_slice(got.view_of()) ?? "")
+        }
+        // Arguments travel apart by a byte no address or token holds.
+        let args: str = ""
+        for i in 0..cmd.args.len() {
+            if i > 0 { args.push("\u{1f}") }
+            args.push(cmd.args[i])
+        }
+        let id = Native.request(std.bytes.of_str(op.clone()), std.bytes.of_str(args))
+        // These answer at once; the others give the id to poll.
+        if op == "open" || op == "auth" || op == "authed" || op == "unauth" {
+            let code = Native.poll(id)
+            let got: Vec<u8> = []
+            for _ in 0..Native.len(id) { got.push(0) }
+            Native.take(id, mut got)
+            Native.drop_job(id)
+            return reply(code, std.text.from_utf8_slice(got.view_of()) ?? "")
+        }
+        reply(0, "$id")
+    }
+
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+        let _ = pid
+        let _ = sig
+    }
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) { let _ = code }
+}
+
+// The screens' hooks
+
+priv fn platform_cancel(mut w: ui.Scene<drain.Msg>) { ui.ios.cancel(mut w) }
+priv fn platform_route(mut w: ui.Scene<drain.Msg>, mut a: App, ev: ui.engine.HostEvent) { ui.ios.route(mut w, mut a, ev) }
+
+fn close_host(move h: Host) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    let Host { hub, net, .. } = move h
+    std.Vec.drain_with(move hub) { move one => one.close() }
+    std.Vec.drain_with(move net) { move one => drain.ai.Net.close(move one) }
+}
+
+/// The made-up inbox many times over, for measuring a long list.
+priv fn sample_many(mut a: App) {
+    let many: Vec<drain.inbox.Mail> = []
+    for k in 0u64..20u64 {
+        for at in 0..a.s.inbox.mails.len() {
+            let m = a.s.inbox.mails[at].clone()
+            m.id = k * 1000 + at + 1
+            many.push(m)
+        }
+    }
+    a.s.inbox = drain.inbox.Inbox.new(move many)
+}
+
+/// Made-up categories for the made-up inbox, every answer already known so that nothing is
+/// asked of OpenRouter: what the tab bar is tried with.
+priv fn sample_tabs(mut a: App, n: u64) {
+    let names = ["Receipts and invoices", "Travel", "Work", "Newsletters", "Family and school",
+        "Shipping updates", "Finance", "Events", "Social", "Security alerts"]
+    for i in 0..std.num.min(n, names.len()) {
+        a.s.ai.config.categories.push(drain.categories.Category { id: "k${i + 1}", name: names[i].clone() })
+        a.s.ai.suffixes.push("#k${i + 1}")
+    }
+    a.s.ai.config.enabled = true
+    a.s.ai.connected = true
+    for i in 0..a.s.ai.config.categories.len() {
+        for at in 0..a.s.inbox.mails.len() {
+            let key = a.s.ai.key_for(a.s.inbox.mails[at], i)
+            a.s.ai.cache.insert(key, if at % (i + 2) == 0 { 1.0 } else { 0.0 })
+        }
+    }
+}
+
+// Exports: the `BloodViewController` contract, all on the main thread.
+
+@export("blood_ios_open")
+pub fn open_app(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    provide { Native } {
+    provide { IosProcess, std.sys.Net.Live, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live } {
+        let roots = drain.paths.roots()
+        let net = Vec.new_linear<drain.ai.Net>()
+        net.push_linear(drain.ai.Net.system(roots.home))
+        let sample = Native.flag(std.bytes.of_str("--fake")) == 1
+        let app = open_state(sample, mut net[0])
+        app.native = true
+        app.s.pal = colors(app, false)
+        app.autosign = Native.flag(std.bytes.of_str("--signin")) == 1
+        app.can_scan = true
+        if sample {
+            if Native.flag(std.bytes.of_str("--many")) == 1 { sample_many(mut app) }
+            let flagged: u64 = 0
+            if Native.flag(std.bytes.of_str("--tabs5")) == 1 { flagged = 5 }
+            if Native.flag(std.bytes.of_str("--tabs12")) == 1 { flagged = 12 }
+            if flagged > 0 { sample_tabs(mut app, flagged - 2) }
+        }
+        let hub = Vec.new_linear<drain.accounts.Hub>()
+        hub.push_linear(drain.accounts.Hub.new(roots.home, roots.config))
+        let host = Host { surface: ui.ios.Surface.new<drain.Msg>(4096, .Dark), app, hub, net }
+        match std.hot.try_box_new(move host) {
+            .Ok(handle) => handle
+            .Err(back) => { close_host(move back); 0 }
+        }
+    }
+    }
+}
+
+@export("blood_ios_close")
+pub fn close_app(handle: u64) -> bool {
+    provide { Native } {
+    provide { IosProcess, std.sys.Net.Live, std.sys.SystemFs } {
+        match move std.hot.try_box_into_inner<Host>(handle) {
+            .Some(host) => { close_host(move host); true }
+            .None => false
+        }
+    }
+    }
+}
+
+@export("blood_ios_snapshot")
+pub fn snapshot_app(handle: u64, mut out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0
+}
+
+@export("blood_ios_event")
+pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 {
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    let typed = std.text.from_utf8_slice(text) ?? ""
+    provide { Native } {
+    provide { IosProcess, std.sys.Net.Live, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live, ui.WindowHost } {
+        std.hot.with_box_mut<Host, u32>(handle) { mut h =>
+            h.app.reduce_motion = reduce_motion
+            let flags = handle_one(mut h, handle, ev, typed)
+            for (code, data) in std.mem.take(mut h.app.out) { Native.call(code, std.bytes.of_str(data)) }
+            flags
+        }
+    }
+    }
+}
+
+priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, typed: str) -> u32 needs { ui.WindowHost, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, Native } {
+    let searching = h.app.s.search.active && h.app.s.search.editing
+    h.app.now = ev.t_ns
+    if ev.kind == IN_ACTION {
+        let cmds = ui.Cmds.new<drain.Msg>()
+        act(mut h.app, typed, mut cmds)
+        h.surface.window.invalidate()
+    } else if ev.kind >= 1000 {
+        native(mut h.app, ev.kind, typed)
+        h.surface.window.invalidate()
+    } else if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        // The keyboard's field holds the whole text, and the search field is the only one.
+        if searching { core(mut h.app, .SearchInput(typed.clone())) }
+        h.surface.window.invalidate()
+    } else if ev.kind == ui.engine.EV_KEY && ev.a == 13 && searching {
+        core(mut h.app, .SearchSubmit)
+        h.surface.window.input(mut h.app, .Focus { id: ui.Id.none() })
+        h.surface.window.invalidate()
+    } else {
+        route(mut h.app, mut h.surface.window, ev)
+    }
+    h.app.scrolled = h.app.vis_top - h.app.origin
+    h.app.s.list_h = std.f32.max(list_bottom(h.app) - list_top(h.app), 0.0)
+    take_over(mut h.app, mut h.hub, mut h.net)
+    give(mut h.app, h.hub[0], h.net[0])
+    // More of a search comes as its end is reached.
+    if h.app.s.search.active && !h.app.s.search.loading && !h.app.s.search.next_page.is_empty()
+        && h.app.scrolled + h.app.s.list_h >= (h.app.s.search.mails.len().to_f32() - 2.0) * row_h(h.app) {
+        core(mut h.app, .SearchMore)
+    }
+    if step(mut h.app, mut h.hub[0], mut h.net[0]) || ev.kind == ui.engine.EV_SCROLL { h.surface.window.invalidate() }
+    if favicons(mut h.app, handle) { h.surface.window.invalidate() }
+    show_page(mut h.app)
+    // Scrolling changes nothing they show, and a tick follows: not worked out twice a frame,
+    // which with tabs means a look at every mail.
+    if ev.kind != IN_SCROLL {
+        let shown_now = chrome(h.app)
+        if shown_now != h.app.chrome {
+            h.app.chrome = shown_now.clone()
+            h.app.out.push((OUT_CHROME, shown_now))
+        }
+    }
+    if ev.kind == ui.engine.EV_TICK {
+        h.surface.frame(h.app, handle)
+        let now = strips(h.app)
+        if now != h.strips {
+            h.strips = now.clone()
+            h.app.out.push((OUT_STRIPS, now))
+        }
+    }
+    let editing = h.app.s.search.active && h.app.s.search.editing && h.surface.window.focused() == drain.search_field()
+    let flags = h.surface.requests(if editing { 512 } else { 0 }, false)
+    // A frame is owed for what this event changed.
+    if ev.kind != ui.engine.EV_TICK || h.app.icon_look || working(h.app, h.hub[0], h.net[0]) { flags = flags | ui.ios.REQ_WANTS_FRAME }
+    if wants_drag(h.app) { flags = flags | ui.ios.REQ_DRAGGING }
+    flags
+}

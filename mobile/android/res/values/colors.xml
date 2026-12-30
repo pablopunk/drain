@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- drain's own colours (`mobile/shared/view.blood`'s palette), not Material You's. -->
+<resources>
+    <color name="accent">#d42a3c</color>
+    <color name="on_accent">#ffffff</color>
+    <color name="accent_soft">#fbdadd</color>
+    <color name="on_accent_soft">#40000a</color>
+    <color name="bg">#fbfaf8</color>
+    <color name="surface_low">#f5f3ef</color>
+    <color name="surface">#efede8</color>
+    <color name="surface_high">#e9e6e0</color>
+    <color name="text">#1d1c1a</color>
+    <color name="muted">#66625d</color>
+    <color name="outline">#85807a</color>
+    <color name="outline_soft">#d8d4ce</color>
+    <color name="inverse">#32302d</color>
+    <color name="on_inverse">#f3f0ec</color>
+    <color name="accent_inverse">#ff8088</color>
+    <bool name="light">true</bool>
+</resources>

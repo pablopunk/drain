@@ -84,7 +84,8 @@ pub fn Net.new(move paths: Paths, move vault: drain.openrouter.Vault, move opene
 
 /// How drain runs: the OS keyring and the desktop's browser.
 pub fn Net.system(home: str) -> Net needs { std.sys.Env } {
-    let paths = Paths.of(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("XDG_CACHE_HOME") ?? "")
+    let roots = drain.paths.roots()
+    let paths = Paths.of(home, roots.config, roots.cache)
     let vault = drain.openrouter.Vault.system(paths.config)
     Net.new(move paths, move vault, drain.signin.default_opener())
 }
@@ -142,6 +143,14 @@ pub fn pump(mut n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) -> bool needs { st
                 // never read, so writing it would empty it.
                 if ai.on() { save_cache(n, ai) }
                 retry(mut n)
+            }
+            .SaveOrder => {
+                // The sample inbox has no file.
+                if !ai.config_path.is_empty() {
+                    save_config(mut ai)
+                    // An older cache is known by the order it was read in: write it as it is now.
+                    if ai.config.enabled { save_cache(n, ai) }
+                }
             }
             .Retry => retry(mut n)
         }
@@ -260,7 +269,7 @@ priv fn connect(mut n: Net, mut ai: Ai) needs { std.sys.Process, std.sys.Net, st
     let url = drain.openrouter.auth_url(port, drain.signin.challenge(verifier), state)
     ai.auth_url = url.clone()
     n.sign_in = SignIn { verifier, state, deadline: std.sys.Clock.now() + SIGN_IN_NS }
-    if !drain.signin.open_browser(n.opener, url) { ai.error = "Could not open a browser; go to the address shown" }
+    if !drain.browser.open_with(n.opener, url) { ai.error = "Could not open a browser; go to the address shown" }
 }
 
 priv fn stop_listening(mut n: Net) needs { std.sys.Net } {
@@ -309,17 +318,17 @@ priv fn listen(mut n: Net, mut ai: Ai) -> bool needs { std.sys.Process, std.sys.
     false
 }
 
-/// Starts a `curl` for `config` and keeps it until it answers. False when it can't be run.
-priv fn post(mut n: Net, move kind: Kind, config: str) -> bool needs { std.sys.Process, std.sys.Clock } {
-    let started = try drain.job.start("curl", drain.curl.ARGS, config)
+/// Starts `request` and keeps it until it answers. False when it can't be run.
+priv fn post(mut n: Net, move kind: Kind, request: drain.curl.Request) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let started = try drain.http.start(request)
     let .Ok(curl) = move started else { return false }
     n.jobs.push_linear(Job { kind, curl, deadline: std.sys.Clock.now() + REQUEST_NS })
     true
 }
 
 priv fn exchange(mut n: Net, mut ai: Ai, code: str, verifier: str) needs { std.sys.Process, std.sys.Clock } {
-    let config = drain.curl.post_json_within(n.keys_url, drain.openrouter.exchange_body(code, verifier), "", CURL_SECONDS)
-    if !post(mut n, .Exchange, config) { sign_in_failed(mut ai, "Could not run curl") }
+    let request = drain.curl.post_json_within(n.keys_url, drain.openrouter.exchange_body(code, verifier), "", CURL_SECONDS)
+    if !post(mut n, .Exchange, request) { sign_in_failed(mut ai, "Could not run curl") }
 }
 
 priv fn connected(mut n: Net, mut ai: Ai, key: str) needs { std.sys.Fs, std.sys.Process } {
@@ -397,8 +406,8 @@ priv fn start(mut n: Net, mut ai: Ai, inbox: drain.inbox.Inbox) needs { std.sys.
         let wall = std.sys.Clock.wall()
         let now_ms = if wall.ns > 0 { (wall.ns / 1_000_000).to_u64() } else { 0 }
         let body = drain.decisions.request_at(ai.config.model, categories.view_of(), m, now_ms, ai.labels.view_of())
-        let config = drain.curl.post_json_within(n.decisions_url, body, n.key, CURL_SECONDS)
-        if !post(mut n, .Classify { mail, asked }, config) {
+        let request = drain.curl.post_json_within(n.decisions_url, body, n.key, CURL_SECONDS)
+        if !post(mut n, .Classify { mail, asked }, request) {
             halt(mut n, mut ai, "Could not run curl")
             return
         }

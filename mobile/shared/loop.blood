@@ -1,0 +1,537 @@
+/// The phone app around the screens: what a message does, what the platform is asked to do and
+/// what it answers, and the loop's work, which is the desktop's (`session.blood`). Each shell owns
+/// the surface and the exports, and provides `platform_cancel` and `platform_route`.
+namespace drain.mobile
+
+// What the screen leaves in `App.out` for the platform. A shell ignores what it can't do.
+const OUT_LOG: i32 = 0
+/// Show the open mail in a web view (`Page`).
+const OUT_READER: i32 = 1
+const OUT_READER_HIDE: i32 = 2
+/// Fetch a mail's remote images (`Wanted`).
+const OUT_IMAGES: i32 = 3
+/// A menu to pick from (`Sheet`).
+const OUT_SHEET: i32 = 4
+/// Fields to type in (`Prompt`).
+const OUT_PROMPT: i32 = 5
+const OUT_CLOSE_BROWSER: i32 = 6
+/// The web view moved (`Frame`).
+const OUT_FRAME: i32 = 7
+const OUT_HAPTIC: i32 = 8
+/// Open the scanner, tell it how far it is (`Scanned`), and close it with everything read.
+const OUT_SCAN: i32 = 9
+const OUT_SCAN_STATE: i32 = 10
+const OUT_SCAN_DONE: i32 = 11
+/// What UIKit's bars and screens show (`mobile/ios/chrome.blood`).
+const OUT_CHROME: i32 = 12
+/// Scroll the list by so many points, for a swipe held near an end.
+const OUT_SCROLL_BY: i32 = 13
+/// iOS: the swipe strips' places (`chrome.blood`).
+const OUT_STRIPS: i32 = 14
+/// Fetch the favicons the cache lacks: its folder, then a site per line (`favicons.blood`).
+const OUT_FAVICONS: i32 = 15
+/// Show one of this phone's codes (`Shown`), for another device to scan, and take them down.
+const OUT_CODES: i32 = 16
+const OUT_CODES_DONE: i32 = 17
+
+// What the platform tells the screen, as event kinds above the surface's.
+const IN_APPEARANCE: u32 = 1001
+const IN_FOREGROUND: u32 = 1002
+const IN_SHEET: u32 = 1003
+const IN_READER_SWIPE: u32 = 1004
+const IN_REPORT: u32 = 1005
+const IN_IMAGES: u32 = 1006
+const IN_PROMPT: u32 = 1007
+const IN_DRAG_END: u32 = 1008
+const IN_SCANNED: u32 = 1009
+/// Where UIKit's scroll view has the list: `origin top bottom scale`.
+const IN_SCROLL: u32 = 1010
+/// A control of UIKit's was used: `name` and an argument, a line each.
+const IN_ACTION: u32 = 1011
+/// A site's favicon, or word that it has none, is in the cache.
+const IN_FAVICONS: u32 = 1013
+/// Android: the app is no longer in front. iOS sends nothing until it is again.
+const IN_BACKGROUND: u32 = 1014
+/// There is a network again.
+const IN_ONLINE: u32 = 1015
+
+const REFRESH_NS: u64 = 120_000_000_000
+const TOAST_NS: u64 = 6_000_000_000
+
+@derive(std.Json)
+struct Frame {
+    y: f32
+    h: f32
+}
+
+@derive(std.Json)
+struct Page {
+    mail: str
+    html: str
+    /// `theme` recolors the mail; `original` leaves it as sent.
+    mode: str
+    scheme: str
+    background: str
+    text: str
+    accent: str
+    muted: str
+    /// The images already had: `address<tab>data` lines.
+    supplied: str
+    y: f32
+    h: f32
+}
+
+@derive(std.Json)
+struct Wanted {
+    mail: str
+    urls: Vec<str>
+}
+
+@derive(std.Json)
+struct Sheet {
+    id: str
+    title: str
+    options: Vec<str>
+}
+
+@derive(std.Json)
+struct Prompt {
+    id: str
+    title: str
+    names: Vec<str>
+    values: Vec<str>
+}
+
+struct App {
+    s: drain.State
+    /// The files of `drain.paths`, and the outbox as `drain.exchange` keeps it.
+    cache: str
+    followup: str
+    outbox: str
+    prefs: str
+    entries: Vec<drain.outbox.Entry> = []
+    ready: bool = true
+    restored: Vec<str> = []
+    schedule_valid: bool = true
+    width: f32 = 400.0
+    height: f32 = 800.0
+    insets: Insets = Insets {}
+    press: Option<Press> = .None
+    swipe: Option<Swipe> = .None
+    /// How far the list is scrolled, to build only the rows on screen.
+    scrolled: f32 = 0.0
+    /// How far it is pulled past the top.
+    pull: f32 = 0.0
+    reduce_motion: bool = false
+    /// UIKit scrolls the list and draws everything around it (iOS).
+    native: bool = false
+    /// Android, which is `native` too but keeps drain's own colors and highlights in Java.
+    android: bool = false
+    /// Where the list's first row is, and the part of the screen the bars leave it, in points.
+    origin: f32 = 0.0
+    vis_top: f32 = 0.0
+    vis_bottom: f32 = 800.0
+    /// The system's text size, against the default.
+    scale: f32 = 1.0
+    /// The time of the event in hand.
+    now: u64 = 0
+    /// The list last drawn, by which the rows that left or arrived are seen (`shift.blood`).
+    listed_key: str = ""
+    listed: Vec<u64> = []
+    gaps: Vec<Gap> = []
+    born: Vec<u64> = []
+    shift_at: u64 = 0
+    /// The rows just swiped away have closed their gap already.
+    settled: bool = false
+    /// The mail last opened, which stays highlighted while it is read and fades on the way back.
+    lit: u64 = 0
+    lit_at: u64 = 0
+    /// What UIKit was last told.
+    chrome: str = ""
+    /// The note on the toast, and when it came up.
+    toast: str = ""
+    toast_at: u64 = 0
+    refresh_at: u64 = 0
+    due_retry_at: u64 = 0
+    /// What the web view shows, and where.
+    page: str = ""
+    page_top: f32 = 0.0
+    page_h: f32 = 0.0
+    /// The mail whose images are being fetched.
+    fetching: str = ""
+    /// The mail's colors changed: the loop writes it down.
+    prefs_dirty: bool = false
+    /// Press "Sign in with Google" once the screen is up, for a launch nothing can tap.
+    autosign: bool = false
+    out: Vec<(i32, str)> = []
+    /// The platform has a scanner for the other device's codes, the parts read, the whole once it is
+    /// there, and the yes to saving it.
+    can_scan: bool = false
+    /// The app's icon, for an empty inbox, was decoded and uploaded, or can't be.
+    logo_tried: bool = false
+    /// Senders' favicons: the sites still awaited, the mails they were last gathered from, and
+    /// whether to look in the cache.
+    icon_sites: Vec<str> = []
+    icon_mails: u64 = 0
+    icon_look: bool = false
+    away: bool = false
+    /// Which of this phone's codes the platform has up.
+    code_up: Option<u64> = .None
+    scan: drain.transfer.Collector = drain.transfer.Collector.new()
+    moved: Option<drain.transfer.Bundle> = .None
+    importing: bool = false
+}
+
+fn App.log(mut a: App, line: str) { a.out.push((OUT_LOG, line.clone())) }
+
+/// Has the desktop's window logic take a message, as a key would.
+priv fn core(mut a: App, move msg: drain.Msg) {
+    let cmds = ui.Cmds.new<drain.Msg>()
+    drain.on(mut a.s, move msg, mut cmds)
+}
+
+/// Selects or clears the mail at `i` of the list on screen.
+priv fn toggle(mut a: App, i: u64) {
+    if a.s.search.active {
+        if i < a.s.search.mails.len() { a.s.search.mails[i].selected = !a.s.search.mails[i].selected }
+    } else {
+        core(mut a, .ToggleAt(i))
+    }
+}
+
+priv fn sheet(mut a: App, id: str, title: str, move options: Vec<str>) {
+    a.out.push((OUT_SHEET, std.json.encode(Sheet { id: id.clone(), title: title.clone(), options })))
+}
+
+priv fn prompt(mut a: App, id: str, title: str, name: str, about: str) {
+    a.out.push((OUT_PROMPT, std.json.encode(Prompt {
+        id: id.clone(), title: title.clone()
+        names: ["name", "what goes in it (optional)"]
+        values: [name.clone(), about.clone()]
+    })))
+}
+
+priv fn selected_ids(s: drain.State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in shown(s) {
+        let m = mail_at(s, i)
+        if m.selected { out.push(m.id) }
+    }
+    out
+}
+
+/// A tap's message. Those a phone asks about first are held back for the menu's answer.
+priv fn tapped(mut a: App, move msg: drain.Msg, mut cmds: ui.Cmds<drain.Msg>) {
+    match msg {
+        .OpenAt(i) if selected_count(a.s) > 0 => toggle(mut a, i)
+        .SearchAt(i) if selected_count(a.s) > 0 => toggle(mut a, i)
+        .ScanDevice => start_scan(mut a)
+        .OpenAt(i) => {
+            if i < a.s.inbox.mails.len() { a.lit = a.s.inbox.mails[i].id }
+            core(mut a, .OpenAt(i))
+        }
+        .SearchAt(i) => {
+            if i < a.s.search.mails.len() { a.lit = a.s.search.mails[i].id }
+            core(mut a, .SearchAt(i))
+        }
+        .Undo => {
+            // What comes back was selected only to be acted on.
+            let kept = selected_ids(a.s)
+            drain.on(mut a.s, .Undo, mut cmds)
+            for i in 0..a.s.inbox.mails.len() {
+                if !kept.contains(a.s.inbox.mails[i].id) { a.s.inbox.mails[i].selected = false }
+            }
+            for i in 0..a.s.search.mails.len() {
+                if !kept.contains(a.s.search.mails[i].id) { a.s.search.mails[i].selected = false }
+            }
+        }
+        .Palette => sheet(mut a, "more", "", ["Select same sender", "Select all", "Clear selection"])
+        .SignOutOf(i) => {
+            if i < a.s.accounts.len() { sheet(mut a, "signout:$i", a.s.accounts[i].address, ["Sign out"]) }
+        }
+        .Ai(m) => match m {
+            .Pick => sheet(mut a, "ai-connect", "AI sorting sends each mail's sender, subject and preview to OpenRouter, with your own key.", ["Connect OpenRouter"])
+            .Disconnect => sheet(mut a, "ai-off", "", ["Disconnect OpenRouter"])
+            .Add => prompt(mut a, "ai-add", "New category", "", "")
+            .ChangeAt(i) => {
+                if i < a.s.ai.config.categories.len() { sheet(mut a, "ai-edit:$i", a.s.ai.config.categories[i].name, ["Change", "Remove"]) }
+            }
+            _ => drain.on(mut a.s, .Ai(m.clone()), mut cmds)
+        }
+        .AttachmentAt(i) => {
+            core(mut a, .AttachmentAt(i))
+            core(mut a, .AttachmentOpen)
+        }
+        .OpenHtml => {
+            core(mut a, .OpenHtml)
+            a.prefs_dirty = true
+        }
+        .SearchTab => {
+            // Closing the search, whatever it was doing.
+            for _ in 0..3u64 { if a.s.search.active { core(mut a, .Close) } }
+        }
+        _ => drain.on(mut a.s, move msg, mut cmds)
+    }
+}
+
+impl ui.App<drain.Msg> for App {
+    fn draw(a: App, mut v: ui.View<drain.Msg>) { view(a, mut v) }
+    fn on(mut a: App, msg: drain.Msg, mut cmds: ui.Cmds<drain.Msg>) { tapped(mut a, msg.clone(), mut cmds) }
+}
+
+/// A menu's answer.
+priv fn picked(mut a: App, id: str, choice: u64) {
+    if id == "more" {
+        core(mut a, if choice == 0 { drain.Msg.SelectSender } else if choice == 1 { drain.Msg.SelectAll } else { drain.Msg.Close })
+    } else if id == "move" {
+        // Asked here rather than by the desktop's screen, so nothing is held while the menu is up.
+        if choice == 0 {
+            core(mut a, .MoveToPhone)
+            core(mut a, .ShowCodes)
+        }
+    } else if id == "transfer" {
+        if choice == 0 { a.importing = true } else { a.moved = .None }
+    } else if id.starts_with("signout:") {
+        core(mut a, .SignOutOf(std.num.parse_u64(id[8..]) ?? 0))
+    } else if id == "ai-connect" {
+        core(mut a, .Ai(.Pick))
+        core(mut a, .Ai(.Connect))
+    } else if id == "ai-off" {
+        // Asked once more by the desktop's own rule.
+        core(mut a, .Ai(.Disconnect))
+        if a.s.ai.confirm_disconnect { core(mut a, .Ai(.Disconnect)) }
+    } else if id.starts_with("ai-edit:") {
+        let i = std.num.parse_u64(id[8..]) ?? 0
+        if i >= a.s.ai.config.categories.len() { return }
+        if choice == 0 {
+            let c = a.s.ai.config.categories[i].clone()
+            prompt(mut a, "ai-change:$i", "Change category", c.name, c.description)
+        } else {
+            core(mut a, .Ai(.RemoveAt(i)))
+            if a.s.ai.confirm_remove { core(mut a, .Ai(.RemoveAt(i))) }
+        }
+    }
+}
+
+priv fn typed(mut a: App, id: str, name: str, about: str) {
+    if id == "ai-add" {
+        core(mut a, .Ai(.Add))
+    } else if id.starts_with("ai-change:") {
+        core(mut a, .Ai(.ChangeAt(std.num.parse_u64(id[10..]) ?? 0)))
+    } else {
+        return
+    }
+    core(mut a, .Ai(.Name(name.clone())))
+    core(mut a, .Ai(.Description(about.clone())))
+    core(mut a, .Ai(.Save))
+    if a.s.ai.screen == .Edit { core(mut a, .Ai(.Back)) }
+}
+
+/// The platform's side of an event.
+priv fn native(mut a: App, kind: u32, text: str) {
+    let lines = text.split("\n")
+    if kind == IN_APPEARANCE {
+        a.s.pal = colors(a, text == "light")
+    } else if kind == IN_BACKGROUND {
+        a.away = true
+        drain.stop_move(mut a.s)
+    } else if kind == IN_FOREGROUND || kind == IN_ONLINE {
+        if kind == IN_FOREGROUND {
+            a.away = false
+            a.s.opening.since = .None
+        }
+        // What didn't come is asked for again; coming back to the app also syncs.
+        if drain.retry_load(mut a.s) || kind == IN_FOREGROUND && drain.refresh_inbox(mut a.s) { a.log("sync") }
+        // What couldn't be fetched without a network is asked for again.
+        a.icon_sites = []
+        a.icon_mails = 0
+    } else if kind == IN_FAVICONS {
+        a.icon_look = true
+    } else if kind == IN_SHEET && lines.len() >= 2 {
+        picked(mut a, lines[0].clone(), std.num.parse_u64(lines[1]) ?? 0)
+    } else if kind == IN_READER_SWIPE {
+        if reading(a.s) { core(mut a, if text == "next" { drain.Msg.Down } else { drain.Msg.Archive }) }
+    } else if kind == IN_REPORT && !lines.is_empty() {
+        let at = text.find("\n") catch { NotFound => return }
+        let mail = text[0..at].clone()
+        // The desktop reader's reply, without a picture. Its last line's newline would read as an
+        // empty one, which the parser refuses.
+        let found = text[at + 1..].clone()
+        let end = if found.ends_with("\n") { found.len() - 1 } else { found.len() }
+        let header = if end == 0 { "drain-reader 2" } else { "drain-reader 2\n${found[0..end]}" }
+        if drain.links.parse("$header\npng\n") is .Some(page) {
+            drain.images.drawn(mut a.s.pictures, mail, page.images.clone(), page.trackers, page.failed)
+        }
+    } else if kind == IN_IMAGES && lines.len() >= 2 {
+        let mail = lines[0].clone()
+        let asked: Vec<str> = []
+        for u in lines[1].split(" ") { asked.push(u.clone()) }
+        let at = text.find("\n") catch { NotFound => return }
+        let rest = text[at + 1..].clone()
+        let second = rest.find("\n") catch { NotFound => rest.len() }
+        drain.images.fetched(mut a.s.pictures, mail, asked, if second < rest.len() { rest[second + 1..].clone() } else { "" })
+        a.fetching = ""
+    } else if kind == IN_PROMPT && lines.len() >= 3 {
+        typed(mut a, lines[0].clone(), lines[1].trim(), lines[2].trim())
+    } else if kind == IN_SCANNED {
+        scanned(mut a, text)
+    } else if kind == IN_SCROLL {
+        scrolled_to(mut a, text)
+    } else if kind == IN_DRAG_END {
+        drag_ended(mut a)
+    }
+}
+
+priv fn css(c: ui.Color) -> str {
+    "rgb(${ui.linear_to_srgb_u8(c.r)},${ui.linear_to_srgb_u8(c.g)},${ui.linear_to_srgb_u8(c.b)})"
+}
+
+/// Puts the open mail in the web view, moves it, or takes it away.
+priv fn show_page(mut a: App) {
+    let full: Option<drain.gmail.FullMessage> = if a.s.screen == .Inbox && !a.s.help && reading(a.s) { a.s.reader_message.clone() } else { .None }
+    let .Some(m) = full else {
+        if !a.page.is_empty() {
+            a.page = ""
+            a.out.push((OUT_READER_HIDE, ""))
+        }
+        return
+    }
+    let p = a.s.pal
+    let mode = if a.s.html_original && !m.html.is_empty() { "original" } else { "theme" }
+    let key = "${m.id}|${a.s.pictures.rev}|$mode|${p.light}|${m.html.len()}|${m.body.len()}"
+    let (top, h) = body_frame(a)
+    if key != a.page {
+        a.page = key
+        a.page_top = top
+        a.page_h = h
+        a.out.push((OUT_READER, std.json.encode(Page {
+            mail: m.id.clone()
+            html: if m.html.is_empty() { drain.text.page(m.body) } else { m.html.clone() }
+            mode: mode.clone()
+            scheme: if p.light { "light" } else { "dark" }
+            background: css(p.bg), text: css(p.text), accent: css(p.accent), muted: css(p.muted)
+            supplied: drain.images.supplied(a.s.pictures, m.id)
+            y: top, h
+        })))
+    } else if top != a.page_top || h != a.page_h {
+        a.page_top = top
+        a.page_h = h
+        a.out.push((OUT_FRAME, std.json.encode(Frame { y: top, h })))
+    }
+    if a.fetching.is_empty() {
+        let asked = drain.images.to_fetch(a.s.pictures, m.id)
+        if !asked.is_empty() {
+            a.fetching = m.id.clone()
+            a.out.push((OUT_IMAGES, std.json.encode(Wanted { mail: m.id.clone(), urls: asked })))
+        }
+    }
+}
+
+priv fn save_prefs(a: App) needs { std.sys.Fs, std.sys.Process } {
+    let text = if a.s.html_original { "original\n" } else { "" }
+    let _ = (try drain.cache.save(a.prefs, text)).is_ok()
+}
+
+/// Everything saved, and what is asked first. `sample` shows the made-up inbox, which sends
+/// nothing.
+priv fn open_state(sample: bool, mut net: drain.ai.Net) -> App needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    let roots = drain.paths.roots()
+    let none: Vec<drain.inbox.Mail> = []
+    let a = App {
+        s: drain.State { inbox: if sample { drain.fake.inbox() } else { drain.inbox.Inbox.new(move none) }, pal: palette(false) }
+        cache: drain.cache.path(roots.home, roots.cache)
+        followup: drain.followup.path(roots.home, roots.config)
+        outbox: drain.outbox.path(roots.home, roots.config)
+        prefs: std.path.join(if roots.config.is_empty() { std.path.join(roots.home, ".config") } else { roots.config.clone() }, "drain/phone")
+    }
+    let prefs = std.sys.Fs.read_text(a.prefs) ?? ""
+    a.s.anim.on = true
+    a.s.html_original = prefs.contains("original")
+    if sample {
+        a.s.demo = true
+        a.s.labels = drain.fake.labels()
+        return a
+    }
+    let (entries, ready) = drain.load_outbox(mut a.s, a.outbox)
+    a.entries = entries
+    a.ready = ready
+    a.schedule_valid = drain.load_followups(mut a.s, a.followup)
+    drain.ai.load(mut net, mut a.s.ai)
+    a.s.live = true
+    a.s.screen = .Checking
+    a.s.requests.push(.Start)
+    // The last-known inbox goes up with the first frame; the sync follows.
+    if drain.cache.load(a.cache) is .Some(saved) {
+        for request in drain.cache.resumes(saved) { a.s.requests.push(request.clone()) }
+        drain.show_cached(mut a.s, saved)
+    }
+    a
+}
+
+/// What the desktop's loop does between frames. Returns whether anything on screen changed.
+priv fn step(mut a: App, mut hub: drain.accounts.Hub, mut net: drain.ai.Net) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let changed = false
+    let now = std.sys.Clock.now()
+    let wall = std.sys.Clock.wall()
+    let minute = a.s.now_ms / 60_000
+    if a.autosign && a.s.screen == .SignIn {
+        a.autosign = false
+        core(mut a, .SignIn)
+    }
+    a.s.now_ms = if wall.ns > 0 { (wall.ns / 1_000_000).to_u64() } else { 0 }
+    if minute != a.s.now_ms / 60_000 && !a.s.followups.is_empty() { changed = true }
+    if a.s.live && !a.s.demo {
+        if a.refresh_at == 0 { a.refresh_at = now + REFRESH_NS }
+        if now >= a.refresh_at && !hub.loading() && drain.refresh_inbox(mut a.s) { changed = true }
+        for request in a.s.requests { if request is .Load { a.refresh_at = now + REFRESH_NS; break } }
+        if a.schedule_valid && now >= a.due_retry_at && drain.resurface_due(mut a.s) {
+            a.due_retry_at = now + 60_000_000_000
+            let _ = drain.refilter(mut a.s)
+            a.s.cache_stale = true
+            changed = true
+        }
+        if drain.exchange(mut a.s, mut hub, a.outbox, mut a.entries, mut a.ready, mut a.restored) { changed = true }
+        if a.schedule_valid && a.s.followups_dirty {
+            if (try drain.cache.save(a.followup, drain.followup.encode(a.s.followups))).is_ok() { a.s.followups_dirty = false }
+            else { a.s.alert = "Could not save Later schedule" }
+        }
+        drain.keep_cache(mut a.s, a.cache)
+    } else if !a.s.requests.is_empty() {
+        for request in drain.outgoing(mut a.s) {
+            if request is .Attachment { part, open, .. } && !part.data.is_empty() {
+                a.s.alert = drain.attachments.deliver(drain.paths.roots().home, part, part.data, open)
+            }
+            changed = true
+        }
+    }
+    if a.prefs_dirty {
+        a.prefs_dirty = false
+        save_prefs(a)
+    }
+    let connected = a.s.ai.connected
+    if drain.ai.pump(mut net, mut a.s.ai, a.s.inbox) {
+        let _ = drain.refilter(mut a.s)
+        changed = true
+    }
+    if !connected && a.s.ai.connected { a.out.push((OUT_CLOSE_BROWSER, "")) }
+    a.s.ai.wants_add = false
+    if a.s.note != a.toast {
+        a.toast = a.s.note.clone()
+        a.toast_at = now
+        changed = true
+    } else if !a.s.note.is_empty() && now - a.toast_at > TOAST_NS {
+        a.s.note = ""
+        a.toast = ""
+        changed = true
+    }
+    if drain.read_tick(mut a.s, !a.away, now) { changed = true }
+    show_codes(mut a, now)
+    if shift(mut a) { changed = true }
+    changed
+}
+
+/// Whether there is work under way that should be watched closely.
+priv fn working(a: App, hub: drain.accounts.Hub, net: drain.ai.Net) -> bool {
+    a.press.is_some() || a.swipe.is_some() || net.busy() || shifting(a) || a.s.opening.since.is_some() || a.s.moving.stage == .Showing
+        || (a.s.live && (hub.busy() || !a.s.requests.is_empty() || (a.s.save_error.is_empty() && !a.s.accounts.is_empty() && drain.sendable(a.s) > 0)))
+}

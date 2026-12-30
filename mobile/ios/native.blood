@@ -1,0 +1,19 @@
+/// How the iOS seams reach the app's native side (`App/Platform.m`). Only an app's root may wire
+/// an extern service in Blood, so the seams ask through `std.sys.Process`, which their desktop
+/// forms hold anyway, and the root's layer (`IosProcess`, in `main.blood`) carries each request
+/// out in the app. Nothing is ever spawned.
+namespace drain.ios
+
+/// Asks the app for `op`. `code` is -1 while there is no answer.
+pub struct Reply {
+    pub code: i32
+    pub out: str = ""
+}
+
+pub fn ask(op: str, args: [str]) -> Reply needs { std.sys.Process } {
+    let cmd = std.sys.command("drain-ios:$op")
+    for a in args { std.sys.arg(mut cmd, a) }
+    let .Ok(done) = (try std.sys.Process.run_status(cmd)) else { return Reply { code: 1 } }
+    let code: i32 = if done.status is .Code(c) { c.to_i32() } else { -1 }
+    Reply { code, out: done.stdout.clone() }
+}

@@ -1,0 +1,96 @@
+/// Connecting another device, the desktop's side: a warning to confirm, then the codes (`transfer`).
+/// The codes are the sign-ins, so they stay only in memory and go away by themselves.
+namespace drain
+
+/// The codes come down after this long, and each is up for this long.
+pub const MOVE_NS: u64 = 120_000_000_000
+pub const CODE_NS: u64 = 300_000_000
+
+@derive(Copy, Eq)
+pub enum MoveStage {
+    Off
+    /// Asking before anything is shown.
+    Asked
+    Showing
+}
+
+pub struct Move {
+    pub stage: MoveStage = MoveStage.Off
+    /// Confirmed: the loop gathers what to show.
+    pub wanted: bool = false
+    pub codes: Vec<drain.qr.Code> = []
+    /// The code that is up, since when the codes are, and whether the window has had focus.
+    pub at: u64 = 0
+    pub since_ns: u64 = 0
+    pub focused: bool = false
+    /// Its picture, and its width in points.
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub side: f32 = 0.0
+}
+
+/// Takes everything off the screen and out of memory.
+pub fn stop_move(mut s: State) { s.moving = Move {} }
+
+/// The codes of `parts`, all of one size, so the picture doesn't jump.
+pub fn move_codes(parts: Vec<str>) -> Vec<drain.qr.Code> {
+    let longest: u64 = 0
+    for p in parts { longest = std.num.max(longest, p.len()) }
+    let out: Vec<drain.qr.Code> = []
+    let .Some(version) = drain.qr.version_for(longest) else { return out }
+    for p in parts {
+        if drain.qr.encode_at(std.bytes.of_str(p), version, .None) is .Some(code) { out.push(code) }
+    }
+    out
+}
+
+/// What is due while the codes are up: `focused` is the window's, at `now`. Returns whether they
+/// are still up.
+pub fn move_tick(mut s: State, focused: bool, now: u64) -> bool {
+    if s.moving.stage != .Showing { return false }
+    if (s.moving.focused && !focused) || now >= s.moving.since_ns + MOVE_NS {
+        stop_move(mut s)
+        return false
+    }
+    if focused { s.moving.focused = true }
+    if !s.moving.codes.is_empty() { s.moving.at = (now - s.moving.since_ns) / CODE_NS % s.moving.codes.len() }
+    true
+}
+
+/// While this screen is up, only it takes keys.
+fn move_handle(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Close => stop_move(mut s)
+        .ShowCodes => { if s.moving.stage == .Asked { s.moving.wanted = true } }
+        .Quit => cmds.quit()
+        _ => {}
+    }
+}
+
+fn move_screen(s: State, mut v: ui.View<Msg>) {
+    let p = s.pal
+    let mono = ui.Font.sized(TEXT_PT, ui.FACE_MONO)
+    let text = v.style(ui.Style { color: .Some(p.text), font: mono })
+    let muted = v.style(ui.Style { color: .Some(p.muted), font: mono })
+    let accent = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(TEXT_PT, FACE_MONO_BOLD) })
+    let root = v.style(ui.Style { bg: .Some(p.bg) })
+    let chip = v.style(ui.Style { hover_bg: .Some(p.selected()), radius: std.num.min(5.0, s.radius) })
+    let acts = actions(s)
+    bind(acts, mut v)
+    v.col("move", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0, style: root }) { mut v =>
+        v.text("title", "Connect another device...", accent)
+        if s.moving.stage == .Asked {
+            v.text("warning", "Anyone who sees these codes gets your mail.", text)
+            v.row("buttons", ui.Box { w: .Hug, gap: 18.0 }) { mut v =>
+                action_button(s, acts, mut v, "show", .ShowCodes, chip, accent)
+                action_button(s, acts, mut v, "cancel", .Close, chip, muted)
+            }
+        } else {
+            if !s.moving.image.is_none() {
+                v.image("code", ui.Size { w: s.moving.side, h: s.moving.side }, s.moving.image)
+            }
+            v.text("how", "On your other device: drain, Scan from another device", text)
+            v.text("count", "code ${s.moving.at + 1} of ${s.moving.codes.len()}", muted)
+            action_button(s, acts, mut v, "cancel", .Close, chip, muted)
+        }
+    }
+}

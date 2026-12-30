@@ -1,0 +1,67 @@
+/// The browser seam on iOS: Safari in the app for addresses, the share sheet for files, and
+/// Google's sign-in in `ASWebAuthenticationSession`, whose redirect comes back on the iOS client's
+/// own scheme. An iOS client has no secret; PKCE stands for it.
+namespace drain.browser
+
+const SUFFIX: str = ".apps.googleusercontent.com"
+
+pub fn open(target: str) -> bool needs { std.sys.Process } {
+    drain.ios.ask("open", [target.clone()]).code == 0
+}
+
+pub fn open_with(opener: str, target: str) -> bool needs { std.sys.Process } {
+    let _ = opener
+    open(target)
+}
+
+/// The Google client built in: the desktop's file of its own is for desktops.
+pub fn client(file: Option<str>) -> Option<drain.oauth.App> {
+    let _ = file
+    if drain.builtin.CLIENT_ID.is_empty() { return .None }
+    .Some(drain.oauth.App { id: drain.builtin.CLIENT_ID.clone(), secret: "" })
+}
+
+/// `123-abc.apps.googleusercontent.com` answers on `com.googleusercontent.apps.123-abc`.
+pub fn scheme(client_id: str) -> str {
+    if !client_id.ends_with(SUFFIX) { return "com.pablopunk.drain" }
+    "com.googleusercontent.apps.${client_id[0..client_id.len() - SUFFIX.len()]}"
+}
+
+/// Sign-ins moved from the desktop keep the desktop's client.
+pub const KEEPS_CLIENTS: bool = true
+
+pub struct Redirect {
+    priv scheme: str = ""
+    priv open: bool = false
+}
+
+pub fn Redirect.new() -> Redirect { Redirect {} }
+
+pub fn Redirect.active(r: Redirect) -> bool { r.open }
+
+pub fn Redirect.open(mut r: Redirect, app: drain.oauth.App) -> Option<str> needs { std.sys.Net } {
+    r.scheme = scheme(app.id)
+    r.open = true
+    .Some("${r.scheme}:/oauth2redirect")
+}
+
+pub fn Redirect.show(mut r: Redirect, url: str) -> bool needs { std.sys.Process } {
+    drain.ios.ask("auth", [url.clone(), r.scheme.clone()]).code == 0
+}
+
+pub fn Redirect.take(mut r: Redirect, state: str) -> Option<drain.oauth.Callback> needs { std.sys.Net, std.sys.Clock, std.sys.Process } {
+    // `cancelled`, or the redirect with its query.
+    let url = drain.ios.ask("authed", []).out
+    if url.is_empty() { return .None }
+    let at = url.find("?") catch { NotFound => return .Some(drain.oauth.Callback.Denied("cancelled")) }
+    let found = drain.oauth.parse_query(url[at + 1..], state)
+    if found is .Other { return .Some(drain.oauth.Callback.Denied("the reply was not ours")) }
+    .Some(found)
+}
+
+pub fn Redirect.stop(mut r: Redirect) needs { std.sys.Net, std.sys.Process } {
+    if r.open { let _ = drain.ios.ask("unauth", []) }
+    r.open = false
+}
+
+pub fn Redirect.close(move r: Redirect) needs { std.sys.Net } { let _ = r }

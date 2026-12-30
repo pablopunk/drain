@@ -1,0 +1,237 @@
+/// Moving drain to a phone once, by QR codes on the desktop's screen: what is carried, and its
+/// parts. Both sides use this; nothing here reads or writes.
+///
+/// A part is `drain1.<sha>.<index>.<count>.<chunk>`: the format's version, the SHA-256 of the whole
+/// (which also says which transfer it is of), and a piece of the whole as base64url.
+namespace drain.transfer
+
+const PREFIX: str = "drain1."
+/// The base64 characters a part carries, for codes of version 13 at most.
+pub const CHUNK: u64 = 260
+pub const MAX_PARTS: u64 = 64
+/// The most a part and a whole transfer may be.
+const MAX_PART: u64 = 400
+pub const MAX_BYTES: u64 = 12000
+const MAX_ACCOUNTS: u64 = 16
+const MAX_CATEGORIES: u64 = 64
+
+/// The OAuth client a refresh token was issued to; only it can refresh the token.
+@derive(std.Json)
+pub struct OAuth {
+    pub id: str
+    pub secret: str
+}
+
+@derive(std.Json)
+pub struct Account {
+    pub address: str
+    pub token: str
+    /// Which of `Bundle.clients`.
+    pub client: u64
+}
+
+@derive(std.Json)
+pub struct Category {
+    pub id: str
+    pub name: str
+    pub description: str
+}
+
+/// Everything carried. No mail, no cache, no outbox, and no `Later` schedule: with a copy on both,
+/// each would bring the same mail back, one of them perhaps after it was set aside again.
+@derive(std.Json)
+pub struct Bundle {
+    pub clients: Vec<OAuth>
+    pub accounts: Vec<Account>
+    /// The AI switch and the categories, as `categories.toml` has them.
+    pub ai: bool
+    pub model: str
+    pub threshold: f64
+    pub categories: Vec<Category>
+    /// The OpenRouter key, or empty.
+    pub key: str
+}
+
+/// One account to put in a bundle.
+pub struct SignedIn {
+    pub address: str
+    pub token: str
+    pub app: drain.oauth.App
+}
+
+priv fn spaced(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        out.push_byte(if c < 0x20 || c == 0x7f { ' ' } else { c })
+    }
+    out.to_str() ?? ""
+}
+
+pub fn bundle(accounts: Vec<SignedIn>, config: drain.categories.Config, key: str) -> Bundle {
+    let b = Bundle { clients: [], accounts: [], ai: config.enabled, model: config.model.clone(), threshold: config.threshold, categories: [], key: key.clone() }
+    for a in accounts {
+        let at: u64 = 0
+        while at < b.clients.len() && (b.clients[at].id != a.app.id || b.clients[at].secret != a.app.secret) { at += 1 }
+        if at == b.clients.len() { b.clients.push(OAuth { id: a.app.id.clone(), secret: a.app.secret.clone() }) }
+        b.accounts.push(Account { address: a.address.clone(), token: a.token.clone(), client: at })
+    }
+    for c in config.categories {
+        b.categories.push(Category { id: c.id.clone(), name: spaced(c.name), description: spaced(c.description) })
+    }
+    b
+}
+
+pub fn settings(b: Bundle) -> drain.categories.Config {
+    let c = drain.categories.Config { enabled: b.ai, model: b.model.clone(), threshold: b.threshold }
+    for one in b.categories {
+        c.categories.push(drain.categories.Category { id: one.id.clone(), name: one.name.clone(), description: one.description.clone() })
+    }
+    c
+}
+
+// What may come in
+
+/// Letters, digits and `more`, from `min` to `max` of them.
+priv fn made_of(s: str, more: str, min: u64, max: u64) -> bool {
+    if s.len() < min || s.len() > max { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { continue }
+        let found = false
+        for k in 0..more.len() { if more.byte(k) == c { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn words(s: str, max: u64) -> bool {
+    if s.len() > max { return false }
+    for i in 0..s.len() { if s.byte(i) < 0x20 || s.byte(i) == 0x7f { return false } }
+    true
+}
+
+pub fn valid(b: Bundle) -> bool {
+    if b.clients.is_empty() || b.clients.len() > MAX_ACCOUNTS { return false }
+    if b.accounts.is_empty() || b.accounts.len() > MAX_ACCOUNTS { return false }
+    for c in b.clients {
+        if !made_of(c.id, "._-", 1, 200) || !made_of(c.secret, "._-", 0, 200) { return false }
+    }
+    let seen: Set<str> = Set.new()
+    for a in b.accounts {
+        if !drain.accounts.valid_address(a.address) || !seen.insert(a.address.clone()) { return false }
+        // What Google's tokens are made of; it goes to the keychain and into a form.
+        if !made_of(a.token, "._-/+=~", 1, 1024) || a.client >= b.clients.len() { return false }
+    }
+    if !made_of(b.model, "._-/:", 0, 100) || !(b.threshold >= 0.0 && b.threshold <= 1.0) { return false }
+    if b.categories.len() > MAX_CATEGORIES { return false }
+    let names: Set<str> = Set.new()
+    for c in b.categories {
+        if !made_of(c.id, "-_", 0, 32) || !words(c.name, 200) || !words(c.description, 2000) { return false }
+        if c.name.trim().is_empty() || !names.insert(std.text.ascii_lower_str(c.name.trim())) { return false }
+    }
+    b.key.is_empty() || drain.openrouter.valid_key(b.key)
+}
+
+// Parts
+
+priv fn digest(bytes: [u8]) -> str {
+    std.enc.base64_str(std.crypto.sha256(bytes), .UrlNoPad)
+}
+
+pub enum Packed {
+    Parts(Vec<str>)
+    /// Why it can't be done, to be shown.
+    Refused(str)
+}
+
+pub fn pack(b: Bundle) -> Packed {
+    if !valid(b) { return .Refused("Something here can't be moved to another device") }
+    let json = std.json.encode(b)
+    if json.len() > MAX_BYTES { return .Refused("Too much to move by QR code: shorten the category descriptions") }
+    let sha = digest(std.bytes.of_str(json))
+    let text = std.enc.base64_str(std.bytes.of_str(json), .UrlNoPad)
+    let count = (text.len() + CHUNK - 1) / CHUNK
+    if count > MAX_PARTS { return .Refused("Too much to move by QR code") }
+    let out: Vec<str> = []
+    for i in 0..count {
+        let chunk = text[i * CHUNK..std.num.min((i + 1) * CHUNK, text.len())].clone()
+        out.push("$PREFIX$sha.$i.$count.$chunk")
+    }
+    .Parts(out)
+}
+
+/// The parts scanned so far, of one transfer.
+pub struct Collector {
+    priv sha: str = ""
+    priv chunks: Vec<str> = []
+    pub got: u64 = 0
+}
+
+pub fn Collector.new() -> Collector { Collector {} }
+
+pub fn Collector.total(c: Collector) -> u64 { c.chunks.len() }
+
+pub enum Scan {
+    /// Waiting for more parts.
+    More
+    Done(Bundle)
+    /// Not taken, and why.
+    Ignored(str)
+}
+
+priv fn reset(mut c: Collector) {
+    c.sha = ""
+    c.chunks = []
+    c.got = 0
+}
+
+/// Takes what one code said, which can be anything at all.
+pub fn Collector.take(mut c: Collector, text: str) -> Scan {
+    if text.len() > MAX_PART { return .Ignored("Not a drain code") }
+    if !text.starts_with(PREFIX) {
+        return .Ignored(if newer(text) { "Update drain on this device first" } else { "Not a drain code" })
+    }
+    let fields = text.split(".")
+    if fields.len() != 5 || !made_of(fields[1], "-_", 43, 43) || !made_of(fields[4], "-_", 1, CHUNK) { return .Ignored("Not a drain code") }
+    let index = std.num.parse_u64(fields[2]) ?? MAX_PARTS
+    let count = std.num.parse_u64(fields[3]) ?? 0
+    if count == 0 || count > MAX_PARTS || index >= count { return .Ignored("Not a drain code") }
+    // A code from another transfer starts over with that one.
+    if fields[1] != c.sha {
+        reset(mut c)
+        c.sha = fields[1].clone()
+        for _ in 0..count { c.chunks.push("") }
+    }
+    if count != c.chunks.len() { return .Ignored("Not a drain code") }
+    if c.chunks[index].is_empty() {
+        c.chunks[index] = fields[4].clone()
+        c.got += 1
+    }
+    if c.got < count { return .More }
+    let joined = ""
+    for chunk in c.chunks { joined.push(chunk) }
+    let found = open(joined, c.sha)
+    reset(mut c)
+    match move found {
+        .Some(b) => .Done(b)
+        .None => .Ignored("The codes didn't add up: scan again")
+    }
+}
+
+/// `drain<digits>.`, a format this build doesn't know.
+priv fn newer(text: str) -> bool {
+    let dot = text.find(".") catch { NotFound => return false }
+    text.starts_with("drain") && dot > 5 && (std.num.parse_u64(text[5..dot]) ?? 0) > 1
+}
+
+/// The bundle, if the joined chunks are what `sha` says and hold one.
+priv fn open(joined: str, sha: str) -> Option<Bundle> {
+    let .Ok(bytes) = (try std.enc.base64_decode_vec(std.bytes.of_str(joined), .UrlNoPad)) else { return .None }
+    if bytes.len() > MAX_BYTES || digest(bytes.view_of()) != sha { return .None }
+    let json = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+    let parsed = try std.json.decode<Bundle>(json)
+    let .Ok(b) = move parsed else { return .None }
+    if !valid(b) { return .None }
+    .Some(b)
+}

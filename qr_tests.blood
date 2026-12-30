@@ -1,0 +1,54 @@
+/// Against codes libqrencode drew (`qrencode -8 -l M -m 0`), with the mask it chose.
+namespace drain.qr
+
+priv fn rows(c: Code) -> str {
+    let out = ""
+    for y in 0..c.side {
+        for x in 0..c.side { out.push(if c.at(x, y) { "1" } else { "0" }) }
+    }
+    out
+}
+
+priv fn drawn(data: str, version: u64, mask: u64) -> str {
+    let .Some(c) = encode_at(std.bytes.of_str(data), version, .Some(mask)) else { return "" }
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(rows(c))))
+}
+
+priv fn times_over(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+test "a version 1 code matches libqrencode's, module for module" {
+    let .Some(c) = encode_at(std.bytes.of_str("drain"), 1, .Some(2)) else { assert false; return }
+    let want = "111111100110101111111100000100000101000001101110101110001011101101110101101101011101101110101010101011101100000101101001000001111111101010101111111000000001100000000000101111100001001111100101010011001111000111110111101000101100010101110000011111001100001000111110100100010000000001010100100101111111100011010011110100000101000000111110101110101101010010010101110101101111100000101110101110101101100100000100001111111100111111101000100010010"
+    assert rows(c) == want
+}
+
+test "larger codes match libqrencode's, with alignment, version bits and several blocks" {
+    assert drawn("move to iPhone, once", 2, 2) == "4f61710707f72140a1def747b39e26598fc9d78c92f6165a7d94bcd38c5e0819"
+    assert drawn(times_over("x", 70), 5, 2) == "a7ca1f9148335665b24286044cff0472f730d24b2505cea0feb8fe19b35b606d"
+    assert drawn("drain1.${times_over("Ab0_-", 20)}", 7, 5) == "da4a0c3b395cd173b3079c61c06a219b1683a10cb8ad8af1cf8c3c1a9c5b113a"
+    let printable = std.bytes.Bytes.new()
+    for _ in 0..2u64 { for c in 33..127u64 { printable.push_byte(c.to_u8()) } }
+    assert drawn(printable.to_str() ?? "", 10, 3) == "ce0d99a46be98e00e02a4391c7e264ae38aeee45bb2b31a094556a309929ca3e"
+    assert drawn(times_over("q9Z-", 82), 13, 4) == "6927bbf1f4220b07556b5338f2dc0dcaefe8fb0251cd122881e71a4dca47cb38"
+    assert drawn(times_over("0123456789abcdef", 40), 20, 2) == "c131b76459f8aa18c5ef8c70a353d69261db400545be900e485aa43eda6076ee"
+}
+
+test "capacities are the standard's for level M, and too much is refused" {
+    assert capacity(1) == 14 && capacity(9) == 180 && capacity(10) == 213 && capacity(13) == 331 && capacity(20) == 666
+    assert version_for(14) == .Some(1) && version_for(15) == .Some(2) && version_for(666) == .Some(20)
+    assert version_for(667).is_none()
+    assert encode_at(std.bytes.of_str(times_over("x", 15)), 1, .None).is_none()
+}
+
+test "pixels are black on white with a quiet zone around" {
+    let .Some(c) = encode_at(std.bytes.of_str("drain"), 1, .None) else { assert false; return }
+    let across = (c.side + 2 * QUIET) * 3
+    let p = pixels(c, 3)
+    assert p.len() == across * across * 4
+    // The quiet zone is white; the finder's corner just inside it is black.
+    assert p[0] == 255 && p[(QUIET * 3 * across + QUIET * 3) * 4] == 0
+}

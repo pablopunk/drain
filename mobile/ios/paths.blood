@@ -1,0 +1,18 @@
+/// The paths seam on iOS: inside the app's container, where `HOME` points.
+namespace drain.paths
+
+pub struct Roots {
+    pub home: str
+    pub cache: str = ""
+    pub config: str = ""
+}
+
+pub fn roots() -> Roots needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    Roots {
+        // The container's root takes no new files on a device; Documents does.
+        home: std.path.join(home, "Documents")
+        cache: std.path.join(home, "Library/Caches")
+        config: std.path.join(home, "Library/Application Support")
+    }
+}

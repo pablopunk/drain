@@ -98,5 +98,5 @@ pub fn deliver(home: str, part: Part, data: str, open: bool) -> str needs { std.
     let typed = if std.text.ascii_lower_str(name).ends_with(ext) { name.clone() } else { "$name$ext" }
     let path = write_unique(folder, typed, bytes.view_of())
     if path.is_empty() { return "Couldn't prepare attachment" }
-    if drain.signin.open_browser(drain.signin.default_opener(), path) { "Opened $name" } else { "Couldn't launch the system viewer" }
+    if drain.browser.open(path) { "Opened $name" } else { "Couldn't launch the system viewer" }
 }

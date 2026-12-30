@@ -199,7 +199,7 @@ priv fn world(move post: Post, cache: str) -> World needs { std.sys.Net, std.sys
     let _ = (try std.sys.Net.set_nonblocking(server, true)).is_ok()
     let port = std.sys.Net.local_port(server) ?? 0
     let c = Client {
-        home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, loopback: drain.signin.Listener.new(),
+        home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, redirect: drain.browser.Redirect.new(),
         api: "http://127.0.0.1:$port", refresh: "r", access: "t", expires: 18_000_000_000_000_000_000,
         labelled: true, looked: true, paced: false, beat_ns: 20_000_000
     }

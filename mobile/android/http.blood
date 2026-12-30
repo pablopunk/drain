@@ -1,0 +1,13 @@
+/// The HTTP seam on Android: `HttpsURLConnection`, which has the system's TLS.
+namespace drain.http
+
+pub fn start(r: drain.curl.Request) -> drain.job.Job needs { std.sys.Process } fails { std.sys.IoError } {
+    start_with_limit(r, 0)?
+}
+
+/// The app bounds what it reads itself.
+pub fn start_with_limit(r: drain.curl.Request, limit: u64) -> drain.job.Job needs { std.sys.Process } fails { std.sys.IoError } {
+    let _ = limit
+    let started = drain.android.ask("http", [std.json.encode(r)])
+    drain.job.native(started.out)
+}

@@ -46,16 +46,6 @@ priv fn favicon_dir(home: str) -> str needs { std.sys.Env } {
     std.path.join(base, "drain/favicons")
 }
 
-/// The sites in the inbox worth a favicon, each once.
-priv fn favicon_sites(b: drain.inbox.Inbox) -> Vec<str> {
-    let out: Vec<str> = []
-    for m in b.mails {
-        let .Some(site) = drain.favicon.site(m.address) else { continue }
-        if drain.favicon.fetchable(site) && !out.contains(site) { out.push(site) }
-    }
-    out
-}
-
 /// Starts fetching the icons the cache lacks and returns at once: the shell puts each `curl` in
 /// the background, and the window picks up the files as they land.
 priv fn fetch_favicons(dir: str, sites: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
@@ -70,21 +60,6 @@ priv fn fetch_favicons(dir: str, sites: Vec<str>) needs { std.sys.Process, std.s
     for site in sites { std.sys.arg(mut cmd, site) }
     // A failure here only means monograms instead of favicons.
     let _ = (try std.sys.Process.run(cmd)).ok()
-}
-
-/// Reads a cached favicon for `site`, if one has arrived. `.Some(None)` means the site has none
-/// and the monogram stays; `.None` means nothing has arrived yet.
-priv fn cached_favicon(dir: str, site: str) -> Option<Option<image.Image>> needs { std.sys.Fs } {
-    for ext in ["png", "ico"] {
-        let path = std.path.join(dir, "$site.$ext")
-        if std.sys.Fs.exists(path) ?? false {
-            let bytes = std.sys.Fs.read(path) ?? []
-            let .Some(img) = drain.favicon.decode(bytes) else { return .Some(.None) }
-            return .Some(.Some(drain.favicon.shrink(move img, 64)))
-        }
-    }
-    if std.sys.Fs.exists(std.path.join(dir, "$site.none")) ?? false { return .Some(.None) }
-    .None
 }
 
 /// `drain --fake`, or `DRAIN_FAKE=1`: the made-up inbox, with no account and no network but the
@@ -109,99 +84,6 @@ priv fn program_dir() -> str needs { std.sys.Process } {
     std.path.parent(exe) ?? ""
 }
 
-/// Sends the provider what the window asked for and shows what it answers. Returns whether
-/// anything came back.
-priv fn exchange(mut s: State, mut provider: drain.accounts.Hub, path: str, mut entries: Vec<drain.outbox.Entry>, mut ready: bool, mut restored: Vec<str>) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
-    // Persist the entire queue before allowing its first request to leave the process.
-    if ready {
-        let updated = outbox_entries(mut s, entries, mut restored)
-        if drain.outbox.encode(entries) == drain.outbox.encode(updated) || (try drain.cache.save(path, drain.outbox.encode(updated))).is_ok() { entries = updated }
-        else { ready = false; s.alert = "Could not save Gmail outbox" }
-    }
-    let was_saving = s.saving
-    if !ready || s.accounts.is_empty() { s.saving = true }
-    let requests = outgoing(mut s)
-    if !ready || s.accounts.is_empty() { s.saving = was_saving }
-    for r in move requests { provider.send(move r) }
-    let events = provider.poll()
-    let any = !events.is_empty()
-    for ev in move events {
-        if ready && ev is .Applied { account } {
-            let done = account.clone()
-            let updated: Vec<drain.outbox.Entry> = []
-            let removed = false
-            for e in entries {
-                if !removed && e.account == done { removed = true } else { updated.push(e.clone()) }
-            }
-            if (try drain.cache.save(path, drain.outbox.encode(updated))).is_ok() { entries = updated }
-            else { ready = false; s.alert = "Could not save Gmail outbox" }
-        }
-        apply_event(mut s, move ev)
-    }
-    any
-}
-
-/// The outbox as it should be on disk: what was saved for an account is queued when the account
-/// turns up, and from then on the window's queue is the account's. Ids are bare on disk.
-pub fn outbox_entries(mut s: State, entries: Vec<drain.outbox.Entry>, mut restored: Vec<str>) -> Vec<drain.outbox.Entry> {
-    let here: Vec<str> = []
-    for a in s.accounts { here.push(a.address.clone()) }
-    // Signed out, or dropped with the sign-in screen: queued again if it comes back.
-    let still: Vec<str> = []
-    for a in restored { if here.contains(a) { still.push(a.clone()) } }
-    for address in here {
-        if still.contains(address) { continue }
-        still.push(address.clone())
-        for e in entries {
-            if e.account != address { continue }
-            if drain.outbox.change(e) is .Some(change) {
-                let ids: Vec<str> = []
-                for id in change.ids { ids.push(drain.accounts.join(id, address)) }
-                s.inbox.enqueue(drain.mail.Change { action: change.action, ids })
-            }
-        }
-    }
-    restored = still
-    let updated: Vec<drain.outbox.Entry> = []
-    for e in entries { if !here.contains(e.account) { updated.push(e.clone()) } }
-    for c in s.inbox.changes() {
-        let ids: Vec<str> = []
-        let address = if c.ids.is_empty() { "" } else { owner(s, c.ids[0]) }
-        if !here.contains(address) { continue }
-        for id in c.ids { ids.push(drain.accounts.raw(id)) }
-        updated.push(drain.outbox.entry(address, drain.mail.Change { action: c.action, ids }))
-    }
-    updated
-}
-
-/// Puts back what is due of each account's `Later` mail. Returns whether any was.
-pub fn resurface_due(mut s: State) -> bool {
-    let due: Vec<str> = []
-    for a in s.accounts {
-        if a.expired || s.inbox.unsaved_of(a.address) > 0 { continue }
-        for id in drain.followup.due(s.followups, a.address, s.now_ms) { due.push(drain.accounts.join(id, a.address)) }
-    }
-    if due.is_empty() { return false }
-    s.inbox.resurface(due)
-    true
-}
-
-/// Brings the cache file up to date with the window: rewritten after a change, deleted on
-/// sign-out.
-priv fn keep_cache(mut s: State, path: str) needs { std.sys.Fs, std.sys.Process } {
-    if s.demo { return }
-    if s.cache_forget {
-        drain.cache.remove(path)
-    } else if s.cache_stale && s.screen == .Inbox {
-        // A cache that can't be written only means a slower start next time.
-        let accounts: Vec<drain.cache.Account> = []
-        for a in s.accounts { accounts.push(drain.cache.Account { address: a.address.clone(), history: a.history.clone(), more: a.more }) }
-        let _ = (try drain.cache.save(path, drain.cache.encode(s.inbox.known(), s.more, s.labels, accounts))).is_ok()
-    }
-    s.cache_forget = false
-    s.cache_stale = false
-}
-
 /// Waits, when the window closes, for the changes still on their way and for a sign-in being saved
 /// or forgotten, for at most ten seconds. Returns how many changes were not saved.
 priv fn flush(mut s: State, mut provider: drain.accounts.Hub, path: str, mut entries: Vec<drain.outbox.Entry>, mut ready: bool, mut restored: Vec<str>) -> u64 needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
@@ -216,7 +98,7 @@ priv fn flush(mut s: State, mut provider: drain.accounts.Hub, path: str, mut ent
 /// The favicons the inbox needs, after starting to fetch the missing ones.
 priv fn want_favicons(dir: str, b: drain.inbox.Inbox, have: Map<str, ui.ImageId>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
     let waiting: Vec<str> = []
-    for site in favicon_sites(b) { if !have.contains(site) { waiting.push(site.clone()) } }
+    for site in drain.favicon.sites(b.mails.view_of()) { if !have.contains(site) { waiting.push(site.clone()) } }
     fetch_favicons(dir, waiting)
     waiting
 }
@@ -241,23 +123,13 @@ pub fn main() -> u8 {
         let none: Vec<drain.inbox.Mail> = []
         let state = State { inbox: if offline { drain.fake.inbox() } else { drain.inbox.Inbox.new(move none) }, pal: read_palette(home), radius: rounding() }
         if offline { state.demo = true; state.labels = drain.fake.labels() }
-        let cache = drain.cache.path(home, std.sys.Env.var("XDG_CACHE_HOME") ?? "")
-        let followup_path = drain.followup.path(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
-        let outbox_path = drain.outbox.path(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
-        let outbox_entries: Vec<drain.outbox.Entry> = []
-        let outbox_ready = true
+        let roots = drain.paths.roots()
+        let cache = drain.cache.path(home, roots.cache)
+        let followup_path = drain.followup.path(home, roots.config)
+        let outbox_path = drain.outbox.path(home, roots.config)
+        let (outbox_entries, outbox_ready) = load_outbox(mut state, outbox_path)
         let restored: Vec<str> = []
-        if std.sys.Fs.exists(outbox_path) ?? false {
-            let text = std.sys.Fs.read_text(outbox_path) ?? ""
-            if drain.outbox.decode(text) is .Some(entries) { outbox_entries = entries }
-            else { outbox_ready = false; state.alert = "Could not read Gmail outbox" }
-        }
-        let schedule_text = std.sys.Fs.read_text(followup_path) ?? ""
-        let schedule_valid = true
-        if !schedule_text.is_empty() {
-            if drain.followup.decode(schedule_text) is .Some(entries) { state.followups = entries }
-            else { schedule_valid = false; state.followups_available = false; state.alert = "Could not read Later schedule; scheduling is disabled" }
-        }
+        let schedule_valid = load_followups(mut state, followup_path)
         let net = drain.ai.Net.system(home)
         defer drain.ai.Net.close(move net)
         if !offline {
@@ -287,10 +159,13 @@ pub fn main() -> u8 {
         let icons_up = false
         let favicons = favicon_dir(home)
         let waiting: Vec<str> = if offline { [] } else { want_favicons(favicons, state.inbox, state.favicons) }
-        let asked = favicon_sites(state.inbox)
+        let asked = drain.favicon.sites(state.inbox.mails.view_of())
         // Stop looking for favicons that never arrive after a minute.
         let favicons_until = std.sys.Clock.now() + 60_000_000_000
-        let gmail = drain.accounts.Hub.new(home, std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
+        let gmail = drain.accounts.Hub.new(home, roots.config)
+        // The picture of the code that is up, and which one and how large it is.
+        let code_image = ui.ImageId.none()
+        let code_shown: (u64, u64) = (0, 0)
         let html_job: Option<drain.job.Job> = .None
         let html_key = ""
         // The same without the images' revision: a change of this alone drops the picture.
@@ -335,6 +210,56 @@ pub fn main() -> u8 {
                 r.invalidate_all()
             }
             if r.window(ui.app.MAIN) is .Some(info) { resized(mut state, info.h) }
+            // The sign-ins go on screen only when confirmed, and are gathered only then.
+            if state.moving.wanted {
+                state.moving.wanted = false
+                let signed = gmail.signed_in()
+                let packed = if signed.is_empty() {
+                    drain.transfer.Packed.Refused("No account here is signed in")
+                } else {
+                    drain.transfer.pack(drain.transfer.bundle(signed, state.ai.config, net.vault.load() ?? ""))
+                }
+                match move packed {
+                    .Parts(parts) => {
+                        state.moving.codes = move_codes(parts)
+                        state.moving.stage = .Showing
+                        state.moving.since_ns = std.sys.Clock.now()
+                    }
+                    .Refused(why) => {
+                        stop_move(mut state)
+                        state.alert = why
+                    }
+                }
+                r.invalidate_all()
+            }
+            if state.moving.stage == .Showing && r.window(ui.app.MAIN) is .Some(info) {
+                if move_tick(mut state, info.focused, std.sys.Clock.now()) && !state.moving.codes.is_empty() {
+                    // Whole pixels to a module, as large as fits.
+                    let code = state.moving.codes[state.moving.at].clone()
+                    let across = code.side + 2 * drain.qr.QUIET
+                    let room = std.num.min(info.w - 40.0, info.h - 150.0) * info.scale
+                    let module = std.num.max(room.to_u64() / across, 2)
+                    if code_image.is_none() || code_shown != (state.moving.at, module) {
+                        code_shown = (state.moving.at, module)
+                        let old = code_image
+                        let _ = r.with_window(ui.app.MAIN) { mut w =>
+                            code_image = w.upload_image(drain.qr.pixels(code, module), across * module, across * module)
+                            if !old.is_none() { w.release_image(old) }
+                        }
+                        r.invalidate_all()
+                    }
+                    state.moving.image = code_image
+                    state.moving.side = (across * module).to_f32() / info.scale
+                } else {
+                    r.invalidate_all()
+                }
+            }
+            if state.moving.stage != .Showing && !code_image.is_none() {
+                let old = code_image
+                let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(old) }
+                code_image = ui.ImageId.none()
+                r.invalidate_all()
+            }
             // Plain text is shown the same way, as a page of its own.
             let plain = ""
             if state.reader_message is .Some(m) && m.html.is_empty() { plain = m.body.clone() }
@@ -498,7 +423,7 @@ pub fn main() -> u8 {
                 }
                 // The list changed: senders not seen until now need their icons.
                 if state.cache_stale && !state.demo {
-                    let sites = favicon_sites(state.inbox)
+                    let sites = drain.favicon.sites(state.inbox.mails.view_of())
                     let unseen = false
                     for site in sites { if !asked.contains(site) { unseen = true } }
                     if unseen {
@@ -572,7 +497,7 @@ pub fn main() -> u8 {
                 let still: Vec<str> = []
                 let added = false
                 for site in waiting {
-                    match cached_favicon(favicons, site) {
+                    match drain.favicon.cached(favicons, site) {
                         .None => still.push(site.clone())
                         .Some(found) => {
                             if found is .Some(img) {
@@ -603,11 +528,14 @@ pub fn main() -> u8 {
                     on(mut s, move m, mut c)
                 })
             }
+            // After the mail's content may have arrived, so its clock starts at once.
+            let focused = if r.window(ui.app.MAIN) is .Some(info) { info.focused } else { false }
+            if read_tick(mut state, focused, std.sys.Clock.now()) { r.invalidate_all() }
             // Wake often while Gmail work is under way (a request or a change to send counts),
             // and a little less often while AI requests or its sign-in are.
             let working = !offline && (gmail.busy() || !state.requests.is_empty() || (!state.demo && state.save_error.is_empty() && sendable(state) > 0))
             let spinning = drain.anim.spinning(state)
-            r.set_idle_wait_ms(if creeping || state.anim.theme_at != 0 { 16 } else if !html_job.is_none() || !image_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() || state.update.checking || state.update.restart { 100 } else { 1000 })
+            r.set_idle_wait_ms(if creeping || state.anim.theme_at != 0 { 16 } else if state.moving.stage == .Showing { 50 } else if state.opening.since.is_some() { 80 } else if !html_job.is_none() || !image_job.is_none() { 80 } else if working { 30 } else if spinning { 80 } else if net.busy() || state.update.checking || state.update.restart { 100 } else { 1000 })
             let now = generation(home)
             if now != seen {
                 seen = now

@@ -1,0 +1,73 @@
+/// Senders' favicons on the phones, by the desktop's rules (`favicon.blood`). The app fetches
+/// the files, in the desktop's order, and the screen decodes them and draws them in the rows.
+namespace drain.mobile
+
+/// What one event may spend on decoding, so scrolling keeps its frames.
+const ICON_NS: u64 = 3_000_000
+
+priv fn icon_dir() -> str needs { std.sys.Env } {
+    let roots = drain.paths.roots()
+    let base = if roots.cache.is_empty() { std.path.join(roots.home, ".cache") } else { roots.cache.clone() }
+    std.path.join(base, "drain/favicons")
+}
+
+/// A number that changes when the listed mails do.
+priv fn mails_mark(s: drain.State) -> u64 {
+    let n: u64 = 1
+    for m in s.inbox.mails { n = (n % 1_000_000_007) * 31 + m.id % 1_000_000_007 }
+    for m in s.search.mails { n = (n % 1_000_000_007) * 31 + m.id % 1_000_000_007 }
+    n
+}
+
+/// Asks for the icons of new senders, and uploads those that have arrived. Returns whether there
+/// is a new one to draw.
+fn favicons(mut a: App, handle: u64) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !a.logo_tried {
+        a.logo_tried = true
+        if drain.favicon.decode(ICON_PNG) is .Some(img) {
+            let id = ui.WindowHost.image(handle, 0, img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+            if id != 0 { a.s.icon_large = ui.ImageId { raw: id.to_u32() } }
+        }
+    }
+    let listed = mails_mark(a.s)
+    if listed != a.icon_mails {
+        a.icon_mails = listed
+        let sites = drain.favicon.sites(a.s.inbox.mails.view_of())
+        for site in drain.favicon.sites(a.s.search.mails.view_of()) { if !sites.contains(site) { sites.push(site.clone()) } }
+        let new: Vec<str> = []
+        for site in sites { if !a.s.favicons.contains(site) && !a.icon_sites.contains(site) { new.push(site.clone()) } }
+        if !new.is_empty() {
+            a.out.push((OUT_FAVICONS, "${icon_dir()}\n${std.text.join(new, "\n")}"))
+            for site in new { a.icon_sites.push(site.clone()) }
+            a.icon_look = true
+        }
+    }
+    if !a.icon_look { return false }
+    a.icon_look = false
+    let dir = icon_dir()
+    let until = std.sys.Clock.now() + ICON_NS
+    let still: Vec<str> = []
+    let added = false
+    for site in a.icon_sites {
+        if std.sys.Clock.now() >= until {
+            a.icon_look = true
+            still.push(site.clone())
+            continue
+        }
+        match drain.favicon.cached(dir, site) {
+            .None => still.push(site.clone())
+            .Some(found) => {
+                if found is .Some(img) {
+                    let tile = drain.favicon.tile(img)
+                    let id = ui.WindowHost.image(handle, 0, tile.pixels.view_of(), tile.w.to_u64(), tile.h.to_u64())
+                    if id != 0 {
+                        a.s.favicons.insert(site.clone(), ui.ImageId { raw: id.to_u32() })
+                        added = true
+                    }
+                }
+            }
+        }
+    }
+    a.icon_sites = still
+    added
+}

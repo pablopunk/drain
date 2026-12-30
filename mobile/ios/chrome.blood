@@ -1,0 +1,272 @@
+/// What UIKit draws around the list (`App/Chrome.m` and the files beside it): the titles and
+/// buttons, the reader's frame and the settings. Blood says what they show, and they say what was
+/// used, which becomes the message the desktop's key would send.
+namespace drain.mobile
+
+@derive(std.Json)
+struct Line {
+    label: str
+    detail: str = ""
+    /// The `IN_ACTION` it sends.
+    act: str
+    /// `add`, `on`, `off` (a switch), `move` (a category, which can be dragged) or nothing.
+    kind: str = ""
+}
+
+@derive(std.Json)
+struct Group {
+    title: str
+    lines: Vec<Line>
+    note: str = ""
+}
+
+@derive(std.Json)
+struct Chip {
+    name: str
+    /// Gmail's colours, empty for a label without.
+    bg: str
+    fg: str
+}
+
+@derive(std.Json)
+struct Reading {
+    mail: str = ""
+    place: str = ""
+    subject: str = ""
+    from: str = ""
+    when: str = ""
+    unread: bool = false
+    labels: Vec<Chip> = []
+    details: Vec<str> = []
+    images: str = ""
+    files: Vec<str> = []
+    /// Said instead of the body while there is none.
+    line: str = ""
+}
+
+@derive(std.Json)
+struct Chrome {
+    /// `welcome`, `list`, `reader` or `settings`.
+    screen: str
+    light: bool
+    back: str = "All"
+    selected: u64
+    /// Signed out: what is said, `signin`, `signingin` or `wait`, and whether codes can be scanned.
+    said: str
+    stage: str
+    scan: bool
+    searching: bool
+    query: str
+    tabs: Vec<str>
+    tab: u64
+    news: str
+    syncing: bool
+    key: str
+    content: i64
+    toast: str
+    undo: bool
+    reading: Reading
+    groups: Vec<Group>
+}
+
+priv fn reading_of(a: App, m: drain.inbox.Mail) -> Reading {
+    let s = a.s
+    let place = if s.search.active { "${s.search.cursor + 1} of ${s.search.mails.len()}" }
+        else { "${s.inbox.position(s.inbox.cursor) + 1} of ${s.inbox.visible().len()}" }
+    let out = Reading { mail: "${m.id}", place, subject: m.subject.clone(), from: m.from.clone(), when: m.when.clone(), unread: m.unread }
+    for i in drain.labels.of(s.labels, m.labels) {
+        let l = s.labels[i].clone()
+        let fg = if l.bg.is_empty() { "" } else { drain.labels.readable(l.bg, l.fg) }
+        out.labels.push(Chip { name: l.name.clone(), bg: l.bg.clone(), fg })
+    }
+    if s.details {
+        let (to, address) = if s.reader_message is .Some(full) { (full.to.clone(), full.from.clone()) } else { ("", m.address.clone()) }
+        out.details = ["from $address", "to $to"]
+    }
+    out.images = images_note(a)
+    if s.reader_message is .Some(full) {
+        for f in full.attachments { out.files.push(f.name.clone()) }
+    } else {
+        out.line = if !s.reader_error.is_empty() { s.reader_error.clone() } else if s.reader_id.is_empty() { m.preview.clone() } else { "loading…" }
+    }
+    out
+}
+
+priv fn groups(a: App) -> Vec<Group> {
+    let s = a.s
+    let who: Vec<Line> = []
+    for i in 0..s.accounts.len() {
+        let n: u64 = 0
+        for m in s.inbox.mails { if drain.accounts.account_of(m.gmail_id) == s.accounts[i].address { n += 1 } }
+        let expired = s.accounts[i].expired
+        who.push(Line {
+            label: s.accounts[i].address.clone()
+            detail: if expired { "refused by Google" } else { "$n" }
+            act: if expired { "signin\n$i" } else { "signout\n$i" }
+        })
+        if expired {
+            who.push(Line { label: "Sign in again", act: "signin\n$i", kind: "add" })
+            who.push(Line { label: "Remove", act: "signout\n$i", kind: "add" })
+        }
+    }
+    who.push(Line { label: "Add account", act: "add_account", kind: "add" })
+    let signed = for one in s.accounts { if !one.expired { break true } } else { false }
+    if signed && !s.demo { who.push(Line { label: "Connect another device...", act: "connect", kind: "add" }) }
+    if a.can_scan { who.push(Line { label: "Scan from another device", act: "scan", kind: "add" }) }
+    let state = if s.ai.screen == .Waiting { "waiting…" } else if s.ai.on() { "connected" } else { "off" }
+    let ai: Vec<Line> = [Line { label: "OpenRouter", detail: state.clone(), act: "openrouter" }]
+    for i in 0..s.ai.config.categories.len() {
+        let c = s.ai.config.categories[i].clone()
+        ai.push(Line { label: c.name.clone(), detail: c.description.clone(), kind: "move", act: "category\n$i" })
+    }
+    if s.ai.on() { ai.push(Line { label: "Add category", act: "add_category", kind: "add" }) }
+    [
+        Group { title: "Accounts", lines: who }
+        Group { title: "AI categories", lines: ai, note: s.ai.error.clone() }
+        Group { title: "Reading", lines: [
+            Line { label: "Mail's own colors", act: "colors", kind: if s.html_original { "on" } else { "off" } }
+        ] }
+    ]
+}
+
+/// Signed out because Google refused the only account that was left.
+priv fn refused(s: drain.State) -> bool { s.screen == .SignIn && !s.refused.is_empty() }
+
+priv fn chrome(a: App) -> str {
+    let s = a.s
+    let open = open_mail(s)
+    let screen = if s.screen != .Inbox { "welcome" } else if s.help { "settings" } else if open.is_some() { "reader" } else { "list" }
+    let tabs: Vec<str> = []
+    if tabs_shown(s) || (!s.search.active && drain.tabbed(s)) {
+        let here = drain.left(s)
+        let counts = drain.ai.counts(s.ai, s.inbox)
+        for i in 0..drain.tab_count(s) {
+            let name = if i == 0 { "All" } else if i == 1 { "Later" } else { drain.fit(s.ai.config.categories[i - 2].name, if a.android { 10u64 } else { 40u64 }) }
+            let n = if i == 0 { here } else if i == 1 { s.inbox.len() - here } else { counts[i - 2] }
+            tabs.push("$name $n")
+        }
+    }
+    let news = if !s.search.active { news_line(a) }
+        else if s.search.query.is_empty() || s.search.mails.is_empty() { "" }
+        else if s.search.loading { "${s.search.mails.len()} so far…" }
+        else if !s.search.error.is_empty() { "search failed: ${s.search.error}" }
+        else { "${s.search.mails.len()} found" }
+    let out = Chrome {
+        screen: screen.clone()
+        light: s.pal.light
+        back: if s.search.active { "Search" } else if s.later_tab { "Later" } else if s.tab.is_empty() { "All" } else { s.tab.clone() }
+        selected: selected_count(s)
+        said: if refused(s) { "${s.refused} needs signing in again" } else if !s.alert.is_empty() { s.alert.clone() } else { s.status.clone() }
+        stage: if refused(s) { "refused" } else if s.screen == .Loading && s.load_failed { "failed" } else if s.screen == .SignIn { "signin" } else if s.screen == .SigningIn { "signingin" } else { "wait" }
+        scan: a.can_scan
+        searching: s.search.active
+        query: s.search.query.clone()
+        tabs
+        tab: drain.tab_index(s)
+        news
+        syncing: s.syncing
+        key: list_key(s)
+        content: content_h(a).to_i64()
+        toast: std.text.ascii_lower_str(s.note.clone())
+        undo: s.search.active || s.inbox.can_undo()
+        reading: Reading {}
+        groups: []
+    }
+    if open is .Some(m) { out.reading = reading_of(a, m) }
+    if screen == "settings" { out.groups = groups(a) }
+    std.json.encode(out)
+}
+
+/// Where the swiped rows' strips are on screen, a line each: top, height, how far uncovered
+/// (negative from the right), armed, the count to show there, and the symbol.
+priv fn strips(a: App) -> str {
+    let s = a.s
+    let out: str = ""
+    let .Some(w) = a.swipe else { return out }
+    let tall = row_h(a)
+    let armed = std.f32.abs(w.dx) >= a.width * COMMIT_SHARE || w.release is .Some(r) && r.to != 0.0
+    let top = a.origin
+    for at in 0..w.k.len() {
+        let off = w.dx * w.k[at]
+        let shut: f32 = if w.has(at) { w.closed } else { 0.0 }
+        let height = tall * (1.0 - shut)
+        if off != 0.0 && top + height > 0.0 && top < a.height {
+            let symbol = if off > 0.0 { "archivebox.fill" } else if !s.search.active && s.later_tab { "arrow.uturn.backward" } else { "clock.fill" }
+            let n: u64 = if at == w.cur && w.count() > 1 { w.count() } else { 0 }
+            out.push("$top $height $off ${if armed { 1u64 } else { 0u64 }} $n $symbol\n")
+        }
+        top += height
+    }
+    out
+}
+
+/// A control of UIKit's was used.
+priv fn act(mut a: App, text: str, mut cmds: ui.Cmds<drain.Msg>) {
+    let lines = text.split("\n")
+    if lines.is_empty() { return }
+    let name = lines[0].clone()
+    let arg = if lines.len() > 1 { lines[1].clone() } else { "" }
+    let n = std.num.parse_u64(arg) ?? 0
+    if name == "search_input" {
+        if a.s.search.active { core(mut a, .SearchInput(arg.clone())) }
+        return
+    }
+    if name == "refresh" {
+        if drain.refresh_inbox(mut a.s) { a.log("pull to refresh") }
+        return
+    }
+    if name == "search_close" {
+        if a.s.search.active { tapped(mut a, .SearchTab, mut cmds) }
+        return
+    }
+    if name == "close" {
+        if reading(a.s) { core(mut a, .Close) }
+        return
+    }
+    if name == "help_close" {
+        if a.s.help { core(mut a, .Help) }
+        return
+    }
+    if name == "connect" { connect(mut a); return }
+    // Cancel, or the platform took the codes down itself.
+    if name == "codes_close" {
+        a.code_up = .None
+        drain.stop_move(mut a.s)
+        return
+    }
+    let msg: drain.Msg = match name {
+        "scan" => .ScanDevice
+        "signin_google" => .SignIn
+        "cancel_signin" => .CancelSignIn
+        "settings" => .Help
+        "search_open" => .SearchOpen
+        "search_submit" => .SearchSubmit
+        "tab" => .TabAt(n)
+        "forget" => .ForgetRefused
+        "retry" => .Reload
+        // What an account needs is in the settings.
+        "news" => if for who in a.s.accounts { if who.expired { break true } } else { false } { .Help } else { .News }
+        "undo" => .Undo
+        "archive" => .Archive
+        "read" => .Read
+        "later" => .Later
+        "sender" => .SelectSender
+        "all" => .SelectAll
+        "clear" => .Close
+        "next" => .Down
+        "details" => .Details
+        "images" => .LoadImages
+        "attachment" => .AttachmentAt(n)
+        "signout" => .SignOutOf(n)
+        "signin" => .SignInAgain(n)
+        "add_account" => .AddAccount
+        "openrouter" => if a.s.ai.on() { .Ai(.Disconnect) } else { .Ai(.Pick) }
+        "category" => .Ai(.ChangeAt(n))
+        // The category's place, then the place it was dropped at.
+        "move_category" => .Ai(.Move(n, std.num.parse_u64(if lines.len() > 2 { lines[2].clone() } else { "" }) ?? n))
+        "add_category" => .Ai(.Add)
+        "colors" => .OpenHtml
+        _ => { return }
+    }
+    tapped(mut a, msg, mut cmds)
+}

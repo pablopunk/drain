@@ -1,0 +1,126 @@
+/// Motion of the list as a whole: rows closing the gap of those that left, rows opening after an
+/// undo, and the highlight of the one that was opened.
+namespace drain.mobile
+
+const SHIFT_NS: u64 = 260_000_000
+const UNLIT_NS: u64 = 400_000_000
+/// A held row lights after this long.
+const LIGHT_NS: u64 = 90_000_000
+
+/// Where rows left: the place they were before, and how many.
+@derive(Copy)
+struct Gap {
+    at: u64
+    rows: u64
+}
+
+/// How far the move is, 0 to 1.
+priv fn shifted(a: App) -> f32 {
+    ease_out((a.now - std.num.min(a.now, a.shift_at)).to_f32() / SHIFT_NS.to_f32())
+}
+
+priv fn shifting(a: App) -> bool { !a.gaps.is_empty() || !a.born.is_empty() || (a.lit != 0 && !reading(a.s)) }
+
+/// The room still left where rows left, before the row at `at`.
+priv fn closing(a: App, at: u64, mut v: ui.View<drain.Msg>) {
+    for g in a.gaps {
+        if g.at == at {
+            v.rect("gap", ui.Box { h: .Fixed(row_h(a) * g.rows.to_f32() * (1.0 - shifted(a))), style: ui.StyleId.none() })
+        }
+    }
+}
+
+/// The list's height, for the scroll view.
+priv fn content_h(a: App) -> f32 {
+    let n = shown(a.s).len()
+    if n == 0 { return if emptied(a.s) { std.f32.max(a.s.list_h, ZERO_H) } else { 160.0 } }
+    let rows = n.to_f32()
+    for g in a.gaps { rows += g.rows.to_f32() * (1.0 - shifted(a)) }
+    for _ in a.born { rows -= 1.0 - shifted(a) }
+    rows * row_h(a)
+}
+
+/// Which list is on screen: another tab or search starts afresh.
+priv fn list_key(s: drain.State) -> str {
+    if s.search.active { "search:${s.search.query}" } else { "inbox:${s.tab}:${s.later_tab}" }
+}
+
+/// Sees what left and arrived since the last event, and moves the animation on. Returns whether
+/// the screen has to be drawn again.
+priv fn shift(mut a: App) -> bool {
+    let changed = false
+    if a.lit != 0 {
+        if reading(a.s) { a.lit_at = a.now }
+        else { changed = true; if a.now > a.lit_at + UNLIT_NS { a.lit = 0 } }
+    }
+    if !a.gaps.is_empty() || !a.born.is_empty() {
+        changed = true
+        if a.now >= a.shift_at + SHIFT_NS {
+            a.gaps = []
+            a.born = []
+        }
+    }
+    let key = list_key(a.s)
+    let ids: Vec<u64> = []
+    for i in shown(a.s) { ids.push(mail_at(a.s, i).id) }
+    let same = ids.len() == a.listed.len()
+    if same { for i in 0..ids.len() { if ids[i] != a.listed[i] { same = false; break } } }
+    if same && key == a.listed_key { return changed }
+    let moves = key == a.listed_key && !a.listed.is_empty() && !a.settled && !a.reduce_motion && a.s.anim.on
+    a.gaps = []
+    a.born = []
+    a.settled = false
+    if moves {
+        let born: Vec<u64> = []
+        for id in ids { if !a.listed.contains(id) { born.push(id) } }
+        let gaps: Vec<Gap> = []
+        // Each row that left goes before the next one that stayed.
+        let next = ids.len()
+        let count: u64 = 0
+        let i = a.listed.len()
+        while i > 0 {
+            i -= 1
+            if ids.contains(a.listed[i]) {
+                if count > 0 { gaps.push(Gap { at: next, rows: count }); count = 0 }
+                for j in 0..ids.len() { if ids[j] == a.listed[i] { next = j; break } }
+            } else {
+                count += 1
+            }
+        }
+        if count > 0 { gaps.push(Gap { at: next, rows: count }) }
+        // A sync bringing a lot is not something to animate.
+        if born.len() <= 12 {
+            a.born = born
+            a.gaps = gaps
+            a.shift_at = a.now
+        }
+    }
+    a.listed_key = key
+    a.listed = ids
+    true
+}
+
+/// How lit the row at `at` is, 0 to 1: held under a finger, or just opened.
+priv fn highlight(a: App, at: u64, id: u64) -> f32 {
+    if a.press is .Some(p) && a.now >= p.at + LIGHT_NS && row_at(a, p.y, a.scrolled) is .Some(under) && under == at { return 1.0 }
+    if a.lit != id { return 0.0 }
+    if reading(a.s) { return 1.0 }
+    1.0 - std.f32.min((a.now - std.num.min(a.now, a.lit_at)).to_f32() / UNLIT_NS.to_f32(), 1.0)
+}
+
+priv fn hundredths(s: str) -> f32 { (std.num.parse_i64(s) ?? 0).to_f32() / 100.0 }
+
+/// UIKit's scroll view moved, or the bars around it did.
+priv fn scrolled_to(mut a: App, text: str) {
+    let parts = text.split(" ")
+    if parts.len() < 4 { return }
+    a.origin = hundredths(parts[0].clone())
+    a.vis_top = hundredths(parts[1].clone())
+    a.vis_bottom = hundredths(parts[2].clone())
+    a.scale = hundredths(parts[3].clone())
+    let swipe = std.mem.take(mut a.swipe)
+    if swipe is .Some(sw) {
+        if sw.release.is_none() { cover(mut a, mut sw, a.vis_top - a.origin) }
+        a.swipe = .Some(move sw)
+    }
+}

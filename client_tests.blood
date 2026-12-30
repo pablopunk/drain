@@ -1,12 +1,12 @@
 namespace drain.gmail
 
 priv fn client() -> Client {
-    Client { home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, loopback: drain.signin.Listener.new() }
+    Client { home: "/nonexistent", app: .Some(drain.oauth.App { id: "id", secret: "s" }), job: .None, redirect: drain.browser.Redirect.new() }
 }
 
 /// Sends one request to the sign-in port, as the browser would, and returns the page it got.
 priv fn visit(mut c: Client, path: str) -> str needs { std.sys.Net, std.sys.Process, std.sys.Clock } {
-    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: c.loopback.port }
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: c.redirect.loopback.port }
     let made = try std.sys.Net.connect(addr, .None)
     let .Ok(fd) = move made else { return "no connection" }
     let _ = (try std.sys.Net.send(fd, std.bytes.of_str("GET $path HTTP/1.1\r\nHost: x\r\n\r\n"))).is_ok()
@@ -24,16 +24,16 @@ priv fn visit(mut c: Client, path: str) -> str needs { std.sys.Net, std.sys.Proc
 test "the sign-in port ignores a wrong state and takes our refusal" {
     provide { std.sys.Host } {
         let c = client()
-        assert c.loopback.open().is_some()
+        assert c.redirect.loopback.open().is_some()
         c.state = "expected"
         c.deadline = std.sys.Clock.now() + 60_000_000_000
         let wrong = visit(mut c, "/?state=forged&code=abc")
         assert wrong.starts_with("HTTP/1.1 400 ")
-        assert c.loopback.active()
+        assert c.redirect.active()
         assert c.events.is_empty()
         let denied = visit(mut c, "/?error=access_denied&state=expected")
         assert denied.contains("You can close this tab.")
-        assert !c.loopback.active()
+        assert !c.redirect.active()
         let events = std.mem.take(mut c.events)
         assert events.len() == 1
         assert events[0] is .SignInNeeded { why, .. } && why.contains("access_denied")
@@ -44,10 +44,10 @@ test "the sign-in port ignores a wrong state and takes our refusal" {
 test "an idle spare connection does not block the redirect" {
     provide { std.sys.Host } {
         let c = client()
-        assert c.loopback.open().is_some()
+        assert c.redirect.loopback.open().is_some()
         c.state = "expected"
         c.deadline = std.sys.Clock.now() + 60_000_000_000
-        let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: c.loopback.port }
+        let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: c.redirect.loopback.port }
         let made = try std.sys.Net.connect(addr, .None)
         let .Ok(spare) = move made else {
             assert false

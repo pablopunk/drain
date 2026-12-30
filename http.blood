@@ -1,0 +1,12 @@
+/// The HTTP seam. The desktop runs `curl`; iOS has its own file of this name, over the system's
+/// networking. Either way the reply is a `drain.job.Job` whose output `drain.curl.response` reads.
+namespace drain.http
+
+pub fn start(r: drain.curl.Request) -> drain.job.Job needs { std.sys.Process } fails { std.sys.IoError } {
+    drain.job.start("curl", drain.curl.ARGS, drain.curl.config(r))?
+}
+
+/// The caller sets a higher limit for base64-encoded attachment responses only.
+pub fn start_with_limit(r: drain.curl.Request, limit: u64) -> drain.job.Job needs { std.sys.Process } fails { std.sys.IoError } {
+    drain.job.start_with_limit("curl", drain.curl.ARGS, drain.curl.config(r), limit)?
+}
