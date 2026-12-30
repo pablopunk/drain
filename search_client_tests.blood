@@ -137,6 +137,15 @@ priv fn run_for(mut r: Rig, ms: u64) needs { std.sys.Process, std.sys.Net, std.s
     while std.sys.Clock.now() < until { turn(mut r) }
 }
 
+/// Until `n` results are on screen, however slow the machine is.
+priv fn wait_shown(mut r: Rig, n: u64) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let late = std.sys.Clock.now() + 20_000 * MS
+    while r.s.search.mails.len() < n {
+        assert std.sys.Clock.now() < late
+        turn(mut r)
+    }
+}
+
 priv fn finish_search(mut r: Rig) needs { std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random } {
     let until = std.sys.Clock.now() + 20_000 * MS
     while r.s.search.loading || r.c.busy() {
@@ -201,7 +210,7 @@ test "results come in one at a time, in Gmail's order, never a later one first" 
         r.fake.slow = "a02"
         r.fake.slow_ms = 600
         submit(mut r, "invoice")
-        run_for(mut r, 350)
+        wait_shown(mut r, 2)
         // The first two are in; the rest wait for the slow third.
         assert r.s.search.loading && ids(r.s.search.mails) == "a00 a01"
         finish_search(mut r)
@@ -252,8 +261,7 @@ test "a new search stops the old one and only its results show" {
         r.fake.found = 30
         r.fake.delay_ms = 100
         submit(mut r, "invoice")
-        run_for(mut r, 350)
-        assert !r.s.search.mails.is_empty()
+        wait_shown(mut r, 1)
         submit(mut r, "other")
         assert r.s.search.mails.is_empty()
         turn(mut r)
@@ -343,13 +351,17 @@ test "an archive made during a search does not wait for it" {
         r.fake.found = 30
         r.fake.delay_ms = 100
         submit(mut r, "invoice")
-        run_for(mut r, 350)
+        wait_shown(mut r, 1)
         let shown = r.s.search.mails.len()
         assert shown > 0 && r.s.search.loading
         let marked: Vec<str> = ["zz"]
         r.c.send(.Apply(drain.mail.Change { action: .Archive, ids: marked }))
         let asked_before = r.fake.log.len()
-        run_for(mut r, 200)
+        let late = std.sys.Clock.now() + 20_000 * MS
+        while asked(r.fake, "batchModify") == 0 {
+            assert std.sys.Clock.now() < late
+            turn(mut r)
+        }
         assert at(r.fake, "batchModify") < asked_before + 8
         finish_search(mut r)
         assert r.s.search.mails.len() == 30
