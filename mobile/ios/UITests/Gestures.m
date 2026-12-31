@@ -223,7 +223,7 @@
 }
 
 - (void)testSearch {
-    [[app.navigationBars.buttons elementBoundByIndex:1] tap];
+    [app.buttons[@"Search"].firstMatch tap];
     XCTAssert([app.keyboards.firstMatch waitForExistenceWithTimeout:8], @"no keyboard");
     // A new simulator's keyboard introduces itself first.
     XCUIElement *intro = app.buttons[@"Continue"];
@@ -234,6 +234,26 @@
     [self waitFor:@"Ada Moreno"];
     [self gone:@"Parcelbox"];
     [self shot:@"11-search"];
+    [self newsIsWhole];
+    // Another search from the same field, without closing the first.
+    XCUIElement *field = app.searchFields.firstMatch;
+    [field tap];
+    XCTAssert([app.keyboards.firstMatch waitForExistenceWithTimeout:5], @"no keyboard the second time");
+    [field typeText:[@"" stringByPaddingToLength:5 withString:XCUIKeyboardKeyDelete startingAtIndex:0]];
+    [field typeText:@"parcelbox\n"];
+    [self waitFor:@"Parcelbox"];
+    [self gone:@"Ada Moreno"];
+    [self newsIsWhole];
+    [self shot:@"11-search-again"];
+}
+
+/// The line above the list has room for its words.
+- (void)newsIsWhole {
+    XCUIElement *news = app.buttons[@"news"];
+    XCTAssert([news waitForExistenceWithTimeout:5], @"no line above the list");
+    CGRect at = news.frame, list = app.scrollViews[@"list"].frame;
+    XCTAssert(at.size.width > 60 && at.size.height > 28, @"cut: %@", NSStringFromCGRect(at));
+    XCTAssertEqualWithAccuracy(CGRectGetMidX(at), CGRectGetMidX(list), 1);
 }
 
 /// Everything set aside: the desktop's inbox zero, in the middle of the list.

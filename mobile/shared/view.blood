@@ -136,7 +136,6 @@ priv fn news_line(a: App) -> str {
     if !s.alert.is_empty() && !quiet { return s.alert.clone() }
     if !s.search.active && !s.inbox.incoming.is_empty() { return "↑ ${s.inbox.incoming.len()} new" }
     if s.sync_failed { return "couldn't sync · try again" }
-    if s.syncing { return "syncing…" }
     ""
 }
 

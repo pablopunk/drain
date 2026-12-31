@@ -216,7 +216,17 @@ priv fn act(mut a: App, text: str, mut cmds: ui.Cmds<drain.Msg>) {
         return
     }
     if name == "search_close" {
-        if a.s.search.active { tapped(mut a, .SearchTab, mut cmds) }
+        // Out of the field, the open mail and the selection, and then of the search: the field
+        // comes back empty, and so do the results.
+        for _ in 0..4 { if a.s.search.active { core(mut a, .Close) } }
+        return
+    }
+    // What the field says is what is searched, whatever was heard of the typing.
+    if name == "search_submit" {
+        if !a.s.search.active || arg.trim().is_empty() { return }
+        core(mut a, .SearchOpen)
+        core(mut a, .SearchInput(arg.clone()))
+        core(mut a, .SearchSubmit)
         return
     }
     if name == "close" {
@@ -240,7 +250,6 @@ priv fn act(mut a: App, text: str, mut cmds: ui.Cmds<drain.Msg>) {
         "cancel_signin" => .CancelSignIn
         "settings" => .Help
         "search_open" => .SearchOpen
-        "search_submit" => .SearchSubmit
         "tab" => .TabAt(n)
         "forget" => .ForgetRefused
         "retry" => .Reload

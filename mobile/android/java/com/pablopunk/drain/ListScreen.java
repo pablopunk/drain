@@ -242,7 +242,6 @@ final class ListScreen {
         bars(next);
         tabs(next);
         String line = next.optString("news");
-        if (line.equals("syncing…") && pull.isRefreshing()) line = "";
         news.setText(line);
         news.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
         place(next);
@@ -323,7 +322,7 @@ final class ListScreen {
         query.setOnEditorActionListener((v, action, event) -> {
             hideKeyboard();
             // Before the focus goes: with nothing else to take it, it comes back and opens the search again.
-            Platform.act("search_submit");
+            Platform.act("search_submit", field.getText().toString());
             field.clearFocus();
             return true;
         });
@@ -464,7 +463,8 @@ final class ListScreen {
         content = next.optInt("content");
         if (key != null && !key.equals(now)) {
             places.put(key, scroller.getScrollY());
-            int to = places.containsKey(now) ? places.get(now) : 0;
+            // A search starts at its first result, also one made before.
+            int to = places.containsKey(now) && !now.startsWith("search:") ? places.get(now) : 0;
             key = now;
             size();
             scroller.post(() -> scroller.scrollTo(0, to));

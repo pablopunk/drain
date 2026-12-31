@@ -189,9 +189,11 @@ static DrainList *list;
     UIButtonConfiguration *look = UIButtonConfiguration.grayButtonConfiguration;
     if (@available(iOS 26.0, *)) look = UIButtonConfiguration.glassButtonConfiguration;
     look.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    look.titleLineBreakMode = NSLineBreakByTruncatingTail;
     self.news = [UIButton buttonWithConfiguration:look primaryAction:[UIAction actionWithHandler:^(UIAction *a) { DrainAct(@"news"); }]];
     self.news.translatesAutoresizingMaskIntoConstraints = NO;
     self.news.hidden = YES;
+    self.news.accessibilityIdentifier = @"news";
     [root addSubview:self.news];
 
     UIVisualEffect *glass = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
@@ -224,8 +226,8 @@ static DrainList *list;
         [self.tabs.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
         [self.tabs.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [self.news.bottomAnchor constraintEqualToAnchor:safe.topAnchor constant:-4],
-        [self.news.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
-        [self.news.widthAnchor constraintLessThanOrEqualToAnchor:root.widthAnchor constant:-32],
+        [self.news.centerXAnchor constraintEqualToAnchor:self.scroll.centerXAnchor],
+        [self.news.widthAnchor constraintLessThanOrEqualToAnchor:self.scroll.widthAnchor constant:-32],
         [line.leadingAnchor constraintEqualToAnchor:self.toast.contentView.leadingAnchor constant:20],
         [line.trailingAnchor constraintEqualToAnchor:self.toast.contentView.trailingAnchor constant:-8],
         [line.topAnchor constraintEqualToAnchor:self.toast.contentView.topAnchor],
@@ -388,10 +390,13 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
 
 - (void)willPresentSearchController:(UISearchController *)search { DrainAct(@"search_open"); }
 - (void)willDismissSearchController:(UISearchController *)search { DrainAct(@"search_close"); }
+// Tapped again over its results, the field starts another search.
+- (void)searchBarTextDidBeginEditing:(UISearchBar *)bar { DrainAct(@"search_open"); }
 - (void)searchBar:(UISearchBar *)bar textDidChange:(NSString *)text { if (self.search.active) DrainActOn(@"search_input", text); }
 - (void)searchBarSearchButtonClicked:(UISearchBar *)bar {
+    NSString *text = bar.text ?: @"";
     [bar resignFirstResponder];
-    DrainAct(@"search_submit");
+    DrainActOn(@"search_submit", text);
 }
 
 - (void)bars:(NSDictionary *)state {
@@ -464,10 +469,16 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
     if (names.count) [self.tabs show:names selected:[state[@"tab"] integerValue]];
     self.tabs.hidden = !names.count;
     NSString *news = state[@"news"];
-    if ([news isEqualToString:@"syncing…"] && self.scroll.refreshControl.refreshing) news = @"";
-    UIButtonConfiguration *look = self.news.configuration;
-    look.title = news;
-    self.news.configuration = look;
+    // Hidden, it keeps its words: measured without any it would come back that small, and cut them.
+    if (news.length && ![news isEqualToString:self.news.configuration.title]) {
+        UIButtonConfiguration *look = self.news.configuration;
+        look.title = news;
+        [UIView performWithoutAnimation:^{
+            self.news.configuration = look;
+            [self.news updateConfiguration];
+            [self.news invalidateIntrinsicContentSize];
+        }];
+    }
     self.news.hidden = !news.length;
     CGFloat under = news.length ? 44 : 0;
     self.tabsFoot.constant = -under - 6;
@@ -487,7 +498,9 @@ static UIButton *welcomeButton(UIButtonConfiguration *look, NSString *title, NSS
     if (self.key && ![self.key isEqualToString:key]) {
         self.places[self.key] = @(self.scroll.contentOffset.y - self.rest);
         self.scroll.contentSize = size;
-        self.scroll.contentOffset = CGPointMake(0, self.rest + [self.places[key] doubleValue]);
+        // A search starts at its first result, also one made before.
+        CGFloat from = [key hasPrefix:@"search:"] ? 0 : [self.places[key] doubleValue];
+        self.scroll.contentOffset = CGPointMake(0, self.rest + from);
     } else if (!CGSizeEqualToSize(self.scroll.contentSize, size)) {
         self.scroll.contentSize = size;
     }
