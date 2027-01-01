@@ -33,6 +33,8 @@ const OUT_FAVICONS: i32 = 15
 /// Show one of this phone's codes (`Shown`), for another device to scan, and take them down.
 const OUT_CODES: i32 = 16
 const OUT_CODES_DONE: i32 = 17
+/// What `IN_SYNC` asked for is over: empty, or `failed`.
+const OUT_IDLE: i32 = 18
 
 // What the platform tells the screen, as event kinds above the surface's.
 const IN_APPEARANCE: u32 = 1001
@@ -54,6 +56,8 @@ const IN_FAVICONS: u32 = 1013
 const IN_BACKGROUND: u32 = 1014
 /// There is a network again.
 const IN_ONLINE: u32 = 1015
+/// The system woke drain to fetch mail with its screen down. `IN_WAKE`s follow until `OUT_IDLE`.
+const IN_SYNC: u32 = 1016
 
 const REFRESH_NS: u64 = 120_000_000_000
 const TOAST_NS: u64 = 6_000_000_000
@@ -175,6 +179,13 @@ struct App {
     icon_mails: u64 = 0
     icon_look: bool = false
     away: bool = false
+    /// Opened or pulled: what this sync brings goes straight into the list, if nobody is busy in it.
+    eager: bool = true
+    /// Asked to sync while a sync was under way, which may be one the system cut off. The sync a
+    /// launch starts with is not.
+    again: bool = false
+    /// Woken by `IN_SYNC`, and not yet done.
+    fetching_mail: bool = false
     /// Which of this phone's codes the platform has up.
     code_up: Option<u64> = .None
     scan: drain.transfer.Collector = drain.transfer.Collector.new()
@@ -339,12 +350,19 @@ priv fn native(mut a: App, kind: u32, text: str) {
         if kind == IN_FOREGROUND {
             a.away = false
             a.s.opening.since = .None
+            a.eager = true
+            a.again = a.s.syncing && a.refresh_at != 0
         }
         // What didn't come is asked for again; coming back to the app also syncs.
         if drain.retry_load(mut a.s) || kind == IN_FOREGROUND && drain.refresh_inbox(mut a.s) { a.log("sync") }
         // What couldn't be fetched without a network is asked for again.
         a.icon_sites = []
         a.icon_mails = 0
+    } else if kind == IN_SYNC {
+        a.away = true
+        a.fetching_mail = true
+        a.again = a.s.syncing && a.refresh_at != 0
+        if drain.retry_load(mut a.s) || drain.refresh_inbox(mut a.s) { a.log("sync while away") }
     } else if kind == IN_FAVICONS {
         a.icon_look = true
     } else if kind == IN_SHEET && lines.len() >= 2 {
@@ -483,6 +501,10 @@ priv fn step(mut a: App, mut hub: drain.accounts.Hub, mut net: drain.ai.Net) -> 
     if a.s.live && !a.s.demo {
         if a.refresh_at == 0 { a.refresh_at = now + REFRESH_NS }
         if now >= a.refresh_at && !hub.loading() && drain.refresh_inbox(mut a.s) { changed = true }
+        if a.again && !a.s.syncing {
+            a.again = false
+            if drain.retry_load(mut a.s) || drain.refresh_inbox(mut a.s) { changed = true }
+        }
         for request in a.s.requests { if request is .Load { a.refresh_at = now + REFRESH_NS; break } }
         if a.schedule_valid && now >= a.due_retry_at && drain.resurface_due(mut a.s) {
             a.due_retry_at = now + 60_000_000_000
@@ -491,6 +513,11 @@ priv fn step(mut a: App, mut hub: drain.accounts.Hub, mut net: drain.ai.Net) -> 
             changed = true
         }
         if drain.exchange(mut a.s, mut hub, a.outbox, mut a.entries, mut a.ready, mut a.restored) { changed = true }
+        if (a.eager || a.away) && !a.s.inbox.incoming.is_empty() && calm(a) {
+            core(mut a, .News)
+            changed = true
+        }
+        if a.eager && a.s.screen == .Inbox && !a.s.syncing && !a.again { a.eager = false }
         if a.schedule_valid && a.s.followups_dirty {
             if (try drain.cache.save(a.followup, drain.followup.encode(a.s.followups))).is_ok() { a.s.followups_dirty = false }
             else { a.s.alert = "Could not save Later schedule" }
@@ -528,6 +555,19 @@ priv fn step(mut a: App, mut hub: drain.accounts.Hub, mut net: drain.ai.Net) -> 
     show_codes(mut a, now)
     if shift(mut a) { changed = true }
     changed
+}
+
+/// Whether new rows at the top would move nothing that is being looked at or touched.
+priv fn calm(a: App) -> bool {
+    !reading(a.s) && !a.s.search.active && selected_count(a.s) == 0 && a.press.is_none() && a.swipe.is_none()
+        && a.scrolled < row_h(a) / 2.0
+}
+
+/// Says that what `IN_SYNC` asked for is over, once: everything fetched, sent, sorted and saved.
+priv fn rest(mut a: App, hub: drain.accounts.Hub, net: drain.ai.Net) {
+    if !a.fetching_mail || a.again || a.s.syncing || hub.busy() || net.busy() || !a.s.requests.is_empty() { return }
+    a.fetching_mail = false
+    a.out.push((OUT_IDLE, if a.s.sync_failed { "failed" } else { "" }))
 }
 
 /// Whether there is work under way that should be watched closely.

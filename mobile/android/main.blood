@@ -199,6 +199,7 @@ priv fn handle_one(mut h: Host, handle: u64, ev: ui.engine.HostEvent, typed: str
     }
     if step(mut h.app, mut h.hub[0], mut h.net[0]) || ev.kind == ui.engine.EV_SCROLL { h.surface.inner.window.invalidate() }
     if favicons(mut h.app, handle) { h.surface.inner.window.invalidate() }
+    rest(mut h.app, h.hub[0], h.net[0])
     show_page(mut h.app)
     let shown_now = chrome(h.app)
     if shown_now != h.app.chrome {
