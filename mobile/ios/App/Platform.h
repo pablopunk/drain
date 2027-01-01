@@ -9,3 +9,13 @@ void DrainOpenURL(NSURL *url);
 
 /// What a code in front of the camera says (`Scanner.m`).
 void DrainScanned(NSString *text);
+
+void DrainTell(uint32_t kind, NSString *text);
+/// NO when the screen's surface can't take it now.
+BOOL DrainSendNow(uint32_t kind, NSString *text);
+BOOL DrainHasScreen(void);
+/// Changes made on the screen are still on their way to Gmail.
+BOOL DrainStillSending(void);
+/// HTTPS requests made since the launch.
+NSUInteger DrainRequests(void);
+void DrainLog(NSString *line);

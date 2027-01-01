@@ -1,4 +1,14 @@
 #import "Testing.h"
+#import "Background.h"
+#import <notify.h>
+
+NSTimeInterval DrainRunLimit(NSTimeInterval usual) {
+#if TARGET_OS_SIMULATOR
+    NSString *set = NSProcessInfo.processInfo.environment[@"DRAIN_RUN_LIMIT"];
+    if (set) return set.doubleValue;
+#endif
+    return usual;
+}
 
 #if TARGET_OS_SIMULATOR
 #import <Security/Security.h>
@@ -17,11 +27,92 @@ void DrainTestWipe(void) {
     }
 }
 
+void DrainTestLog(NSString *line) {
+    NSString *path = NSProcessInfo.processInfo.environment[@"DRAIN_LOG"];
+    if (!path) return;
+    NSString *before = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    [[before stringByAppendingFormat:@"%@\n", line] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static BOOL flagged(NSString *variable) {
+    NSString *path = NSProcessInfo.processInfo.environment[variable];
+    return path && [NSFileManager.defaultManager fileExistsAtPath:path];
+}
+
+BOOL DrainTestLocked(void) { return flagged(@"DRAIN_KEYCHAIN_LOCKED"); }
+
+BOOL DrainTestDelaysScreen(void (^open)(void)) {
+    NSString *delay = NSProcessInfo.processInfo.environment[@"DRAIN_SCENE_DELAY"];
+    if (!delay) return NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ DrainBackgroundRun(^(BOOL success) {}); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), open);
+    return YES;
+}
+
+void DrainTestTriggers(void) {
+    int token;
+    notify_register_dispatch("com.pablopunk.drain.test.sync", &token, dispatch_get_main_queue(), ^(int t) {
+        DrainBackgroundRun(^(BOOL success) {});
+    });
+    notify_register_dispatch("com.pablopunk.drain.test.expire", &token, dispatch_get_main_queue(), ^(int t) {
+        DrainBackgroundExpire();
+    });
+}
+
+/// The mail on the made-up server of the account `ada`, a line each, `id|from|subject`, oldest
+/// first, from the file DRAIN_NET_MAIL names.
+static NSArray<NSArray<NSString *> *> *served(void) {
+    NSString *path = NSProcessInfo.processInfo.environment[@"DRAIN_NET_MAIL"];
+    NSString *text = path ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] : nil;
+    NSMutableArray *mails = [NSMutableArray array];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        NSArray *parts = [line componentsSeparatedByString:@"|"];
+        if (parts.count == 3) [mails addObject:parts];
+    }
+    return mails;
+}
+
+static NSString *json(id object) {
+    return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:object options:0 error:nil] encoding:NSUTF8StringEncoding];
+}
+
+/// Nil for what is not about mail. The history id is one more than the mails there are.
+static NSString *mailReply(NSURL *url, BOOL ada) {
+    NSArray<NSArray<NSString *> *> *mails = ada ? served() : @[];
+    NSString *path = url.path;
+    if ([path hasSuffix:@"/history"]) {
+        NSInteger from = 1;
+        for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems)
+            if ([item.name isEqualToString:@"startHistoryId"]) from = item.value.integerValue;
+        NSMutableArray *added = [NSMutableArray array];
+        for (NSInteger i = MAX(from - 1, 0); i < (NSInteger)mails.count; i++)
+            [added addObject:@{ @"messagesAdded" : @[ @{ @"message" : @{ @"id" : mails[i][0], @"labelIds" : @[ @"INBOX", @"UNREAD" ] } } ] }];
+        NSString *now = [NSString stringWithFormat:@"%lu", (unsigned long)MAX(mails.count + 1, (NSUInteger)from)];
+        return json(@{ @"history" : added, @"historyId" : now });
+    }
+    if ([path hasSuffix:@"/messages"]) {
+        NSMutableArray *ids = [NSMutableArray array];
+        for (NSArray *mail in mails) [ids insertObject:@{ @"id" : mail[0] } atIndex:0];
+        return json(@{ @"messages" : ids });
+    }
+    for (NSUInteger i = 0; i < mails.count; i++) {
+        if (![path hasSuffix:[@"/messages/" stringByAppendingString:mails[i][0]]]) continue;
+        return json(@{
+            @"id" : mails[i][0], @"labelIds" : @[ @"INBOX", @"UNREAD" ], @"snippet" : @"made up",
+            @"internalDate" : [NSString stringWithFormat:@"%lu", 1800000000000UL + i * 60000],
+            @"payload" : @{ @"headers" : @[ @{ @"name" : @"From", @"value" : mails[i][1] }, @{ @"name" : @"Subject", @"value" : mails[i][2] } ] },
+        });
+    }
+    return nil;
+}
+
 static NSString *log_path(void) { return NSProcessInfo.processInfo.environment[@"DRAIN_NET_STUB"]; }
 
 @interface DrainStub : NSURLProtocol
 @end
-@implementation DrainStub
+@implementation DrainStub {
+    BOOL held;
+}
 + (BOOL)canInitWithRequest:(NSURLRequest *)request { return YES; }
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
 
@@ -37,6 +128,19 @@ static NSString *log_path(void) { return NSProcessInfo.processInfo.environment[@
 }
 
 - (void)startLoading {
+    // While the file DRAIN_NET_HANG names exists nothing is answered. One that says `drop` then
+    // loses the connection of what it held.
+    NSString *hang = NSProcessInfo.processInfo.environment[@"DRAIN_NET_HANG"];
+    NSString *how = hang ? [NSString stringWithContentsOfFile:hang encoding:NSUTF8StringEncoding error:nil] : nil;
+    if (how) {
+        held = held || [how isEqualToString:@"drop"];
+        [self performSelector:@selector(startLoading) withObject:nil afterDelay:0.2];
+        return;
+    }
+    if (held) {
+        [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNetworkConnectionLost userInfo:nil]];
+        return;
+    }
     // While the file DRAIN_NET_FAIL names exists there is no network.
     NSString *down = NSProcessInfo.processInfo.environment[@"DRAIN_NET_FAIL"];
     if (down && [NSFileManager.defaultManager fileExistsAtPath:down]) {
@@ -65,13 +169,16 @@ static NSString *log_path(void) { return NSProcessInfo.processInfo.environment[@
     } else if ([path hasSuffix:@"/profile"]) {
         who = [[self.request valueForHTTPHeaderField:@"Authorization"] componentsSeparatedByString:@"-"].lastObject;
         reply = [NSString stringWithFormat:@"{\"emailAddress\":\"%@@example.org\",\"historyId\":\"1\"}", who];
+    } else {
+        BOOL ada = [[self.request valueForHTTPHeaderField:@"Authorization"] hasSuffix:@"-ada"];
+        reply = mailReply(self.request.URL, ada) ?: reply;
     }
     NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:status HTTPVersion:@"HTTP/1.1" headerFields:nil];
     [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
     [self.client URLProtocol:self didLoadData:[reply dataUsingEncoding:NSUTF8StringEncoding]];
     [self.client URLProtocolDidFinishLoading:self];
 }
-- (void)stopLoading {}
+- (void)stopLoading { [NSObject cancelPreviousPerformRequestsWithTarget:self]; }
 @end
 
 void DrainTestNet(NSURLSessionConfiguration *configuration) {

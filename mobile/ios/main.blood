@@ -166,6 +166,14 @@ pub fn close_app(handle: u64) -> bool {
     }
 }
 
+/// Whether changes made on the screen are still on their way to Gmail.
+@export("drain_ios_sending")
+pub fn sending(handle: u64) -> bool {
+    std.hot.with_box_mut<Host, bool>(handle) { mut h =>
+        h.app.s.live && h.app.s.save_error.is_empty() && !h.app.s.accounts.is_empty() && drain.sendable(h.app.s) > 0
+    }
+}
+
 @export("blood_ios_snapshot")
 pub fn snapshot_app(handle: u64, mut out: [u8]) -> u64 {
     let _ = handle
