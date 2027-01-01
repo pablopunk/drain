@@ -21,6 +21,7 @@ pub shareable extern service Native {
     fn drop_job(id: u64) = "drain_android_drop";
     fn call(code: i32, data: [u8]) = "drain_android_call";
     fn flag(name: [u8]) -> i32 = "drain_android_flag";
+    fn opened(by: i32) = "drain_android_opened";
 }
 
 priv fn reply(code: i32, out: str) -> std.sys.Output {
@@ -123,7 +124,7 @@ pub fn open_app(snapshot: [u8]) -> u64 {
         hub.push_linear(drain.accounts.Hub.new(roots.home, roots.config))
         let host = Host { surface: ui.android.Surface.new<drain.Msg>(4096, .Dark), app, hub, net }
         match std.hot.try_box_new(move host) {
-            .Ok(handle) => handle
+            .Ok(handle) => { Native.opened(1); handle }
             .Err(back) => { close_host(move back); 0 }
         }
     }
@@ -135,7 +136,7 @@ pub fn close_app(handle: u64) -> bool {
     provide { Native } {
     provide { AndroidProcess, std.sys.Net.Live, std.sys.SystemFs } {
         match move std.hot.try_box_into_inner<Host>(handle) {
-            .Some(host) => { close_host(move host); true }
+            .Some(host) => { close_host(move host); Native.opened(-1); true }
             .None => false
         }
     }

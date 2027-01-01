@@ -30,7 +30,6 @@ import org.json.JSONObject;
  * used.
  */
 public final class MainActivity extends AppCompatActivity {
-    private static boolean loaded;
     private final Handler main = new Handler(Looper.getMainLooper());
     private FrameLayout root;
     private BloodView blood;
@@ -89,10 +88,10 @@ public final class MainActivity extends AppCompatActivity {
         super.onCreate(saved);
         Testing.launched(getIntent());
         Platform.init(this);
-        if (!loaded) {
-            loaded = true;
-            System.loadLibrary("drain");
-        }
+        // Before BloodView opens its own.
+        Sync.yield();
+        Platform.load();
+        Sync.update(this);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         fastest();
         permission = registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
@@ -200,6 +199,7 @@ public final class MainActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        Platform.front(true);
         night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         if (started) Platform.tell(Platform.IN_FOREGROUND, "");
         started = true;
@@ -210,9 +210,11 @@ public final class MainActivity extends AppCompatActivity {
     @Override protected void onPause() {
         super.onPause();
         resumed = false;
+        Platform.front(false);
         // Not left for whoever picks the phone up, nor for the app switcher.
         closeCodes();
         Platform.tell(Platform.IN_BACKGROUND, "");
+        Sync.leaving(this);
     }
 
     @Override protected void onStop() {

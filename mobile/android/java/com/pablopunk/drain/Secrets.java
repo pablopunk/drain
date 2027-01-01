@@ -18,11 +18,37 @@ import javax.crypto.spec.GCMParameterSpec;
 final class Secrets {
     private static final String KEY_ALIAS = "drain";
 
+    private static SharedPreferences prefs(Context app) {
+        return app.getSharedPreferences("secrets", Context.MODE_PRIVATE);
+    }
+
+    /** Whether a Gmail account's sign-in is saved: `drain.keyring`'s `gmail` and `gmail-<address>`. */
+    static boolean signedIn(Context app) {
+        for (String key : prefs(app).getAll().keySet())
+            if (key.startsWith("secret:gmail")) return true;
+        return false;
+    }
+
+    /**
+     * Whether every saved secret opens now. Blood takes a lookup that fails for no token, and signs
+     * out: it is not woken behind the user's back while one would.
+     */
+    static synchronized boolean readable(Context app) {
+        for (String key : prefs(app).getAll().keySet()) {
+            if (!key.startsWith("secret:")) continue;
+            Platform.Job job = new Platform.Job();
+            run(app, job, "lookup", key.substring(7), "");
+            if (job.code != 0) return false;
+        }
+        return true;
+    }
+
     static synchronized void run(Context app, Platform.Job job, String action, String account, String secret) {
-        SharedPreferences prefs = app.getSharedPreferences("secrets", Context.MODE_PRIVATE);
+        SharedPreferences prefs = prefs(app);
         try {
             if (action.equals("clear")) {
                 prefs.edit().remove("iv:" + account).remove("secret:" + account).commit();
+                Sync.update(app);
                 job.code = 0;
                 return;
             }
@@ -46,6 +72,7 @@ final class Secrets {
                         .putString("iv:" + account, Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
                         .putString("secret:" + account, Base64.encodeToString(sealed, Base64.NO_WRAP))
                         .commit();
+                Sync.update(app);
                 job.code = kept ? 0 : 1;
                 return;
             }
@@ -54,12 +81,18 @@ final class Secrets {
                 job.code = 1;
                 return;
             }
+            if (Testing.unreadable(app.getFilesDir())) throw new GeneralSecurityException();
             cipher.init(Cipher.DECRYPT_MODE, key,
                     new GCMParameterSpec(128, Base64.decode(prefs.getString("iv:" + account, ""), Base64.NO_WRAP)));
             job.out = cipher.doFinal(Base64.decode(sealed, Base64.NO_WRAP));
             job.code = 0;
         } catch (GeneralSecurityException | java.io.IOException | RuntimeException e) {
             Log.e(Platform.TAG, "keystore " + action + ": " + e.getClass().getSimpleName());
+            // Behind the user's back such a lookup is never answered, and the run ends.
+            if (action.equals("lookup") && Sync.onOwnThread()) {
+                Sync.abort();
+                return;
+            }
             job.code = 1;
         }
     }
