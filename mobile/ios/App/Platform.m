@@ -2,6 +2,8 @@
 // reader (WKWebView), remote images and the system's menus. Everything here runs on the main
 // thread, except the image fetches.
 #import "Platform.h"
+#import "Background.h"
+#import "Keychain.h"
 #import "Chrome.h"
 #import "Scanner.h"
 #import "Testing.h"
@@ -18,7 +20,7 @@
 #pragma clang diagnostic pop
 
 // `loop.blood`'s codes, both ways.
-enum { OutLog, OutReader, OutReaderHide, OutImages, OutSheet, OutPrompt, OutCloseBrowser, OutFrame, OutHaptic, OutScan, OutScanState, OutScanDone, OutChrome, OutScrollBy, OutStrips, OutFavicons, OutCodes, OutCodesDone };
+enum { OutLog, OutReader, OutReaderHide, OutImages, OutSheet, OutPrompt, OutCloseBrowser, OutFrame, OutHaptic, OutScan, OutScanState, OutScanDone, OutChrome, OutScrollBy, OutStrips, OutFavicons, OutCodes, OutCodesDone, OutIdle };
 enum { InAppearance = 1001, InForeground, InSheet, InReaderSwipe, InReport, InImages, InPrompt, InScanned = 1009, InFavicons = 1013, InOnline = 1015 };
 
 static __weak UIViewController *screen;
@@ -32,6 +34,9 @@ void DrainLog(NSString *line) { logLine(line); }
 
 static void logLine(NSString *line) {
     NSLog(@"drain: %@", line);
+#if TARGET_OS_SIMULATOR
+    DrainTestLog(line);
+#endif
     NSString *dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *path = [dir stringByAppendingPathComponent:@"drain.log"];
     NSData *data = [[NSString stringWithFormat:@"%.3f %@\n", CACurrentMediaTime(), line] dataUsingEncoding:NSUTF8StringEncoding];
@@ -46,6 +51,7 @@ static void logLine(NSString *line) {
 
 @protocol DrainSurface
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text;
+- (uint64_t)handle;
 @end
 
 // Blood's surface, which `Chrome.m` moves into the list's scroll view.
@@ -94,6 +100,19 @@ static void tick(void) {
 }
 
 void DrainTick(void) { tick(); }
+
+BOOL DrainHasScreen(void) { return screen != nil; }
+
+// `main.blood`.
+extern bool drain_ios_sending(uint64_t handle);
+
+BOOL DrainStillSending(void) {
+    uint64_t handle = [surfaceView() handle];
+    return handle && drain_ios_sending(handle);
+}
+
+static NSUInteger requests;
+NSUInteger DrainRequests(void) { return requests; }
 
 static UIViewController *top(void) {
     UIViewController *at = screen.navigationController ?: screen;
@@ -185,6 +204,7 @@ static int32_t failure(NSError *error) {
 static void fetch(DrainJob *job, NSURLRequest *request, int tries, int seconds, void (^done)(NSData *, NSInteger, NSError *)) {
     if (job.dropped) return;
     __block NSURLSessionDataTask *task = nil;
+    requests++;
     task = [session() dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         [job.tasks removeObject:task];
         task = nil;
@@ -201,6 +221,7 @@ static void fetch(DrainJob *job, NSURLRequest *request, int tries, int seconds, 
             return;
         }
         done(data, status, error);
+        DrainBackgroundWake();
     }];
     [job.tasks addObject:task];
     NSURLSessionDataTask *running = task;
@@ -256,32 +277,31 @@ static void http(DrainJob *job, NSString *json) {
 
 // ---- the Keychain ----
 
-static NSMutableDictionary *item(NSString *account) {
-    return [@{
-        (__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecAttrService : @"drain",
-        (__bridge id)kSecAttrAccount : account,
-    } mutableCopy];
-}
-
 static void keychain(DrainJob *job, NSString *op, NSString *account, NSString *secret) {
     OSStatus status;
     if ([op isEqualToString:@"lookup"]) {
-        NSMutableDictionary *query = item(account);
+        NSMutableDictionary *query = DrainKeychainItem(account);
         query[(__bridge id)kSecReturnData] = @YES;
         CFTypeRef found = NULL;
-        status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &found);
+        status = DrainKeychainRead(query, &found);
+        // Locked is not "no token": the answer waits for the unlock.
+        if (status == errSecInteractionNotAllowed) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                if (!job.dropped) keychain(job, op, account, secret);
+            });
+            return;
+        }
         if (status == errSecSuccess) { [job done:0 out:CFBridgingRelease(found)]; return; }
         if (status != errSecItemNotFound) logLine([NSString stringWithFormat:@"keychain lookup %d", (int)status]);
         [job done:1 out:nil];
         return;
     }
-    status = SecItemDelete((__bridge CFDictionaryRef)item(account));
+    status = SecItemDelete((__bridge CFDictionaryRef)DrainKeychainItem(account));
     if (status == errSecItemNotFound) status = errSecSuccess;
     if ([op isEqualToString:@"store"] && status == errSecSuccess) {
-        NSMutableDictionary *add = item(account);
+        NSMutableDictionary *add = DrainKeychainItem(account);
         add[(__bridge id)kSecValueData] = [secret dataUsingEncoding:NSUTF8StringEncoding];
-        add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
+        add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
         status = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
     }
     if (status != errSecSuccess) logLine([NSString stringWithFormat:@"keychain %@ %d", op, (int)status]);
@@ -880,6 +900,7 @@ static void perform(int32_t code, NSString *data) {
         case OutChrome: if (json) DrainShow(json); break;
         case OutScrollBy: DrainScrollBy(data.doubleValue); break;
         case OutFavicons: favicons(data); break;
+        case OutIdle: DrainBackgroundIdle(data.length > 0); break;
     }
 }
 
@@ -888,6 +909,7 @@ void DrainScanned(NSString *text) { tell(InScanned, text); }
 
 void drain_ios_call(int32_t code, const uint8_t *p, size_t n) {
     NSString *data = string(p, n);
+    if (DrainBackgroundTakes(code, data)) return;
     // With the frame they belong to, not after it.
     if (code == OutStrips) {
         DrainStrips(surfaceView(), data);

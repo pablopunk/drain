@@ -56,4 +56,9 @@ replace("uint64_t blood_ui_toggle_fullscreen(uint64_t h)",
         "    return 1;\n"
         "}\n\n"
         "uint64_t blood_ui_toggle_fullscreen(uint64_t h)")
+# Events that draw nothing reach a surface in the background too, for the fetches there
+# (`App/Background.m`). A tick never does: Metal in the background gets the app killed.
+replace("    if (_suspended || !_renderer", "    if ((_suspended && kind < 1000) || !_renderer")
+replace("    _link.paused = !_retry", "    if (!_suspended) _link.paused = !_retry")
+replace("    [self syncKeyboard:kind ==", "    if (!_suspended) [self syncKeyboard:kind ==")
 open(path, "w").write(source)

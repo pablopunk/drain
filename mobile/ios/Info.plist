@@ -12,6 +12,10 @@
     <key>ITSAppUsesNonExemptEncryption</key><false/>
     <key>NSCameraUsageDescription</key><string>drain reads the codes on your other device's screen to move your accounts to this one.</string>
     <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array><string>com.pablopunk.drain.sync</string></array>
+    <key>UIBackgroundModes</key>
+    <array><string>fetch</string></array>
     <key>CFBundleURLTypes</key>
     <array><dict><key>CFBundleURLSchemes</key><array><string>$(DRAIN_URL_SCHEME)</string></array></dict></array>
     <key>UILaunchScreen</key><dict/>
